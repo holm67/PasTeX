@@ -20,7 +20,7 @@ type
   end;
 function CommandPath(Node:TMathNode):string;
 implementation
-uses SysUtils, Math, LazUTF8, TeXMacros, DocumentInfo;
+uses SysUtils, Types, Math, SourceRanges, LazUTF8, TeXMacros, DocumentInfo;
 function CommandPath(Node:TMathNode):string;
 var Name,Code:string; P:Integer;
 begin
@@ -32,9 +32,10 @@ begin
       if Code='$' then Name:='$…$' else if Code='$$' then Name:='$$…$$'
       else if Code='\[' then Name:='\[…\]' else if Code='\(' then Name:='\(…\)';
     end else if Node.Kind in [mkFraction,mkRoot,mkIndexedRoot] then begin
-      if Node.Kind=mkFraction then Name:='\frac' else Name:='\sqrt';
+      if Node is TInfixFraction then Name:=Node.Text
+      else if Node.Kind=mkFraction then Name:='\frac' else Name:='\sqrt';
     end;
-    if (Name='') and not (Node.Kind in [mkRow,mkProse,mkText,mkRaw]) then begin
+    if (Name='') and not (Node.Kind in [mkRow,mkProse,mkText,mkRaw]) and not (Node.Parent is TInfixFraction) then begin
       if Code='' then Code:=Node.Text;
       if (Code='') and (Node.Kind in [mkDefinition,mkUnknownCommand,mkDiagram]) then Code:=Node.TeX;
       P:=1;
@@ -43,22 +44,17 @@ begin
         if Name='\begin' then Name:=Name+'{'+ReadTeXGroup(Code,P,'{','}')+'}';
       end else if (Copy(Code,1,1)='^') or (Copy(Code,1,1)='_') then Name:=Code[1];
     end;
-    if Name<>'' then begin if Result<>'' then Result:=Name+' › '+Result else Result:=Name; end;
+    if Name<>'' then begin if Result<>'' then Result:=Name+string(' › ')+Result else Result:=Name; end;
     Node:=Node.Parent;
   end;
 end;
 procedure Measure(const Text:string; Offset:Integer; out Breaks,LastColumn:Integer);
-var P,Start:Integer;
+var P:TPoint;
 begin
-  Breaks:=0; Start:=1; P:=1; Offset:=EnsureRange(Offset,0,Length(Text));
-  while P<=Offset do begin
-    if Text[P] in [#10,#13] then begin
-      if (Text[P]=#13) and (P<Offset) and (Text[P+1]=#10) then Inc(P);
-      Inc(Breaks); Start:=P+1;
-    end;
-    Inc(P);
-  end;
-  LastColumn:=UTF8Length(Copy(Text,Start,Offset-Start+1));
+  Offset:=EnsureRange(Offset,0,Length(Text));
+  if (Offset>0) and (Offset<Length(Text)) and (Text[Offset]=#13) and (Text[Offset+1]=#10) then Dec(Offset);
+  P:=SourceBytePoint(Text,Offset); Breaks:=P.Y-1;
+  LastColumn:=UTF8Length(PChar(Text)+Offset-(P.X-1),P.X-1);
 end;
 constructor TEditorStatusCache.Create;
 begin inherited Create; FParts:=TStringList.Create; FRevision:=-1; end;

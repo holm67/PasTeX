@@ -22,7 +22,7 @@ function NamedDocumentFont(const Command:string):Boolean;
 function ReplaceDocumentFonts(const Source:string; const Fonts:TDocumentFonts):string;
 function DocumentFontFace(const Fonts:TDocumentFonts; CJK:Boolean; const Family,Series,Shape,Directory:string):TFontFace;
 implementation
-uses SysUtils, Math, TeXMacros, TeXFontFeatures;
+uses SysUtils, Math, TeXMacros, TeXFontFeatures, TeXDimensions;
 function NamedDocumentFont(const Command:string):Boolean;
 begin
   case Command of
@@ -35,8 +35,8 @@ function ReadDocumentFont(const Source:string; var Position:Integer; out Font:TD
 var P,A:Integer; Cmd,Extra:string;
 begin
   Result:=False; Font:=Default(TDocumentFont); P:=Position;
-  if (Copy(Source,P,4)<>'\set') and (Copy(Source,P,4)<>'\new') and
-    (Copy(Source,P,6)<>'\renew') and (Copy(Source,P,8)<>'\provide') and (Copy(Source,P,8)<>'\default') then Exit;
+  if (P<1) or (P>=Length(Source)) or (Source[P]<>'\') or
+     not (Source[P+1] in ['s','n','r','p','d']) then Exit;
   Cmd:=ReadTeXCommand(Source,P);
   if not ((Cmd='setmainfont') or (Cmd='setromanfont') or (Cmd='setsansfont') or (Cmd='setmonofont') or
     (Cmd='setCJKmainfont') or (Cmd='setCJKromanfont') or (Cmd='setCJKsansfont') or (Cmd='setCJKmonofont') or
@@ -128,7 +128,7 @@ begin
 end;
 function DocumentFontFace(const Fonts:TDocumentFonts; CJK:Boolean; const Family,Series,Shape,Directory:string):TFontFace;
 var Font,Selected:TDocumentFont; Defaults,CJKDefaults,Value,Base,Path,Ext,Face,Features,FeatureSource,Target:string;
-    Options,NamedDefaults,FaceDefaults:TStringList; P,Q:Integer; Bold,Italic,ExplicitFace,DisabledFace:Boolean; F:TFormatSettings;
+    Options,NamedDefaults,FaceDefaults:TStringList; P,Q:Integer; Bold,Italic,ExplicitFace,DisabledFace:Boolean;
   function Unbrace(const S:string):string;
   var P:Integer;
   begin Result:=Trim(S); if Copy(Result,1,1)='{' then begin P:=1; Result:=ReadTeXGroup(Result,P,'{','}'); end; end;
@@ -139,23 +139,20 @@ var Font,Selected:TDocumentFont; Defaults,CJKDefaults,Value,Base,Path,Ext,Face,F
     if (Ext='.otf') or (Ext='.ttf') or (Ext='.ttc') then Result:=ChangeFileExt(Result,'');
   end;
   procedure AddOptions(const S:string);
-  var P,Q,A:Integer; Spec,Key,Value:string;
+  var P:Integer; Key,Value:string;
   begin
     FeatureSource:=FeatureSource+','+S;
     P:=1;
     while P<=Length(S) do begin
-      Q:=TopLevelDelimiter(S,',',P); if Q=0 then Q:=Length(S)+1;
-      Spec:=Trim(Copy(S,P,Q-P)); P:=Q+1; A:=TopLevelDelimiter(Spec,'=');
-      if A=0 then begin Key:=Spec; Value:='true'; end
-      else begin Key:=Trim(Copy(Spec,1,A-1)); Value:=Unbrace(Copy(Spec,A+1,MaxInt)); end;
+      if not SplitTeXOption(NextTeXListItem(S,P),Key,Value) then Value:='true';
       if Key<>'' then Options.Values[Key]:=Value;
-      if Key='Scale' then Result.Scale:=StrToFloatDef(Value,1,F)
-      else if Key='ScaleAgain' then Result.Scale:=Result.Scale*StrToFloatDef(Value,1,F);
+      if Key='Scale' then Result.Scale:=TeXDecimal(Value,1)
+      else if Key='ScaleAgain' then Result.Scale:=EnsureRange(Result.Scale*TeXDecimal(Value,1),-16384,16384);
     end;
   end;
 begin
   Result:=Default(TFontFace); Result.Scale:=1; Result.WordSpace:=1; Result.SpaceStretch:=1; Result.SpaceShrink:=1;
-  Result.Hyphenate:=True; F:=DefaultFormatSettings; F.DecimalSeparator:='.';
+  Result.Hyphenate:=True;
   Selected:=Default(TDocumentFont); Defaults:=''; CJKDefaults:='';
   Options:=TStringList.Create; NamedDefaults:=TStringList.Create; FaceDefaults:=TStringList.Create;
   try
@@ -233,13 +230,13 @@ begin
     Result.Scale:=EnsureRange(Result.Scale,0.1,10);
     Value:=Options.Values['WordSpace']; P:=Pos(',',Value);
     if P=0 then begin
-      Result.WordSpace:=Max(0,StrToFloatDef(Value,1,F));
+      Result.WordSpace:=Max(0,TeXDecimal(Value,1));
       Result.SpaceStretch:=Result.WordSpace; Result.SpaceShrink:=Result.WordSpace;
     end else begin
-      Result.WordSpace:=Max(0,StrToFloatDef(Trim(Copy(Value,1,P-1)),1,F));
+      Result.WordSpace:=Max(0,TeXDecimal(Copy(Value,1,P-1),1));
       Delete(Value,1,P); P:=Pos(',',Value); if P=0 then P:=Length(Value)+1;
-      Result.SpaceStretch:=Max(0,StrToFloatDef(Trim(Copy(Value,1,P-1)),1,F));
-      Result.SpaceShrink:=Max(0,StrToFloatDef(Trim(Copy(Value,P+1,MaxInt)),1,F));
+      Result.SpaceStretch:=Max(0,TeXDecimal(Copy(Value,1,P-1),1));
+      Result.SpaceShrink:=Max(0,TeXDecimal(Copy(Value,P+1,MaxInt),1));
     end;
     Result.Hyphenate:=Options.Values['HyphenChar']<>'None';
     if Pos('SmallCaps',Face)>0 then FeatureSource:=FeatureSource+',Letters=SmallCaps';

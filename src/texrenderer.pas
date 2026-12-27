@@ -5,14 +5,14 @@ unit TeXRenderer;
 
 interface
 
-uses Classes, SysUtils, FPJSON, Process, Math;
+uses Classes, SysUtils, FPJSON, Math;
 
 type
   TRenderThread = class(TThread)
   private
     FSource, FDirectory, FEngine,FCompiler,FCompilerArguments: string;
     FCompileSteps:FPJSON.TJSONArray;
-    FCommandOutput:string;
+    FCommandStart:Integer;
     function Run(const ProgramName: string; const Args: array of string; const Directory:string=''; TimeoutMS:Integer=60000): Boolean;
     function CompileSnapshot(const Prefix:string):Boolean;
     procedure ExtractLayout(const Prefix:string);
@@ -31,7 +31,7 @@ type
   end;
 
 implementation
-uses ToolJobs, AddonModel, PreambleModel, TeXMacros, ManagedProcess;
+uses StrUtils, ToolJobs, AddonModel, PreambleModel, TeXMacros, ManagedProcess;
 
 constructor TRenderThread.Create(const Source, Directory, Engine: string; ARevision: Integer);
 begin
@@ -60,28 +60,21 @@ destructor TRenderThread.Destroy;
     RemoveDir(Directory);
   end;
 begin
+  inherited Destroy; { Join before releasing files and compilation settings. }
   if WorkDir<>'' then RemoveWorkDirectory(WorkDir);
   FCompileSteps.Free; Images.Free;
-  inherited Destroy;
 end;
 
 function TRenderThread.Run(const ProgramName: string; const Args: array of string; const Directory:string; TimeoutMS:Integer): Boolean;
 var
   P: TManagedProcess;
-  I, N: Integer;
-  Buffer: array[0..8191] of Byte;
-  Captured,CommandOutput:TProcessOutput;
-  Started: QWord;
+  I:Integer; NewBytes:SizeInt;
   SearchPaths:string;
 begin
   Result := False;
-  FCommandOutput:='';
   if Terminated then Exit;
   P := TManagedProcess.Create(nil);
-  Captured:=nil; CommandOutput:=nil;
   try
-    Captured:=TProcessOutput.Create(200000,LogText);
-    CommandOutput:=TProcessOutput.Create(200000);
     P.Executable := FindTool(ProgramName); if P.Executable='' then P.Executable:=ProgramName;
     P.CurrentDirectory := FDirectory;
     if Directory<>'' then P.CurrentDirectory:=Directory;
@@ -94,35 +87,16 @@ begin
       P.Environment.Values['BIBINPUTS']:=FDirectory+PathSeparator+GetEnvironmentVariable('BIBINPUTS');
       P.Environment.Values['BSTINPUTS']:=FDirectory+PathSeparator+GetEnvironmentVariable('BSTINPUTS');
     end;
-    P.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
     for I := Low(Args) to High(Args) do P.Parameters.Add(Args[I]);
-    P.Execute;
-    Started := GetTickCount64;
-    repeat
-      if Terminated or (GetTickCount64 - Started > QWord(TimeoutMS)) then
-      begin
-        P.Cancel;
-        ErrorText := 'Preview cancelled or exceeded the '+IntToStr(TimeoutMS div 1000)+' second timeout.';
-        Exit;
-      end;
-      if P.Output.NumBytesAvailable>0 then begin
-        N:=P.Output.Read(Buffer,SizeOf(Buffer)); Captured.Append(Buffer,N); CommandOutput.Append(Buffer,N);
-        Continue;
-      end;
-      if not P.Running then
-      begin
-        if P.Output.NumBytesAvailable = 0 then Break;
-      end
-      else Sleep(15);
-    until False;
+    if SameText(FEngine,'lualatex') and (ProgramName=FCompiler) then begin
+      P.StartupMarker:='luaotfload | db : Font names database not found';
+      P.StartupTimeoutMS:=300000;
+    end;
+    NewBytes:=P.Capture(LogText,200000,TimeoutMS);
+    FCommandStart:=Length(LogText)-NewBytes+1;
     Result := P.ExitStatus = 0;
     if not Result then ErrorText := ProgramName + ' failed. Open the compiler log for details.';
-  finally
-    try
-      if Captured<>nil then LogText:=Captured.Text;
-      if CommandOutput<>nil then FCommandOutput:=CommandOutput.Text;
-    finally Captured.Free; CommandOutput.Free; P.Free; end;
-  end;
+  finally P.Free; end;
 end;
 
 function TRenderThread.CompileSnapshot(const Prefix:string):Boolean;
@@ -170,9 +144,9 @@ begin
         ScriptPath:=Prefix+'plugin-prepare-'+IntToStr(HookIndex)+'.py';
         Lines.Text:=Preparation.Get('script',''); Lines.SaveToFile(ScriptPath);
         if not Run(Hook.Get('executable',''),[ScriptPath],WorkDir,300000) then Exit;
-        Marker:=Preparation.Get('marker',''); Position:=Pos(Marker,FCommandOutput);
+        Marker:=Preparation.Get('marker',''); Position:=PosEx(Marker,LogText,FCommandStart);
         if (Marker='') or (Position=0) then begin ErrorText:='The plug-in could not locate its TeX package files.'; Exit; end;
-        Location:=Copy(FCommandOutput,Position+Length(Marker),MaxInt); Position:=Pos(#10,Location); if Position>0 then SetLength(Location,Position-1); Location:=Trim(Location);
+        Location:=Copy(LogText,Position+Length(Marker),MaxInt); Position:=Pos(#10,Location); if Position>0 then SetLength(Location,Position-1); Location:=Trim(Location);
         if not FileExists(IncludeTrailingPathDelimiter(Location)+Preparation.Get('styleFile','')) then begin ErrorText:='The plug-in reported an unavailable package directory: '+Location; Exit; end;
         Hook.Strings['texInputs']:=Location; CacheExtensionPath(Hook.Get('pluginID',''),Hook.Get('executable',''),Location);
       end;
@@ -232,7 +206,7 @@ var
   S: TStringList;
   G: TGUID;
   Entry: TSearchRec;
-  I, J, N: Integer;
+  J, N: Integer;
   Name, Prefix: string; Compiled:Boolean;
 begin
   try

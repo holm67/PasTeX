@@ -6,7 +6,7 @@ var I:Integer;
 begin
   for I:=0 to High(Cards) do begin Cards[I].SelectionModel.Free; Cards[I].Panel.Free; end;
   if Wrapped<>nil then Wrapped.Free; if Plain<>nil then Plain.Free;
-  Parking.Free; Undo.Free; Redo.Free; Linked.Free; Document.Free; PreviewContext.Free; inherited Destroy;
+  Parking.Free; Linked.Free; Document.Free; PreviewContext.Free; inherited Destroy;
 end;
 procedure TMainForm.InitDocumentTabs;
 var Session:TOpenDocument; Item:TMenuItem; Popup:TPopupMenu;
@@ -18,13 +18,7 @@ begin
   FileTabs.Options:=FileTabs.Options+[nboShowCloseButtons,nboHidePageListPopup];
   TTabControlNoteBookStrings(FileTabs.Tabs).NoteBook.OnCloseTabClicked:=@FileTabCloseClicked;
   FDragTab:=-1; FPressedCloseTab:=-1;
-  if not (nbcShowCloseButtons in FileTabs.GetCapabilities) then begin
-    { Win32 tabs have no native close buttons. Use a clickable close image in
-      each title, keeping the widget's tab layout and overflow scrolling. }
-    FTabCloseImages:=TImageList.Create(Self); FTabCloseImages.Width:=Scale96ToForm(16);
-    FTabCloseImages.Height:=FTabCloseImages.Width; UpdateFileTabCloseIcon;
-    FileTabs.Images:=FTabCloseImages; FileTabs.OnGetImageIndex:=@FileTabImage;
-  end;
+  FTextTabClose:=not (nbcShowCloseButtons in FileTabs.GetCapabilities);
   FileTabs.OnMouseDown:=@FileTabMouseDown; FileTabs.OnMouseMove:=@FileTabMouseMove; FileTabs.OnMouseUp:=@FileTabMouseUp;
   Popup:=TPopupMenu.Create(Self); FileTabs.PopupMenu:=Popup; Popup.OnPopup:=@FileTabPopup;
   TabMoveLeft:=TMenuItem.Create(Self); TabMoveLeft.Caption:='Move left'; TabMoveLeft.Tag:=-1;
@@ -33,7 +27,7 @@ begin
   TabMoveRight.OnClick:=@MoveFileTabClick; Popup.Items.Add(TabMoveRight);
   Item:=TMenuItem.Create(Self); Item.Caption:='-'; Popup.Items.Add(Item);
   Item:=TMenuItem.Create(Self); Item.Caption:='Close file'; Item.OnClick:=@CloseFileClick; Popup.Items.Add(Item);
-  Session:=TOpenDocument.Create; Session.Document:=Document; Session.Undo:=FVisualUndo; Session.Redo:=FVisualRedo;
+  Session:=TOpenDocument.Create; Session.Document:=Document;
   Session.Parking:=TPanel.Create(Self); Session.Parking.Parent:=Self; Session.Parking.Visible:=False;
   FSessions.Add(Session); StoreDocumentTab;
   Item:=TMenuItem.Create(Self); Item.Caption:='Save all'; Item.OnClick:=@SaveAllClick; Item.ShortCut:=ShortCut(VK_S,[ssCtrl,ssShift,ssAlt]); FileMenu.Insert(FileMenu.Count-2,Item);
@@ -49,7 +43,7 @@ begin
   if not (csDestroying in ComponentState) then FormulaEditor.FinishDefinitionEdit;
   if not (csDestroying in ComponentState) and (FDocumentRefreshDue<>0) then QueuePreview;
   S:=TOpenDocument(FSessions[FSessionIndex]); S.Document:=Document; S.Cards:=Cards;
-  S.Undo:=FVisualUndo; S.Redo:=FVisualRedo; S.FileName:=FileName; S.Modified:=Modified;
+  S.FileName:=FileName; S.Modified:=Modified;
   if S.PluginSource then S.PluginText:=Editor.Text;
   S.Wrapped:=WrappedEditor; S.Plain:=PlainEditor; S.Editor:=Editor; S.WrapPlugin:=SourceWrap;
   S.Visual:=EquationMode; S.ActiveBlock:=ActiveBlock; S.EngineIndex:=Engine.ItemIndex;
@@ -57,11 +51,8 @@ begin
   S.PreambleExpanded:=FPreambleExpanded;
   S.ScrollX:=Scroll.HorzScrollBar.Position; S.ScrollY:=Scroll.VertScrollBar.Position;
   if Document.PreambleOnly and not S.PluginSource then PreambleEditor.GetSourceSelection(S.Anchor,S.Focus)
-  else if Editor.Visible then begin
-    S.Focus:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]);
-    S.Anchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]);
-    if S.Anchor=S.Focus then S.Anchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockEnd]);
-  end else FormulaEditor.GetSourceSelection(S.Anchor,S.Focus);
+  else if Editor.Visible then ReadEditorSelection(Editor,S.Anchor,S.Focus)
+  else FormulaEditor.GetSourceSelection(S.Anchor,S.Focus);
   S.NeedsPreview:=Pending or (Worker<>nil);
 end;
 function TMainForm.OpenFileCount:Integer;
@@ -69,16 +60,17 @@ begin if FSessions=nil then Result:=0 else Result:=FSessions.Count; end;
 function TMainForm.OpenFileName(Index:Integer):string;
 begin if Index=FSessionIndex then Result:=FileName else Result:=TOpenDocument(FSessions[Index]).FileName; end;
 procedure TMainForm.SwitchDocument(Index:Integer);
-var S,Old:TOpenDocument; I:Integer; WasSplit:Boolean; P:TTeXProject; DirtyFiles:TStringList;
+var S,Old:TOpenDocument; I:Integer; WasSplit,WasLayoutBusy:Boolean; P:TTeXProject; DirtyFiles:TStringList;
 begin
   if FSwitchingDocument or (FSessions=nil) or (Index<0) or (Index>=FSessions.Count) or (Index=FSessionIndex) then Exit;
+  if FSearch<>nil then FSearch.Hide;
   FManualPreview:=False;
   WasSplit:=FSplitView<>nil; ExitSplitView;
   if FPluginSourceDue<>0 then RefreshPluginSource;
   if FPagedView<>nil then RestoreContinuousWorkspace;
   FScaleClamped:=False;
   FormulaEditor.FinishCommand;
-  if FReblockQueued then begin if FormulaBox.Visible then ReblockVisual(0) else ReblockSource(0); end;
+  ReblockParagraph(0);
   FPreambleRefreshDue:=0;
   StoreDocumentTab;
   S:=TOpenDocument(FSessions[Index]);
@@ -86,12 +78,12 @@ begin
     must leave the active document, histories and controls together. }
   try
     if S.Linked<>nil then begin
-      P:=Project; DirtyFiles:=TStringList.Create;
+      P:=Project(S.Linked); DirtyFiles:=TStringList.Create;
       try
         P.Engine:=Engine.Items[S.EngineIndex];
         S.Linked.Refresh(P);
         if S.Document.Source<>S.Linked.Text then begin
-          S.Document.ParseFile(S.Linked.Text); S.ReloadLinked:=True; S.Undo.Clear; S.Redo.Clear;
+          S.Document.ParseFile(S.Linked.Text); S.ReloadLinked:=True; S.Document.History.Clear;
           S.Linked.ChangedFiles(DirtyFiles); if DirtyFiles.Count>0 then S.Modified:=True;
         end;
       finally DirtyFiles.Free; P.Free; end;
@@ -99,27 +91,26 @@ begin
   except FileTabs.TabIndex:=FSessionIndex; raise; end;
   FSwitchingDocument:=True;
   try
-    FLoading:=True;
+    FLoading:=True; WasLayoutBusy:=FLayoutBusy; FLayoutBusy:=True; Scroll.DisableAlign;
     try
     if FPluginSourcePane<>nil then begin FPluginSourcePane.Visible:=False; FPluginSourceSplit.Visible:=False; end;
     Inc(Revision); if Worker<>nil then Worker.Terminate; Pending:=False;
     Old:=TOpenDocument(FSessions[FSessionIndex]); ClearDocumentSelection;
     FormulaEditor.CancelSelectionDrag; FormulaBox.Visible:=False; FormulaBox.Parent:=Self;
+    FormulaEditor.ReleaseRenderCache; FreeAndNil(Old.PreviewContext.NativePageMeasurements);
     Editor.Visible:=False; Editor.Align:=alNone; Editor.Parent:=Old.Parking;
     if SourceTools<>nil then begin SourceTools.Visible:=False; SourceTools.Parent:=Self; end;
     if SourceGrip<>nil then begin SourceGrip.Visible:=False; SourceGrip.Parent:=Self; end;
-    for I:=0 to High(Cards) do begin
-      Cards[I].Panel.Parent:=Old.Parking; Cards[I].Image.ReleaseRenderCache;
-      FreeAndNil(Cards[I].Draft);
-    end;
+    for I:=0 to High(Cards) do Cards[I].Detach;
     FSessionIndex:=Index; FileTabs.TabIndex:=Index;
     Document:=S.Document; FileName:=S.FileName; Modified:=S.Modified;
-    FVisualUndo:=S.Undo; FVisualRedo:=S.Redo; Cards:=S.Cards; CacheContext:=S.CacheContext; LastLog:=S.LastLog;
+    Cards:=S.Cards; FViewportAfter:=-1;
+    CacheContext:=S.CacheContext; LastLog:=S.LastLog;
     WrappedEditor:=S.Wrapped; PlainEditor:=S.Plain; Editor:=S.Editor; SourceWrap:=S.WrapPlugin;
     if Editor=nil then begin
       WrappedEditor:=TSynEdit.Create(Self); Editor:=WrappedEditor; Editor.Parent:=Self;
       Editor.Visible:=False; Editor.SetDefaultKeystrokes; Editor.ResetMouseActions;
-      SourceWrap:=TLazSynEditLineWrapPlugin.Create(Editor); UseNativeSourceFonts(Editor); EnableSourceLinks(Editor);
+      SourceWrap:=TWrappedSource.Create(Editor); UseNativeSourceFonts(Editor); EnableSourceLinks(Editor);
       Editor.Font.Name:=FSourceFontPreference; Editor.Font.Size:=TOpenDocument(FSessions[0]).Wrapped.Font.Size;
       Editor.Highlighter:=Highlighter; Editor.PopupMenu:=EditPopup; Editor.OnChange:=@EditorChanged;
       Editor.OnKeyDown:=@EditorKeyDown; Editor.OnProcessCommand:=@SourceCommandBefore; Editor.OnCommandProcessed:=@SourceCommandAfter;
@@ -132,16 +123,18 @@ begin
     ActiveBlock:=-1; FPreambleEditing:=False; FPreviewOnly:=False; FSelectionRevision:=-1; FormulaEditor.InvalidateContext; FSelectionContext.Invalidate;
     FormulaEditor.FormulaSourceMode:=False;
     if FormulaSourceButton<>nil then FormulaSourceButton.Down:=False;
-    for I:=0 to High(Cards) do Cards[I].Panel.Parent:=Scroll;
+    if Length(Cards)<=EagerPreviewLimit then for I:=0 to High(Cards) do PreviewImageAt(I);
     RefreshProjectContext; UpdateSourceFonts;
-    finally FLoading:=False; end;
+    finally
+      try Scroll.EnableAlign; finally FLayoutBusy:=WasLayoutBusy; FLoading:=False; end;
+    end;
     RefreshPreambleEditor; UpdateLinkedBoundaries;
     if (Length(Cards)=0) or S.ReloadLinked then BuildCards else UpdatePreviewCards(0);
     S.ReloadLinked:=False;
     if (S.ActiveBlock>=0) and not Document.PreambleOnly and not S.PluginSource then begin
       EditBlock(Min(S.ActiveBlock,Document.Blocks.Count-1));
       if FormulaBox.Visible then FormulaEditor.SetSourceSelection(S.Anchor,S.Focus)
-      else begin Editor.BlockBegin:=BytePoint(Editor.Text,S.Anchor); Editor.BlockEnd:=BytePoint(Editor.Text,S.Focus); Editor.LogicalCaretXY:=BytePoint(Editor.Text,S.Focus); end;
+      else SetEditorSelection(Editor,Editor.Text,S.Anchor,S.Focus);
     end;
     LayoutCards(nil); ApplyAppearance;
     if S.PluginSource then ShowPluginSourceEditor else begin Editor.Highlighter:=Highlighter; TMenuItem(FindComponent('ExportPluginTeXMenu')).Visible:=False; end;
@@ -149,7 +142,7 @@ begin
       FPreambleEditing:=True; PreambleEditor.SetSourceSelection(S.Anchor,S.Focus);
     end;
     SetPreviewScroll(Scroll,S.ScrollX,S.ScrollY); UpdateTitle;
-    if S.NeedsPreview or (FRealtimeCompile and (Length(Cards)>0) and (Cards[0].Image.PreviewWidth=0)) then QueuePreview;
+    if S.NeedsPreview or (FRealtimeCompile and (Length(Cards)>0) and (Cards[0].Preview.Width=0)) then QueuePreview;
     SyncFullSource(True);
     if FFullSource<>nil then FFullSource.Caption:='Full source — '+ExtractFileName(FileName);
   finally FSwitchingDocument:=False; end;
@@ -173,7 +166,7 @@ begin CloseFileTab(nil); end;
 procedure TMainForm.CloseFileTab(Sender:TObject);
 var Original,Target:TOpenDocument; Index:Integer;
 begin
-  if DeferInput(@CloseFileTab,Sender) then Exit;
+  FinishInput;
   Target:=FClosingTab; FClosingTab:=nil; Index:=FSessions.IndexOf(Target);
   if Index<0 then Exit;
   Original:=TOpenDocument(FSessions[FSessionIndex]); SwitchDocument(Index); CloseFileClick(nil);
@@ -181,27 +174,16 @@ begin
     Index:=FSessions.IndexOf(Original); if Index>=0 then SwitchDocument(Index);
   end;
 end;
-procedure TMainForm.FileTabImage(Sender:TObject; TabIndex:Integer; var ImageIndex:Integer);
-begin ImageIndex:=0; end;
-procedure TMainForm.UpdateFileTabCloseIcon;
-var Image:TBitmap; N,Inset:Integer;
-begin
-  if FTabCloseImages=nil then Exit; Image:=TBitmap.Create;
-  try
-    N:=FTabCloseImages.Width; Inset:=Max(3,N div 4); Image.SetSize(N,N);
-    Image.Canvas.Brush.Color:=clFuchsia; Image.Canvas.FillRect(Rect(0,0,N,N));
-    Image.Canvas.Pen.Color:=InkColor; Image.Canvas.Pen.Width:=Max(1,N div 8);
-    Image.Canvas.Line(Inset,Inset,N-Inset,N-Inset); Image.Canvas.Line(Inset,N-Inset,N-Inset,Inset);
-    FTabCloseImages.Clear; FTabCloseImages.AddMasked(Image,clFuchsia);
-  finally Image.Free; end;
-end;
 function TMainForm.FileTabCloseHit(X,Y:Integer):Integer;
-var R:TRect;
+var Notebook:TCustomTabControl; R:TRect;
 begin
-  Result:=-1; if FTabCloseImages=nil then Exit;
+  Result:=-1; if not FTextTabClose then Exit;
   Result:=FileTabs.IndexOfTabAt(X,Y); if Result<0 then Exit;
-  R:=FileTabs.TabRect(Result);
-  if (X<R.Left+Scale96ToForm(4)) or (X>=R.Left+Scale96ToForm(8)+FTabCloseImages.Width) then Result:=-1;
+  { The notebook owns the native tab rectangles. }
+  Notebook:=TTabControlNoteBookStrings(FileTabs.Tabs).NoteBook;
+  R:=Notebook.TabRect(Result);
+  Inc(X,FileTabs.ClientOrigin.X-Notebook.ClientOrigin.X);
+  if (R.Right<=R.Left) or (X<R.Right-Scale96ToForm(21)) or (X>=R.Right-Scale96ToForm(3)) then Result:=-1;
 end;
 procedure TMainForm.MoveDocument(FromIndex,ToIndex:Integer);
 var Current:TOpenDocument;
@@ -265,12 +247,12 @@ begin
   end;
 end;
 procedure TMainForm.SourceMouseDown(Sender:TObject; Button:TMouseButton; Shift:TShiftState; X,Y:Integer);
-var SourceEditor:TSynEdit; ClickPos:TPoint; Offset,First,Last:Integer; Target:string;
+var SourceEditor:TSynEdit; Offset,First,Last:Integer; Source,Target:string;
 begin
   if (Button<>mbLeft) or not (ssCtrl in Shift) then Exit;
-  SourceEditor:=TSynEdit(Sender); ClickPos:=SourceEditor.PixelsToLogicalPos(Point(X,Y));
-  Offset:=Length(SourceEditor.TextBetweenPoints[Point(1,1),ClickPos]);
-  if not QueueLinkedFile(SourceEditor.Text,Offset) and TeXHyperlinkAt(SourceEditor.Text,Offset,Target,First,Last) then
+  SourceEditor:=TSynEdit(Sender); Offset:=SourceLinkOffset(SourceEditor,X,Y);
+  Source:=SourceEditor.Text;
+  if not QueueLinkedFile(Source,Offset) and TeXHyperlinkAt(Source,Offset,Target,First,Last) then
     GeneratedAction(Self,Target,-1,False);
 end;
 procedure TMainForm.VisualLinkClick(Sender:TObject; Offset:Integer; var Handled:Boolean);
@@ -291,7 +273,7 @@ end;
 procedure TMainForm.CloseFileClick(Sender:TObject);
 var Index:Integer; S:TOpenDocument;
 begin
-  if DeferInput(@CloseFileClick,Sender) then Exit;
+  FinishInput;
   if not MayDiscard then Exit; Index:=FSessionIndex; StoreDocumentTab;
   ExitSplitView;
   if FSessions.Count=1 then begin
@@ -300,8 +282,8 @@ begin
     S:=TOpenDocument(FSessions[0]); S.PluginSource:=False; S.PluginText:=''; S.PageMode:=False; S.Visual:=True; EquationMode:=True;
     if FPluginSourcePane<>nil then begin FPluginSourcePane.Visible:=False; FPluginSourceSplit.Visible:=False; end;
     Editor.Highlighter:=Highlighter;
-    FreeAndNil(S.Linked); Document.Parse(Starter); FileName:=''; Modified:=False; FVisualUndo.Clear; FVisualRedo.Clear;
-    S:=TOpenDocument(FSessions[0]); S.RootName:=''; BuildCards; UpdateTitle; RefreshProjectContext; QueuePreview; Exit;
+    FreeAndNil(S.Linked); Document.Parse(Starter); FileName:=''; Modified:=False; Document.History.Clear;
+    S.RootName:=''; S.DiskKey:=''; S.ObservedHeader:=''; S.ObservedEnding:=''; BuildCards; UpdateTitle; RefreshProjectContext; QueuePreview; Exit;
   end;
   if Index>0 then SwitchDocument(Index-1) else SwitchDocument(1);
   FSwitchingDocument:=True;
@@ -312,16 +294,17 @@ end;
 procedure TMainForm.SaveAllClick(Sender:TObject);
 var I,Index:Integer;
 begin
-  if DeferInput(@SaveAllClick,Sender) then Exit; Index:=FSessionIndex;
+  FinishInput; Index:=FSessionIndex;
   for I:=0 to FSessions.Count-1 do begin SwitchDocument(I); if Modified and not SaveDocument(False) then Break; end;
   SwitchDocument(Index);
 end;
-function TMainForm.Project:TTeXProject;
+function TMainForm.Project(Refreshing:TLinkedSource):TTeXProject;
 var I:Integer; S:TOpenDocument;
 begin
   Result:=TTeXProject.Create; Result.Engine:=Engine.Text;
   for I:=0 to FSessions.Count-1 do begin
-    S:=TOpenDocument(FSessions[I]); if S.Linked<>nil then S.Linked.Sources(Result);
+    S:=TOpenDocument(FSessions[I]);
+    if (S.Linked<>nil) and (S.Linked<>Refreshing) then S.Linked.Sources(Result);
   end;
   for I:=0 to FSessions.Count-1 do begin
     S:=TOpenDocument(FSessions[I]);
@@ -329,59 +312,64 @@ begin
     else Result.SetSource(S.FileName,FileDocumentSource(S));
   end;
 end;
+procedure TMainForm.InvalidateProjectContext;
+var I:Integer;
+begin
+  { Local package contents can change without a document edit. }
+  ClearFontSizes; FormulaEditor.InvalidateContext; FSelectionContext.Invalidate; FSelectionRevision:=-1;
+  if (FSessions<>nil) and (FSessionIndex>=0) then
+    TOpenDocument(FSessions[FSessionIndex]).PreviewContext.Invalidate;
+  for I:=0 to High(Cards) do begin
+    FreeAndNil(Cards[I].SelectionModel);
+    if Cards[I].Draft<>nil then Cards[I].Draft.InvalidateContext;
+  end;
+end;
 procedure TMainForm.RefreshProjectContext;
-var P:TTeXProject; Master:TTeXDocument; Root,RootSource,Body,Child:string; I,N:Integer; S:TOpenDocument;
+var P:TTeXProject; Master:TTeXDocument; Root,Body,Child:string; N:Integer; S:TOpenDocument;
 begin
   RefreshAddonChecks;
   FEffectivePreamble:=Document.Preamble; FProjectBefore:=''; FProjectAfter:='';
-  if Document.PreambleOnly then Exit;
-  if FSessions=nil then Exit; P:=Project; Master:=TTeXDocument.Create;
+  if Document.PreambleOnly or (FSessions=nil) then Exit;
+  S:=TOpenDocument(FSessions[FSessionIndex]); Root:=S.RootName;
+  if Root='' then Root:=TTeXProject.RootFile(Document.Preamble,FileName);
+  if ((Root='') or (Root=FileName)) and ((FileName='') or not MayHaveInputs(Document.Preamble)) then Exit;
+  P:=Project; Master:=nil;
   try
-    S:=TOpenDocument(FSessions[FSessionIndex]); Root:=S.RootName;
-    if Root='' then Root:=P.RootFile(Document.Source,FileName);
     if (Root<>'') and (Root<>FileName) then begin
-      S.RootName:=Root; RootSource:=P.ReadSource(Root); Master.Parse(P.Expanded(RootSource,Root));
+      S.RootName:=Root; Master:=TTeXDocument.Create; Master.Parse(P.Expanded(P.ReadSource(Root),Root));
       if Master.Preamble<>'' then begin
-        FEffectivePreamble:=Master.Preamble; Body:=''; for I:=0 to Master.Blocks.Count-1 do Body:=Body+Master.Blocks[I];
-        Child:=''; for I:=0 to Document.Blocks.Count-1 do Child:=Child+P.Expanded(Document.Blocks[I],FileName);
-        N:=Pos(Trim(Child),Body);
-        if (Trim(Child)<>'') and (N>0) then begin
-          FProjectBefore:=Copy(Body,1,N-1); FProjectAfter:=Copy(Body,N+Length(Trim(Child)),MaxInt);
+        FEffectivePreamble:=Master.Preamble; Body:=Master.SourceWith('','');
+        Child:=Trim(P.Expanded(Document.SourceWith('',''),FileName,FEffectivePreamble));
+        N:=Pos(Child,Body);
+        if (Child<>'') and (N>0) then begin
+          FProjectBefore:=Copy(Body,1,N-1); FProjectAfter:=Copy(Body,N+Length(Child),MaxInt);
         end;
       end;
     end else if FileName<>'' then FEffectivePreamble:=P.Expanded(Document.Preamble,FileName);
   finally Master.Free; P.Free; end;
 end;
 function TMainForm.PreviewSnapshot:string;
-var P:TTeXProject; Blocks:TStringList; I:Integer; Header,Body:string;
+var P:TTeXProject; Blocks:TStringList; I:Integer;
 begin
-  RefreshProjectContext; P:=Project; Blocks:=TStringList.Create;
+  RefreshProjectContext;
+  if not (puSubfile in Document.RequiredPackages) then
+    Exit(ParagraphDocument(FEffectivePreamble,Document.Blocks,-1,'',False,FProjectBefore,FProjectAfter,Engine.Text));
+  P:=Project; Blocks:=TStringList.Create;
   try
-    Body:=FProjectBefore;
-    for I:=0 to Document.Blocks.Count-1 do begin
-      Blocks.Add(P.Expanded(Document.Blocks[I],FileName,FEffectivePreamble)); Body:=Body+Blocks[I];
-    end;
-    Body:=Body+FProjectAfter;
-    Header:=SyncMathRSFS(FEffectivePreamble,Body); Header:=SyncLanguagePackages(Header,Body,Engine.Text); Header:=SyncLayoutPackages(Header,Body);
-    Result:=ParagraphDocument(Header,Blocks,-1,'',False,FProjectBefore,FProjectAfter);
+    Blocks.Capacity:=Document.Blocks.Count;
+    for I:=0 to Document.Blocks.Count-1 do Blocks.Add(P.Expanded(Document.Blocks[I],FileName,FEffectivePreamble));
+    Result:=ParagraphDocument(FEffectivePreamble,Blocks,-1,'',False,FProjectBefore,FProjectAfter,Engine.Text);
   finally Blocks.Free; P.Free; end;
 end;
-function TMainForm.SyncDocumentPackages(const Body:string):string;
+function TMainForm.SyncDocumentPackages:string;
 begin
   Result:=Document.Preamble;
-  if not CompilableTeXDocument(Result) then Exit;
-  { Input fragments inherit their master's packages. Never write preamble
-    commands into a body-only subfile. Snapshot dependencies live in the root. }
-  if (Result='') and (FSessions<>nil) and
-     (TOpenDocument(FSessions[FSessionIndex]).RootName<>'') then Exit;
-  Result:=SyncMathRSFS(Result,Body); Result:=SyncLanguagePackages(Result,Body,Engine.Text);
-  Result:=SyncCitationPackages(Result,Body);
-  Result:=SyncLayoutPackages(Result,Body);
+  if CompilableTeXDocument(Result) then Result:=SyncRequiredPackages(Result,Engine.Text,Document.RequiredPackages);
 end;
 procedure TMainForm.OpenLinkedFiles(Sender:TObject);
 var P:TTeXProject; Links:TStringList; D:TForm; List:TListBox; B:TButton; I,ParentIndex:Integer; Root,Selected:string;
 begin
-  if DeferInput(@OpenLinkedFiles,Sender) then Exit; P:=Project; Links:=TStringList.Create; D:=TForm.CreateNew(Self);
+  FinishInput; P:=Project; Links:=TStringList.Create; D:=TForm.CreateNew(Self);
   try
     P.LinkedFiles(FileDocumentSource(TOpenDocument(FSessions[FSessionIndex])),FileName,Links);
     if Links.Count=0 then begin StatusText:='This file has no linked subfiles.'; Exit; end;
@@ -395,10 +383,10 @@ begin
   finally D.Free; Links.Free; P.Free; end;
 end;
 procedure TMainForm.OpenRootClick(Sender:TObject);
-var Root:string; P:TTeXProject;
+var Root:string;
 begin
-  if DeferInput(@OpenRootClick,Sender) then Exit; Root:=TOpenDocument(FSessions[FSessionIndex]).RootName;
-  if Root='' then begin P:=Project; try Root:=P.RootFile(Document.Source,FileName); finally P.Free; end; end;
+  FinishInput; Root:=TOpenDocument(FSessions[FSessionIndex]).RootName;
+  if Root='' then Root:=TTeXProject.RootFile(Document.Preamble,FileName);
   if Root<>'' then LoadDocument(Root) else StatusText:='This file is the master document. Use % !TeX root = main.tex in a subfile.';
 end;
 procedure TMainForm.UpdateSourceFonts;
@@ -419,7 +407,8 @@ var I:Integer; Session:TOpenDocument;
   var J:Integer;
   begin
     for J:=0 to High(Items) do begin
-      Items[J].Image.ClearPreview; FreeAndNil(Items[J].SelectionModel);
+      if Items[J].Image<>nil then Items[J].Image.ClearPreview;
+      Items[J].Preview:=Default(TPreviewContent); FreeAndNil(Items[J].SelectionModel);
       Items[J].Positions:=''; Items[J].LayoutXML:=''; Items[J].LayoutPage:=0;
     end;
   end;
@@ -454,28 +443,29 @@ begin
         begin
           FreeAndNil(Cards[I].SelectionModel);
           if Worker.PageLayoutOnly then begin
-            if not Cards[I].Image.LoadVectorPreview(VectorPDF,I+1,Worker.DPI) then
+            if not Cards[I].Preview.LoadVector(VectorPDF,I+1,Worker.DPI) then
               raise Exception.Create('Invalid PDF preview page dimensions.');
           end else begin
-            Cards[I].Image.LoadPreview(Worker.Images[I]);
-            Cards[I].Image.Surface.SetVector(VectorPDF,I+1);
+            Cards[I].Preview.LoadPNG(Worker.Images[I]);
+            Cards[I].Preview.PDF:=VectorPDF; Cards[I].Preview.Page:=I+1;
           end;
           Cards[I].Positions:=Worker.Positions; Cards[I].LayoutXML:=Worker.LayoutXML; Cards[I].LayoutPage:=I+1;
           Cards[I].SourceKey := Trim(Document.Blocks[I]);
-          Cards[I].Image.Surface.SetSourceGraphics(Cards[I].SourceKey);
           FreeAndNil(Cards[I].Draft);
-          Cards[I].Image.Visible:=(I<>ActiveBlock) or
-            not (FormulaBox.Visible or Editor.Visible);
+          if Cards[I].Image<>nil then begin
+            Cards[I].Image.RestoreContent(Cards[I].Preview);
+            Cards[I].Image.Surface.SetSourceGraphics(Cards[I].SourceKey);
+            Cards[I].Image.Visible:=(I<>ActiveBlock) or not (FormulaBox.Visible or Editor.Visible);
+          end;
           Cards[I].PreviewState:=0;
         end;
         FormulaEditor.PreviewFrame:=0;
         if (ActiveBlock>=0) and FormulaBox.Visible then
           FormulaEditor.SetGeneratedPreview(Cards[ActiveBlock].Image,Cards[ActiveBlock].LayoutXML,Cards[ActiveBlock].LayoutPage);
         UpdatePreviewCards(-1);
-        LayoutCards(nil);
-        RestorePreviewAnchor(Anchor);
+        LayoutPreview(@Anchor);
         UpdateDocumentSelection;
-        StatusText := IntToStr(Length(Cards)) + ' paragraphs · click to edit · Esc returns to preview';
+        StatusText:='Preview ready';
       except
         on E: Exception do Worker.ErrorText := E.Message;
       end;
@@ -484,62 +474,74 @@ begin
     begin
       LastLog := Worker.ErrorText + LineEnding + Worker.LogText;
       StatusText := Worker.ErrorText + ' Previous previews may be out of date.';
-      UpdatePreviewCards(2); LayoutCards(nil); RestorePreviewAnchor(Anchor);
+      UpdatePreviewCards(2); LayoutPreview(@Anchor);
     end;
   end;
   FreeAndNil(Worker);
 end;
 
-procedure TMainForm.UpdatePreviewCards(State:Integer);
-var I,BeforeOffset,ActiveOffset,Prepared,DraftWidth,CardWidth,LayoutWidth:Integer; Directory,Header,FullSource,Declarations,ActiveDeclarations:string; SharedContext:TTeXContext; NewDraft,AppendixMarker,LargeDocument:Boolean; Zoom:Double;
+function BlockStartsWith(const S,Command:string):Boolean;
+var P:Integer;
 begin
-  Prepared:=0; LargeDocument:=Length(Cards)>24;
+  P:=1; SkipTeXSpace(S,P);
+  Result:=(P<=Length(S)) and (S[P]='\') and (ReadTeXCommand(S,P)=Command);
+end;
+
+function TMainForm.PreviewGeometry(LayoutWidth,DocumentWidth:Integer; out CardWidth:Integer):Double;
+begin
+  if FFitWidth then begin
+    CardWidth:=Max(100,LayoutWidth-64);
+    Result:=(CardWidth-24)/Max(1,PreviewContentWidth);
+  end else begin
+    CardWidth:=Max(100,Round(Min(940,LayoutWidth-64)*FPreviewPercent/100));
+    Result:=Min(FPreviewPercent/100,(CardWidth-24)/Max(1,DocumentWidth));
+  end;
+end;
+
+procedure TMainForm.UpdatePreviewCards(State:Integer);
+var I,First,After,ScrollTop,ScrollBottom,Prepared,DraftWidth,CardWidth:Integer;
+    Directory,Header:string; SharedContext:TTeXContext; NewDraft,AppendixMarker,LargeDocument:Boolean; Zoom:Double;
+begin
+  Prepared:=0; LargeDocument:=Length(Cards)>EagerPreviewLimit;
   Scroll.DisableAlign;
   try
   if State>=0 then RefreshProjectContext;
   FPermanentAvailable:=UseCompiledPreview;
   Header:=FEffectivePreamble+FProjectBefore;
   if Header='' then Header:=Document.Preamble;
-  LayoutWidth:=PreviewLayoutWidth(Scroll);
-  if FFitWidth then CardWidth:=Max(100,LayoutWidth-64)
-  else CardWidth:=Max(100,Round(Min(940,LayoutWidth-64)*FPreviewPercent/100));
   DraftWidth:=DocumentPreviewWidth(Header);
-  if FFitWidth then Zoom:=(CardWidth-24)/Max(1,PreviewContentWidth)
-  else Zoom:=Min(FPreviewPercent/100,(CardWidth-24)/Max(1,DraftWidth));
+  Zoom:=PreviewGeometry(PreviewLayoutWidth(Scroll),DraftWidth,CardWidth);
   DraftWidth:=Max(80,Min(CardWidth-24,Round(DraftWidth*Zoom)));
-  if State>=0 then for I:=0 to High(Cards) do if Cards[I].ContextSource<>Document.Blocks[I] then begin
-    Cards[I].ContextSource:=Document.Blocks[I];
-    Cards[I].Declarations:=TeXContextDeclarations(Cards[I].ContextSource);
-  end;
   Directory:=DocumentDirectory;
-  SharedContext:=nil; Declarations:=''; BeforeOffset:=0; ActiveOffset:=0; ActiveDeclarations:='';
+  SharedContext:=nil;
   if (FSessions<>nil) and (FSessionIndex>=0) then begin
     SharedContext:=TOpenDocument(FSessions[FSessionIndex]).PreviewContext;
-    if State>=0 then begin
-      FullSource:=Header;
-      for I:=0 to Document.Blocks.Count-1 do FullSource:=FullSource+Document.Blocks[I];
-      SharedContext.Load(FullSource+FProjectAfter,Directory,Engine.Text);
-    end;
+    SharedContext.DeferNativePages:=LargeDocument;
+    if State>=0 then
+      if (Header=Document.Preamble) and (FProjectAfter='') then SharedContext.Load(Document,Directory,Engine.Text)
+      else SharedContext.Load(Document.SourceWith(Header,FProjectAfter),Directory,Engine.Text);
   end;
-  for I:=0 to High(Cards) do begin
-    AppendixMarker:=Copy(Trim(Document.Blocks[I]),1,9)='\appendix';
-    if I>0 then begin
-      Declarations:=Declarations+Cards[I-1].Declarations;
-      Inc(BeforeOffset,Length(Document.Blocks[I-1]));
+  ScrollTop:=Scroll.VertScrollBar.Position; ScrollBottom:=ScrollTop+Scroll.ClientHeight;
+  First:=0; After:=Length(Cards);
+  if (State<0) and (FViewportAfter>=0) then PreviewCardRange(ScrollTop,ScrollBottom,First,After);
+  for I:=First to After-1 do begin
+    AppendixMarker:=BlockStartsWith(Document.Blocks[I],'appendix');
+    if Cards[I].Folded then begin
+      if Cards[I].Panel<>nil then Cards[I].Panel.Visible:=False;
+      Continue;
     end;
-    if I=ActiveBlock then begin ActiveOffset:=BeforeOffset; ActiveDeclarations:=Declarations; end;
-    if Cards[I].Folded then begin Cards[I].Panel.Visible:=False; Continue; end;
-    if FPermanentAvailable and (Cards[I].Image.PreviewWidth>0) and (Cards[I].SourceKey=Trim(Document.Blocks[I])) and
+    if FPermanentAvailable and (Cards[I].Preview.Width>0) and (Cards[I].SourceKey=Trim(Document.Blocks[I])) and
        not AppendixMarker and not Cards[I].PartlyFolded then begin
       Cards[I].PreviewState:=0;
       if Cards[I].Draft<>nil then Cards[I].Draft.Visible:=False;
-      if I<>ActiveBlock then Cards[I].Image.Visible:=True; Continue;
+      if (I<>ActiveBlock) and (Cards[I].Image<>nil) then Cards[I].Image.Visible:=True;
+      Continue;
     end;
     if State>0 then Cards[I].PreviewState:=State;
     if Cards[I].PreviewState=0 then Cards[I].PreviewState:=1;
     if not FPermanentAvailable or AppendixMarker then Cards[I].PreviewState:=0;
-    if (I=ActiveBlock) and FormulaBox.Visible then begin
-      { The visual editor already owns this paragraph's live tree. }
+    if (I=ActiveBlock) and (FormulaBox.Visible or Editor.Visible) then begin
+      { Each editor owns its active paragraph. Rebuild the preview when the card is exposed. }
       FreeAndNil(Cards[I].Draft); Cards[I].Image.Visible:=False;
       Continue;
     end;
@@ -548,8 +550,8 @@ begin
       Continue;
     end;
     if ((State<0) or LargeDocument) and (I<>ActiveBlock) and
-       ((Cards[I].DocumentTop+Max(65,Max(Cards[I].MeasuredHeight,Cards[I].Panel.Height))<Scroll.VertScrollBar.Position) or
-        (Cards[I].DocumentTop>Scroll.VertScrollBar.Position+Scroll.ClientHeight) or
+       ((Cards[I].DocumentTop+Max(65,Cards[I].MeasuredHeight)<ScrollTop) or
+        (Cards[I].DocumentTop>ScrollBottom) or
         ((Cards[I].DocumentTop=0) and (I>12))) then begin
       { Background refresh must not recreate evicted offscreen cards before
         visible ones. Expensive frames would consume every layout budget. }
@@ -561,6 +563,7 @@ begin
       large-document previews once the scroll range is established. }
     if NewDraft and LargeDocument and (State>=0) then Continue;
     if NewDraft then begin
+      PreviewImageAt(I);
       Cards[I].Draft:=TMathEditor.Create(Cards[I].Panel); Cards[I].Draft.Parent:=Cards[I].Panel;
       Cards[I].Draft.OnGeneratedAction:=@GeneratedAction; Cards[I].Draft.ReadOnly:=True; Cards[I].Draft.TabStop:=False; Cards[I].Draft.Tag:=I;
       Cards[I].Draft.DeferLayout:=not PluginSourceActive;
@@ -568,22 +571,23 @@ begin
     end;
     Cards[I].Draft.SetContext(Header,Directory,Engine.Text,'',False);
     Cards[I].Draft.ConfigureSourceFont(WrappedEditor.Font);
-    Cards[I].Draft.SetDocumentContext(Document.Blocks,I,SharedContext,Declarations,BeforeOffset);
-    Cards[I].Draft.SetFoldedRanges(FFoldedSources,Document.SourceOffset(I,0),Length(Document.Blocks[I]));
+    Cards[I].Draft.SetParagraphContext(Document,I,SharedContext,FFoldedSources);
     if NewDraft or (Cards[I].Draft.Formula<>Document.Blocks[I]) then Cards[I].Draft.LoadParagraph(Document.Blocks[I],nil);
     Cards[I].Draft.PreviewFrame:=Cards[I].PreviewState; Cards[I].Draft.Visible:=I<>ActiveBlock;
     Cards[I].Image.Visible:=False;
     if Cards[I].Draft.LayoutPending then begin
       Cards[I].Draft.PreviewZoom:=Zoom; Cards[I].Draft.TextAreaWidth:=DraftWidth; Cards[I].Draft.Width:=DraftWidth;
-      Cards[I].MeasuredHeight:=Cards[I].Draft.PreferredHeight; Inc(Prepared);
+      Cards[I].MeasuredHeight:=Cards[I].Draft.PreferredHeight;
+      Cards[I].Estimated:=False; Inc(Prepared);
     end;
   end;
   if (ActiveBlock>=0) and FormulaBox.Visible then begin
     FormulaEditor.SetContext(Header,Directory,Engine.Text,'',False);
-    FormulaEditor.SetDocumentContext(Document.Blocks,ActiveBlock,SharedContext,ActiveDeclarations,ActiveOffset);
-    FormulaEditor.SetFoldedRanges(FFoldedSources,Document.SourceOffset(ActiveBlock,0),Length(Document.Blocks[ActiveBlock]));
+    FormulaEditor.SetParagraphContext(Document,ActiveBlock,SharedContext,FFoldedSources);
     FormulaEditor.PreviewFrame:=Cards[ActiveBlock].PreviewState;
   end;
+  if (Prepared>0) and (FSelectionStartBlock>=0) and (FSelectionEndBlock<>FSelectionStartBlock) then
+    UpdateDocumentSelection;
   finally Scroll.EnableAlign; end;
 end;
 function TMainForm.DocumentDirectory:string;
@@ -595,10 +599,14 @@ begin
   Result:=ExtractFileDir(Root); if Result='' then Result:=GetCurrentDir;
 end;
 procedure TMainForm.NotifyProjectChanged;
-var Current,Other:TOpenDocument; Source,Root,OtherRoot:string; I,J:Integer;
+var Current,Other:TOpenDocument; Root,OtherRoot:string; I,J:Integer;
 begin
-  if FSessions=nil then Exit; Current:=TOpenDocument(FSessions[FSessionIndex]); Source:=Document.Source;
-  if Current.ObservedSource=Source then Exit; Current.ObservedSource:=Source;
+  if (FSessions=nil) or (FSessions.Count<2) then Exit;
+  Current:=TOpenDocument(FSessions[FSessionIndex]);
+  if (Current.ObservedRevision=Document.BlockRevision) and (Current.ObservedHeader=Document.Preamble)
+    and (Current.ObservedEnding=Document.Ending) then Exit;
+  Current.ObservedRevision:=Document.BlockRevision;
+  Current.ObservedHeader:=Document.Preamble; Current.ObservedEnding:=Document.Ending;
   Root:=Current.RootName; if Root='' then Root:=FileName;
   if Root='' then Exit;
   for I:=0 to FSessions.Count-1 do begin
@@ -606,8 +614,7 @@ begin
     if OtherRoot='' then OtherRoot:=Other.FileName; if OtherRoot<>Root then Continue;
     Other.NeedsPreview:=True;
     for J:=0 to High(Other.Cards) do begin
-      if (FileName=Root) or (Pos('\input',Other.Cards[J].SourceKey)>0) or
-         (Pos('\include',Other.Cards[J].SourceKey)>0) or (Pos('\subfile',Other.Cards[J].SourceKey)>0) or
+      if (FileName=Root) or MayHaveInputs(Other.Cards[J].SourceKey) or
          (Pos('\ref',Other.Cards[J].SourceKey)>0) or (Pos('\eqref',Other.Cards[J].SourceKey)>0) or
          (Pos('\autoref',Other.Cards[J].SourceKey)>0) then Other.Cards[J].SourceKey:='';
     end;

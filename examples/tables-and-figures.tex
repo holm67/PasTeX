@@ -43,7 +43,7 @@ JPEG and PDF images. Image settings change the file, width and height.
 \begin{tabular}{lp{4cm}}
 Text & A paragraph cell can contain a longer sentence that wraps onto
 several lines, including \textbf{bold text} and inline mathematics $x^2$. \\
-Another row & A tabular can appear directly in body text.
+Another row & A tabular environment can appear directly in body text.
 \end{tabular}
 
 \section{Rules and rectangular selections}
@@ -57,16 +57,12 @@ C & 20 & 24 \\
 \bottomrule
 \end{tabular}
 
-This grid uses booktabs rules instead of repeated horizontal lines. Select a
-rectangle from A's first value to B's last value. The border buttons apply to
-the selected cells; repeated border actions preserve a single rule.
-Use the lines dialog for a visual overview. Remove a border, then undo.
+The \texttt{booktabs} package distinguishes outer rules from the rule
+below the headings. Drag from 10 to 18 to select the four numeric cells
+for samples A and B. Use the Table tab to adjust their borders.
 
-Duplicate the B row, move it up, then delete it. Repeat with a column. Use arrows
-to leave the first or last cell. Copy a rectangular selection and paste it into
-another selected range. Caption settings change text, placement and label;
-renaming a label updates its references. Try editing the image width as a
-number with a text-width unit, and edit its caption independently of the image.
+The row and column tools move or duplicate a selection. Caption settings
+control the text, placement and label. Renaming a label updates its references.
 
 \subsection*{Repeated columns and diagonal headers}
 The column specification \verb+*{5}{c|}c+ repeats five centered columns with
@@ -105,11 +101,12 @@ Group & Quantity & Value \\
 \end{adjustbox}
 \end{center}
 \section{Flexible columns, multiline cells and colors}
-The X columns share the remaining width. Edit the two lines inside each
-makecell directly; colors are stored in ordinary xcolor table commands.
-\begin{tabularx}{\linewidth}{@{}lXX@{}}
+The two X columns share the remaining width. Edit the lines in the last
+cell of the first data row or apply a color to a row or cell.
+
+\noindent\begin{tabularx}{\linewidth}{@{}lXX@{}}
 \toprule
-\rowcolor{blue!10} Name & Description & Notes \\
+\rowcolor{blue!10} Name & Description & Notes \tabularnewline[2pt]
 \midrule
 Flexible & This column wraps a longer sentence to fit the available width.
  & \makecell[l]{First line\\Second line} \\
@@ -121,12 +118,13 @@ Colored & \cellcolor{green!15}An emphasized cell & Another flexible column. \\
 \newsavebox{\samplebox}
 \sbox{\samplebox}{\textsf{Reusable text} with $x^2$}
 \typeout{PasTeX saved-box example}
-The stored content can appear twice: \usebox{\samplebox} and \usebox{\samplebox}.
+Reuse the box: \usebox{\samplebox} and \usebox{\samplebox}.
 
 \begin{landscape}
 \section{Landscape content}
 The compiled page is rotated by pdflscape. Continuous editing keeps its
-contents upright; use the compiled PDF to check page rotation.
+contents upright. Open the compiled PDF to check page rotation.
+
 \begin{tabular}{lll}\toprule First&Second&Third\\\midrule A&B&C\\\bottomrule\end{tabular}
 \end{landscape}
 \end{document}

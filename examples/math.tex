@@ -15,7 +15,7 @@
 \begin{document}
 \section*{Mathematics in PasTeX}
 This reference covers symbols, structures, fonts, equation layouts, and custom
-commands. Click a formula to edit it; the Equation tab provides insertion tools.
+commands. Click a formula to edit it or use the Equation tab to insert one.
 Press Space to leave a script, and use the arrow keys to move between fields.
 See the user's guide for tables, figures, theorems, and bibliography editing.
 
@@ -31,7 +31,7 @@ controls to change an inline formula into a display.
 \begin{equation}\label{eq:gaussian}
  \int_{-\infty}^{\infty}e^{-x^2}\,dx=\sqrt{\pi}.
 \end{equation}
-Equation~\eqref{eq:gaussian} demonstrates a label and a clickable reference.
+Equation~\eqref{eq:gaussian} gives the Gaussian integral.
 A custom tag replaces the automatic equation number:
 \begin{equation}
  a^2+b^2=c^2.\tag{P}\label{eq:pythagoras}
@@ -57,13 +57,17 @@ Operators, relations, sets, and miscellaneous symbols:
  A\cap B,\quad A\cup B,\quad A\setminus B,\quad A\oplus B,\quad A\otimes B
 \]
 \[
- x\leq y,\quad x\geq y,\quad x\neq y,\quad x\approx y,\quad x\equiv y,\quad
- x\sim y,\quad x\in A,\quad A\subseteq B,\quad \forall x,\quad \exists y,\quad
+ x\leq y,\quad x\geq y,\quad x\neq y,\quad x\approx y,\quad x\equiv y,\quad x\sim y.
+\]
+\[
+ x\in A,\quad A\subseteq B,\quad \forall x,\quad \exists y,\quad
  \varnothing,\quad \infty,\quad \nabla,\quad \partial.
 \]
 \[
  A\to B,\quad A\leftarrow B,\quad A\leftrightarrow B,\quad
- A\Rightarrow B,\quad A\Leftarrow B,\quad A\Leftrightarrow B,\quad
+ A\Rightarrow B,\quad A\Leftarrow B,\quad A\Leftrightarrow B.
+\]
+\[
  x\mapsto x^2,\quad A\hookrightarrow B,\quad A\xrightarrow{f}B.
 \]
 
@@ -82,15 +86,15 @@ Double brackets also support fixed sizes and automatic growth:
  \llfloor x\rrfloor\quad\llceil y\rrceil\quad
  \biginterleave_{i=1}^{n} A_i.
 \]
-Package-defined symbols use the installed font outlines and metrics. Some
-catalogue entries require packages or programmable definitions beyond native
-preview; use permanent preview to check their complete output.
+PasTeX includes Computer Modern, Latin Modern, AMS, RSFS, and WASY fonts.
+Install the corresponding \TeX{} packages for additional symbols such as
+\verb|\llbracket| from \texttt{stmaryrd}.
 Text symbols such as \verb|\phone| need \verb|\text{\phone}| inside mathematics.
 
 \section{Fractions, roots, and scripts}
 Compare inline $x_i^2$, $x^{n^2}_{i,j}$, $\sqrt{x}$, $\sqrt[n]{x+1}$,
-and $\frac{1}{n^2}$. Empty arguments use editable placeholders in instant
-editing; placeholders do not become part of the source.
+and $\frac{1}{n^2}$. Editable placeholders for empty arguments appear only
+in the visual editor.
 
 \[
  \frac{a+b}{c+d}\qquad
@@ -98,11 +102,21 @@ editing; placeholders do not become part of the source.
  \sqrt[3]{\frac{a+b}{c+d}}\qquad
  \binom{n}{k}
 \]
-Explicit text and display styles:
+Compare the text and display styles in each pair.
 \[
  \tfrac{1}{2}+\dfrac{1}{2}\qquad
  \tbinom{n}{k}+\dbinom{n}{k}\qquad
  \sqrt{\pi}+\sqrt[n]{x+1}.
+\]
+Use \verb|\cfrac| for a continued fraction. The six arguments of
+\verb|\genfrac| specify the two delimiters, rule thickness, style,
+numerator and denominator. A zero thickness gives a stack of symbols.
+\[
+ 1+\cfrac{1}{1+\cfrac{1}{1+\cfrac{1}{2}}}=\frac85
+ \qquad
+ \genfrac{\langle}{\rangle}{0pt}{}{n}{k}
+ \qquad
+ \genfrac{[}{]}{0.7pt}{}{x+y}{x-y}
 \]
 
 \section{Operators and limits}
@@ -120,6 +134,10 @@ $\max(a,b)$, and $\rank A$.
 \]
 Inline limits, $\sum_{n=0}^{\infty}a_n$ and $\int_{\mathbb{R}}f(x)\,dx$,
 use smaller operators than the displayed versions.
+Use \verb|\substack| for multiple conditions on a sum.
+\[
+ \sum_{\substack{1\le k\le 6\\k\text{ odd}}}k=1+3+5=9.
+\]
 \[
  \bigcup_{i=1}^n A_i,\qquad
  \bigcap_{i=1}^n A_i,\qquad
@@ -146,6 +164,13 @@ Inline $\stylemark$ and $x_{\stylemark_{\stylemark}}$ compare with
  \stylemark,\qquad a+\phantom{b}=c,\qquad a+\hphantom{b}=c.
 \]
 The phantom commands reserve the dimensions of their arguments.
+Use \verb|\mathclap| to center a long condition under an operator without
+widening the sum. The two radicals use \verb|\smash[b]| to match depths.
+\[
+ \sum_{\mathclap{1\le k\le n,\ k\text{ odd}}} k
+ =\left\lceil\frac{n}{2}\right\rceil^2,
+ \qquad \sqrt{x}+\sqrt{\smash[b]{y}}.
+\]
 The following fraction uses \verb|\mathpalette| to pass the current math
 style to a two-argument helper.
 \newcommand{\adaptfrac}[2]{{#1\frac{#2}{1+#2}}}
@@ -178,8 +203,8 @@ come from \texttt{mathtools}. The preamble defines \verb|\reallywidehat| using
 \]
 
 \section{Matrices and determinants}
-Choose the matrix type and dimensions from the Equation tab. Within a matrix,
-arrow keys move through cells; the grid tools add or delete rows and columns.
+On the Equation tab, select Matrix and choose the delimiters and dimensions.
+Use the arrow keys to move between cells.
 \[
  \begin{matrix}a&b\\c&d\end{matrix}\quad
  \begin{pmatrix}1&2&3\\4&5&6\end{pmatrix}\quad
@@ -190,11 +215,11 @@ arrow keys move through cells; the grid tools add or delete rows and columns.
  \begin{vmatrix}a&b\\c&d\end{vmatrix}=ad-bc,\qquad
  \begin{Vmatrix}x&0\\0&y\end{Vmatrix}.
 \]
-A small matrix can appear inline:
-$A=\left(\begin{smallmatrix}1&0\\0&1\end{smallmatrix}\right)$.
-An array allows explicit column alignment:
+For an inline matrix, select Compact. Right alignment keeps the units digits
+together in $A=\begin{bsmallmatrix*}[r]1&-12\\24&3\end{bsmallmatrix*}$.
+An array can also specify the spacing between columns.
 \[
- \begin{array}{rcl}
+ \begin{array}{@{}r@{\;}c@{\;}l@{}}
   x+y&=&3\\
   x-y&=&1
  \end{array}
@@ -226,6 +251,17 @@ double-quad spacing:
  ab\qquad a\,b\qquad a\:b\qquad a\;b\qquad
  a\quad b\qquad a\qquad b.
 \]
+A math kern has a fixed width. A math skip can also stretch or shrink
+when TeX justifies a line. Use \verb|\nonscript| to omit the immediately
+following spacing in a subscript or superscript.
+\[
+ a\mkern9mu b \qquad a\mskip9mu plus3mu minus2mu b \qquad
+ X_{a\nonscript\mkern9mu b}.
+\]
+Stretch orders allow adjustable gaps to share the available line width.
+In the following paragraph, the two gaps of order \verb|fill| use weights 1 and 2.
+
+\noindent First\hskip0pt plus1fill Second\hskip0pt plus2fill Third.
 
 \section{Accents and annotations}
 Compare fixed $\hat{x}$ and $\hat{xxxxxxxxxxxx}$ with extensible
@@ -315,6 +351,14 @@ Use aligned or gathered for smaller blocks inside a display:
   -x&\text{otherwise.}
  \end{cases}
  \qquad a_{\text{initial}}=0.
+\]
+In \verb|cases*| the second column is ordinary text. Enclose formulas in
+that column in dollar signs.
+\[
+ |x|=\begin{cases*}
+   x & if $x\geq0$,\\
+  -x & otherwise.
+ \end{cases*}
 \]
 
 \section{Custom commands and literal source}

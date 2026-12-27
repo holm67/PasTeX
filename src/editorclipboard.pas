@@ -2,16 +2,27 @@ unit EditorClipboard;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, Types, LCLType, Clipbrd, SynEdit, SynEditTypes;
+uses Classes, LCLType, Clipbrd{$IFNDEF LCLgtk3}, Types, SynEdit, SynEditTypes{$ENDIF};
 function ReadClipboardText:string;
+function HasClipboardText:Boolean;
+procedure WriteClipboardText(const Value:string);
 function ReadBodyClipboard:string;
 function HasVisualClipboard:Boolean;
 procedure WriteVisualClipboard(const Source,Body:string);
-procedure ConfigureClipboard(Editor:TSynEdit);
+{$IFNDEF LCLgtk3}procedure ConfigureClipboard(Editor:TSynEdit);{$ENDIF}
 implementation
 uses SysUtils
   {$IFDEF LCLqt5}, Qt5{$ENDIF}{$IFDEF LCLqt6}, Qt6{$ENDIF};
 const BodyFormat='application/x-pastex-body';
+function HasClipboardText:Boolean;
+begin Result:=Clipboard.HasFormat(CF_TEXT); end;
+procedure WriteClipboardText(const Value:string);
+begin Clipboard.AsText:=Value; end;
+procedure CleanClipboardText(var Value:string);
+begin
+  { A null terminates SynEdit's wrap scan before the end of the buffer. }
+  if Pos(#0,Value)>0 then Value:=StringReplace(Value,#0,'',[rfReplaceAll]);
+end;
 function ReadFormat(const Name:string; out Value:string):Boolean;
 {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
 var Data:QMimeDataH; Bytes:QByteArrayH; Mime:WideString;
@@ -37,37 +48,40 @@ begin
     if Value<>'' then Stream.ReadBuffer(Value[1],Length(Value));
   finally Stream.Free; end;
 {$ENDIF}
-  if (Value<>'') and (Value[Length(Value)]=#0) then SetLength(Value,Length(Value)-1);
+  CleanClipboardText(Value);
 end;
 function ReadClipboardText:string;
+{$IFDEF LCLgtk3}
+begin Result:=Clipboard.AsText; CleanClipboardText(Result); end;
+{$ELSE}
 const Formats:array[0..2] of string=('text/plain;charset=utf-8','text/plain;charset=UTF-8','UTF8_STRING');
 var Name:string;
   {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}Data:QMimeDataH; Text:WideString;{$ENDIF}
 begin
-  { Ask for Unicode text explicitly. Legacy STRING and rich-text targets can
-    contain encoding escapes rather than the characters the user copied. }
+  { Some legacy STRING and rich-text targets encode characters as escapes. }
   for Name in Formats do
     if ReadFormat(Name,Result) and (Result<>'') then Exit;
   {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
   Data:=QClipboard_mimeData(QGuiApplication_clipboard(),QClipboardClipboard);
-  if (Data<>nil) and QMimeData_hasText(Data) then begin
-    QMimeData_text(Data,@Text); Exit(UTF8Encode(Text));
-  end;
-  {$ENDIF}
-  Result:=Clipboard.AsText;
+  if (Data=nil) or not QMimeData_hasText(Data) then Exit('');
+  QMimeData_text(Data,@Text); Result:=UTF8Encode(Text);
+  {$ELSE}Result:=Clipboard.AsText;{$ENDIF}
+  CleanClipboardText(Result);
 end;
+{$ENDIF}
 function ReadBodyClipboard:string;
 begin if not ReadFormat(BodyFormat,Result) then Result:=ReadClipboardText; end;
 function HasVisualClipboard:Boolean;
-var Value:string;
-begin Result:=ReadFormat(BodyFormat,Value); end;
+begin Result:=Clipboard.HasFormat(RegisterClipboardFormat(BodyFormat)); end;
 procedure WriteVisualClipboard(const Source,Body:string);
-var Stream:TStringStream;
 begin
-  Clipboard.AsText:=Source;
-  Stream:=TStringStream.Create(Body);
-  try Clipboard.AddFormat(RegisterClipboardFormat(BodyFormat),Stream); finally Stream.Free; end;
+  Clipboard.Open;
+  try
+    WriteClipboardText(Source);
+    Clipboard.AddFormat(RegisterClipboardFormat(BodyFormat),PChar(Body)^,Length(Body));
+  finally Clipboard.Close; end;
 end;
+{$IFNDEF LCLgtk3}
 type
   TClipboardAdapter=class(TComponent)
   private
@@ -77,9 +91,14 @@ type
   end;
 procedure TClipboardAdapter.Paste(Sender:TObject; var Text:string; var Mode:TSynSelectionMode;
   Start:TPoint; var Action:TSynCopyPasteAction);
+var Value:string;
 begin
-  { Keep SynEdit's own selection mode and folding metadata when available. }
-  Text:=ReadClipboardText;
+  { Middle-click supplies the primary selection. Only replace a legacy
+    clipboard representation with the Unicode text from that same clipboard. }
+  if Action=scaPlainText then begin
+    Value:=ReadClipboardText;
+    if (Text<>Value) and (Text=Clipboard.AsText) then Text:=Value;
+  end;
   if Assigned(FPrevious) then FPrevious(Sender,Text,Mode,Start,Action);
 end;
 procedure ConfigureClipboard(Editor:TSynEdit);
@@ -88,4 +107,5 @@ begin
   for I:=0 to Editor.ComponentCount-1 do if Editor.Components[I] is TClipboardAdapter then Exit;
   Adapter:=TClipboardAdapter.Create(Editor); Adapter.FPrevious:=Editor.OnPaste; Editor.OnPaste:=@Adapter.Paste;
 end;
+{$ENDIF}
 end.

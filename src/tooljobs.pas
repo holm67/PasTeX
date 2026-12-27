@@ -2,7 +2,7 @@ unit ToolJobs;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, Process, Contnrs;
+uses Classes, SysUtils, Contnrs;
 type
   TToolStep=class
     Executable,Directory:string;
@@ -114,14 +114,14 @@ constructor TToolJob.Create;
 begin inherited Create(True); FreeOnTerminate:=False; TimeoutMS:=120000; Steps:=TObjectList.Create(True); end;
 destructor TToolJob.Destroy;
 begin
-  if not Finished then begin Terminate; if Suspended then Start; WaitFor; end;
-  Steps.Free; inherited;
+  inherited Destroy; { Join before releasing the active step. }
+  Steps.Free;
 end;
 procedure TToolJob.Add(const ProgramName,Directory:string; const Args:array of string);
 begin Steps.Add(TToolStep.Create(ProgramName,Directory,Args)); end;
 procedure TToolJob.Execute;
-var P:TManagedProcess; Step:TToolStep; I,J,N:Integer; Buffer:array[0..8191] of Byte; Started:QWord;
-    HTTP:TFPHTTPClient; Response:TBoundedToolStream; Captured:TProcessOutput;
+var P:TManagedProcess; Step:TToolStep; I,J:Integer; ProgramPath:string;
+    HTTP:TFPHTTPClient; Response:TBoundedToolStream;
 begin
   try
     for I:=0 to Steps.Count-1 do begin
@@ -134,29 +134,18 @@ begin
         finally Response.Free; HTTP.Free; end;
         Continue;
       end;
-      if FindTool(Step.Executable)='' then raise Exception.Create('Tool not found: '+Step.Executable+'. Set its executable in Add-ons or install it.');
-      P:=TManagedProcess.Create(nil); Captured:=nil;
+      ProgramPath:=FindTool(Step.Executable);
+      if ProgramPath='' then raise Exception.Create('Tool not found: '+Step.Executable+'. Set its executable in Add-ons or install it.');
+      P:=TManagedProcess.Create(nil);
       try
-        Captured:=TProcessOutput.Create(262144,Output);
-        P.Executable:=FindTool(Step.Executable); P.Parameters.Assign(Step.Arguments); P.CurrentDirectory:=Step.Directory;
+        P.Executable:=ProgramPath; P.Parameters.Assign(Step.Arguments); P.CurrentDirectory:=Step.Directory;
         if Step.Environment.Count>0 then begin
           for J:=1 to GetEnvironmentVariableCount do P.Environment.Add(GetEnvironmentString(J));
           for J:=0 to Step.Environment.Count-1 do P.Environment.Values[Step.Environment.Names[J]]:=Step.Environment.ValueFromIndex[J];
         end;
-        P.Options:=[poUsePipes,poStderrToOutPut,poNoConsole]; P.Execute; Started:=GetTickCount64;
-        repeat
-          if Terminated or (GetTickCount64-Started>TimeoutMS) then begin P.Cancel; raise Exception.Create('Cancelled or timed out'); end;
-          if P.Output.NumBytesAvailable>0 then begin
-            N:=P.Output.Read(Buffer,SizeOf(Buffer)); Captured.Append(Buffer,N); Continue;
-          end;
-          if not P.Running and (P.Output.NumBytesAvailable=0) then Break;
-          Sleep(10);
-        until False;
+        P.Capture(Output,262144,TimeoutMS);
         if P.ExitStatus<>0 then raise Exception.Create(Step.Executable+' exited with code '+IntToStr(P.ExitCode));
-      finally
-        try if Captured<>nil then Output:=Captured.Text;
-        finally Captured.Free; P.Free; end;
-      end;
+      finally P.Free; end;
     end;
   except on E:Exception do ErrorText:=E.Message; end;
 end;

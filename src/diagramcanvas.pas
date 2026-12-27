@@ -27,7 +27,7 @@ type
 procedure DiagramBitmapPNG(Bitmap:TBitmap; Stream:TStream);
 function DiagramArrowLineEnd(Weight,PixelsPerPoint:Double; const Kind:string):Double;
 implementation
-uses SysUtils, Math, Dynlibs, PlatformLibraries, IntfGraphics, GraphType, FPImage, FPWritePNG, TikZModel, TeXStyles, DiagramArrows, PlotColors
+uses SysUtils, Math, Dynlibs, PlatformLibraries, IntfGraphics, GraphType, FPImage, FPWritePNG, TikZModel, TeXStyles, DiagramArrows, TeXColors
   {$IFDEF LCLgtk3}, Gtk3Objects{$ENDIF};
 type TPNGWriter=function(Closure,Data:Pointer; Count:Cardinal):Integer; cdecl;
 var LibraryHandle:TLibHandle; Loaded,Available,MeshAvailable:Boolean;

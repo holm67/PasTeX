@@ -65,8 +65,8 @@ var I:Integer; B:TQuickRibbonButton; C:TControl;
 begin
   if FQuickCatalog=nil then Exit;
   if FQuickWidth<>QuickAccessBar.ClientWidth then begin FQuickWidth:=QuickAccessBar.ClientWidth; LayoutQuickAccess; end;
-  for I:=0 to ComponentCount-1 do if Components[I] is TQuickRibbonButton then begin
-    B:=TQuickRibbonButton(Components[I]); B.Enabled:=B.Source.Enabled;
+  for I:=0 to QuickAccessBar.ControlCount-1 do if QuickAccessBar.Controls[I] is TQuickRibbonButton then begin
+    B:=TQuickRibbonButton(QuickAccessBar.Controls[I]); B.Enabled:=B.Source.Enabled;
     if B.Source is TSpeedButton then B.Down:=TSpeedButton(B.Source).Down;
   end;
   for I:=0 to FQuickMenu.Items.Count-1 do begin

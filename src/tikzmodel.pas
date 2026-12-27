@@ -124,11 +124,8 @@ var P,A,Q,Depth,Bracket,Current,I:Integer; Name,Env:string; Range:TDiagramRange;
     Environment:TDiagramEnvironment; Command:TDiagramCommand;
 begin
   Source:=Code; Environments:=nil; Commands:=nil; P:=1; Current:=-1;
-  while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) then begin P:=Q; Continue; end;
-    A:=P-1; Name:=ReadTeXCommand(Source,P);
+  while NextTeXCommand(Source,P,Name,@A) do begin
+    Dec(A);
     if Name='begin' then begin
       Env:=ReadTeXGroup(Source,P,'{','}'); if Env='' then Continue;
       Environment:=Default(TDiagramEnvironment); Environment.Name:=Env; Environment.Source.First:=A;

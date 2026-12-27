@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: GPL-3.0-or-later
 \documentclass{article}
-\usepackage{amsmath,subfiles,booktabs,hyperref}
+\usepackage{amsmath,import,subfiles,booktabs,hyperref}
 \newcommand{\pair}[1]{\left(#1\right)}
 % Uncomment to compile only these include/subfileinclude files:
 % \includeonly{results,appendix}
@@ -9,9 +9,8 @@
 \date{}
 \begin{document}
 \maketitle
-Open this master in PasTeX to edit its linked files in place. Click
-\texttt{[hide]} or \texttt{[show]} on a separator to fold a file;
-Ctrl+click its name to open it separately. Saving keeps the original files.
+Open this master to edit linked files in place. Use the separators to fold
+each file or Ctrl+click its name to open a separate tab.
 
 \begin{center}
 \begin{tabular}{lll}
@@ -19,17 +18,17 @@ Ctrl+click its name to open it separately. Saving keeps the original files.
 Command & Page breaks & Child compiles alone? \\
 \midrule
 \texttt{\textbackslash input} & None & Body fragment \\
+\texttt{\textbackslash import} & None & Body fragment \\
 \texttt{\textbackslash include} & Before and after & Body fragment \\
 \texttt{\textbackslash subfile} & None & Yes, with the subfiles class \\
 \texttt{\textbackslash subfileinclude} & Before and after & Yes, with the subfiles class \\
 \bottomrule
 \end{tabular}
 \end{center}
-\verb|\includeonly| filters included chapters; ordinary inputs and subfiles
-are still read. The Methods chapter also contains nested subfiles in
-\texttt{details/}; expand or fold each level independently.
+\verb|\includeonly| selects the chapters read by \verb|\include| and
+\verb|\subfileinclude|. The introduction and methods remain in the document.
 
-\input{introduction}
+\import{details/}{introduction}
 \subfile{methods}
 \subfileinclude{results}
 \appendix

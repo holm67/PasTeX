@@ -17,14 +17,17 @@ type
   TMatrixDialog=class(TForm)
   private
     Grid:TDrawGrid;
+    function WideArray:Boolean;
     procedure DrawCell(Sender:TObject; Col,Row:Integer; R:TRect; State:TGridDrawState);
     procedure SelectCell(Sender:TObject; Col,Row:Integer; var CanSelect:Boolean);
     procedure SizeChanged(Sender:TObject);
   public
     Rows,Columns:TSpinEdit;
-    Kind:TComboBox;
+    Kind,ColumnAlign:TComboBox;
+    Compact:TCheckBox;
     constructor Create(AOwner:TComponent); override;
     function TeX:string;
+    function RequiredPackage:string;
   end;
 type
   TCommandDialog=class(TForm)
@@ -52,6 +55,7 @@ type
   end;
   TMathSpaceDialog=class(TForm)
   private
+    FOriginal:string;
     FVertical:Boolean;
     FUpdating:Boolean;
     procedure PresetChanged(Sender:TObject);
@@ -63,14 +67,15 @@ type
     procedure LoadSource(const Source:string);
     function Source:string;
   end;
+function ChooseLocation(Owner:TComponent; const Source:string; var Offset,Page:Integer; PageCount:Integer):Boolean;
 function EditMathSpaceDialog(Owner:TComponent; var Source:string):Boolean;
 function EditIndentDialog(Owner:TComponent; var Source:string):Boolean;
 function ChooseSymbol(Owner:TComponent; Commands:TStrings; out Code:string; ArrowGallery:Boolean=False):Boolean;
 function EditCommandDialog(Owner:TComponent; var Source:string; const Caption:string='Edit command and arguments'):Boolean;
 function ChooseTextSize(Owner:TComponent; var Size,Baseline:string):Boolean;
 implementation
-uses TeXMacros, TeXStyles, TeXGlyphs, MathCommands, Dialogs, SourceFonts, SourceStyle,
-  SynEditWrappedView, UnicodeEdits, IniFiles;
+uses Types, TeXMacros, TeXStyles, TeXGlyphs, MathCommands, Dialogs, SourceFonts, SourceStyle,
+  UnicodeEdits, IniFiles, SourceRanges;
 procedure DialogButtons(D:TForm; const Accept:string);
 var B:TButton;
 begin
@@ -80,6 +85,50 @@ begin
   B:=TButton.Create(D); B.Parent:=D; B.SetBounds(D.ClientWidth-104,D.ClientHeight-44,92,30);
   B.Caption:='Cancel'; B.ModalResult:=mrCancel; B.Cancel:=True;
   B.Anchors:=[akRight,akBottom];
+end;
+type
+  TLocationDialog=class(TForm)
+  public
+    Kind:TComboBox;
+    Number:TSpinEdit;
+    Limit:TLabel;
+    Lines,Pages,Line,Page:Integer;
+    procedure TargetChanged(Sender:TObject);
+  end;
+procedure TLocationDialog.TargetChanged(Sender:TObject);
+begin
+  if Kind.ItemIndex=1 then begin Number.MaxValue:=Pages; Number.Value:=Page; end
+  else begin Number.MaxValue:=Lines; Number.Value:=Line; end;
+  Limit.Caption:='of '+IntToStr(Number.MaxValue);
+  ActiveControl:=Number;
+  Number.SelectAll;
+end;
+function ChooseLocation(Owner:TComponent; const Source:string; var Offset,Page:Integer; PageCount:Integer):Boolean;
+var D:TLocationDialog; L:TLabel; Current:TPoint;
+begin
+  D:=TLocationDialog.CreateNew(Owner);
+  try
+    D.Name:='DocumentLocation'; D.Caption:='Go to'; D.Position:=poOwnerFormCenter; D.BorderStyle:=bsDialog;
+    D.ClientWidth:=400; D.ClientHeight:=106;
+    Current:=SourceBytePoint(Source,Offset);
+    D.Line:=Current.Y; D.Lines:=AdvanceSourcePoint(Source,Offset,Length(Source),Current).Y;
+    D.Pages:=PageCount; D.Page:=Max(1,Page);
+    D.Kind:=TComboBox.Create(D); D.Kind.Name:='LocationKind'; D.Kind.Parent:=D; D.Kind.Style:=csDropDownList;
+    D.Kind.SetBounds(14,14,140,32); D.Kind.Items.Add('Source line'); D.Kind.Visible:=PageCount>0;
+    if PageCount>0 then D.Kind.Items.Add('Page')
+    else begin
+      L:=TLabel.Create(D); L.Parent:=D; L.Caption:='Source line'; L.SetBounds(16,21,132,24);
+    end;
+    D.Number:=TSpinEdit.Create(D); D.Number.Name:='LocationNumber'; D.Number.Parent:=D;
+    D.Number.SetBounds(164,14,112,32); D.Number.MinValue:=1;
+    D.Limit:=TLabel.Create(D); D.Limit.Parent:=D; D.Limit.SetBounds(286,21,104,24);
+    D.Kind.ItemIndex:=Ord(PageCount>0); D.Kind.OnChange:=@D.TargetChanged; D.TargetChanged(nil);
+    DialogButtons(D,'Go to'); ApplyTheme(D);
+    Result:=D.ShowModal=mrOK;
+    if not Result then Exit;
+    if D.Kind.ItemIndex=1 then Page:=D.Number.Value
+    else begin Page:=0; Offset:=SourceLineOffset(Source,D.Number.Value); end;
+  finally D.Free; end;
 end;
 constructor TZoomDialog.Create(AOwner:TComponent);
 var L:TLabel;
@@ -144,45 +193,94 @@ begin
     Baseline:=FloatToStr(Value*1.2,F)+Units.Text; Result:=True;
   finally D.Free; end;
 end;
+const MatrixFences:array[0..5] of record Caption,Prefix,L,R:string; end=(
+  (Caption:'Parentheses  ( )'; Prefix:'p'; L:'('; R:')'),
+  (Caption:'Square brackets  [ ]'; Prefix:'b'; L:'['; R:']'),
+  (Caption:'Braces  { }'; Prefix:'B'; L:'\{'; R:'\}'),
+  (Caption:'Single bars  | |'; Prefix:'v'; L:'|'; R:'|'),
+  (Caption:'Double bars  ‖ ‖'; Prefix:'V'; L:'\|'; R:'\|'),
+  (Caption:'None'; Prefix:''; L:''; R:''));
 constructor TMatrixDialog.Create(AOwner:TComponent);
-var L:TLabel;
+var I:Integer;
+  procedure Title(const Text:string; Field:TWinControl);
+  var L:TLabel;
+  begin
+    L:=TLabel.Create(Self); L.Parent:=Self; L.Caption:=Text; L.FocusControl:=Field;
+    L.SetBounds(Field.Left,Field.Top-24,Field.Width,22);
+  end;
+  function List(const Text:string; X,W:Integer):TComboBox;
+  begin
+    Result:=TComboBox.Create(Self); Result.Parent:=Self; Result.Style:=csDropDownList;
+    Result.SetBounds(X,38,W,30); Title(Text,Result);
+  end;
+  function Dimension(const Text:string; X,W:Integer):TSpinEdit;
+  begin
+    Result:=TSpinEdit.Create(Self); Result.Parent:=Self;
+    Result.MinValue:=1; Result.MaxValue:=20; Result.Value:=2;
+    Result.SetBounds(X,106,W,30); Title(Text,Result);
+  end;
 begin
   inherited CreateNew(AOwner);
   Caption:='Insert matrix'; Position:=poMainFormCenter; BorderStyle:=bsDialog;
-  ClientWidth:=400; ClientHeight:=410;
-  Kind:=TComboBox.Create(Self); Kind.Parent:=Self; Kind.SetBounds(16,14,366,30); Kind.Style:=csDropDownList;
-  Kind.Items.CommaText:='pmatrix,bmatrix,Bmatrix,vmatrix,Vmatrix,matrix'; Kind.ItemIndex:=0;
-  L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(16,56,366,22); L.Caption:='Click a cell to choose the matrix size';
-  Grid:=TDrawGrid.Create(Self); Grid.Parent:=Self; Grid.SetBounds(16,82,366,224);
+  ClientWidth:=396; ClientHeight:=462;
+  Kind:=List('&Delimiters',16,206);
+  for I:=0 to High(MatrixFences) do Kind.Items.Add(MatrixFences[I].Caption);
+  Kind.ItemIndex:=0;
+  ColumnAlign:=List('&Alignment',238,142); ColumnAlign.Items.CommaText:='Center,Left,Right'; ColumnAlign.ItemIndex:=0;
+  Rows:=Dimension('&Rows',16,96); Columns:=Dimension('&Columns',128,94);
+  Compact:=TCheckBox.Create(Self); Compact.Parent:=Self; Compact.SetBounds(238,107,142,30);
+  Compact.Caption:='Co&mpact'; Compact.Hint:='Use smaller entries for a matrix within a line of text.'; Compact.ShowHint:=True;
+  Grid:=TDrawGrid.Create(Self); Grid.Parent:=Self; Grid.SetBounds(16,180,364,220);
   Grid.FixedCols:=0; Grid.FixedRows:=0; Grid.ColCount:=10; Grid.RowCount:=6;
-  Grid.DefaultColWidth:=34; Grid.DefaultRowHeight:=34; Grid.ScrollBars:=ssNone;
+  Grid.DefaultColWidth:=36; Grid.DefaultRowHeight:=36; Grid.ScrollBars:=ssNone;
+  Grid.Options:=[goDrawFocusSelected]; Grid.BorderStyle:=bsNone; Grid.DefaultDrawing:=False;
+  Grid.Col:=1; Grid.Row:=1; Title('Select a size',Grid);
   Grid.OnDrawCell:=@DrawCell; Grid.OnSelectCell:=@SelectCell;
-  L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(16,324,46,24); L.Caption:='Rows';
-  Rows:=TSpinEdit.Create(Self); Rows.Parent:=Self; Rows.SetBounds(64,318,84,30); Rows.MinValue:=1; Rows.MaxValue:=20; Rows.Value:=2;
-  L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(178,324,70,24); L.Caption:='Columns';
-  Columns:=TSpinEdit.Create(Self); Columns.Parent:=Self; Columns.SetBounds(252,318,84,30); Columns.MinValue:=1; Columns.MaxValue:=20; Columns.Value:=2;
   Rows.OnChange:=@SizeChanged; Columns.OnChange:=@SizeChanged;
   DialogButtons(Self,'Insert'); ApplyTheme(Self);
 end;
 procedure TMatrixDialog.DrawCell(Sender:TObject; Col,Row:Integer; R:TRect; State:TGridDrawState);
 begin
-  Grid.Canvas.Brush.Color:=PaperColor;
-  if (Col<Columns.Value) and (Row<Rows.Value) then Grid.Canvas.Brush.Color:=$AC7540;
-  Grid.Canvas.FillRect(R); Grid.Canvas.Pen.Color:=InkColor; Grid.Canvas.Rectangle(R);
+  InflateRect(R,-2,-2); Grid.Canvas.Brush.Color:=PaperColor; Grid.Canvas.Pen.Color:=clBtnShadow;
+  if (Col<Columns.Value) and (Row<Rows.Value) then begin
+    Grid.Canvas.Brush.Color:=clHighlight; Grid.Canvas.Pen.Color:=clHighlight;
+  end;
+  Grid.Canvas.Rectangle(R);
 end;
 procedure TMatrixDialog.SelectCell(Sender:TObject; Col,Row:Integer; var CanSelect:Boolean);
 begin Rows.Value:=Row+1; Columns.Value:=Col+1; Grid.Invalidate; end;
 procedure TMatrixDialog.SizeChanged(Sender:TObject);
 begin Grid.Invalidate; end;
-function TMatrixDialog.TeX:string;
-var I,J:Integer;
+function TMatrixDialog.WideArray:Boolean;
+begin Result:=(Columns.Value>10) and not Compact.Checked; end;
+function TMatrixDialog.RequiredPackage:string;
 begin
-  Result:='\begin{'+Kind.Text+'}';
+  if WideArray then Exit('');
+  if (ColumnAlign.ItemIndex<>0) or (Compact.Checked and (MatrixFences[Kind.ItemIndex].Prefix<>'')) then Exit('mathtools');
+  Result:='amsmath';
+end;
+function TMatrixDialog.TeX:string;
+const Alignment:array[0..2] of Char=('c','l','r');
+var I,J:Integer; Env,Ending:string;
+begin
+  with MatrixFences[Kind.ItemIndex] do if WideArray then begin
+    { Regular AMS matrices default to ten columns. A local array keeps
+      larger matrices independent of the document's MaxMatrixCols. }
+    Result:='\begin{array}{@{}*{'+IntToStr(Columns.Value)+'}{'+Alignment[ColumnAlign.ItemIndex]+'}@{}}';
+    Ending:='\end{array}';
+    if L<>'' then begin Result:='\left'+L+Result; Ending:=Ending+'\right'+R; end;
+  end else begin
+    Env:=Prefix;
+    if Compact.Checked then Env:=Env+'small';
+    Env:=Env+'matrix'; if ColumnAlign.ItemIndex<>0 then Env:=Env+'*';
+    Result:='\begin{'+Env+'}'; Ending:='\end{'+Env+'}';
+    if ColumnAlign.ItemIndex<>0 then Result:=Result+'['+Alignment[ColumnAlign.ItemIndex]+']';
+  end;
   for I:=1 to Rows.Value do begin
     if I>1 then Result:=Result+'\\'+LineEnding;
     for J:=1 to Columns.Value do begin if J>1 then Result:=Result+'&'; Result:=Result+' '; end;
   end;
-  Result:=Result+'\end{'+Kind.Text+'}';
+  Result:=Result+Ending;
 end;
 function ChooseSymbol(Owner:TComponent; Commands:TStrings; out Code:string; ArrowGallery:Boolean):Boolean;
 var D:TForm; Scroll:TScrollBox; B:TBitBtn; I,J,Answer,Index,Group:Integer; S,Name:string; Em:Double; Bounds:TRect;
@@ -218,10 +316,10 @@ begin
       if IsExtensibleMathArrow(Name) then Index:=ChooseTeXGlyph('arrow-'+Name,1.8)
       else Index:=ChooseTeXGlyph('math-symbol-10-'+Name);
       if Index>=0 then begin
-        Em:=Min(24,Min(42/Max(0.1,TeXGlyphMetrics[Index].W),30/Max(0.1,TeXGlyphMetrics[Index].H)));
+        Em:=Min(24,Min(42/Max(0.1,TeXGlyphMetrics[Index].Width),30/Max(0.1,TeXGlyphMetrics[Index].Height)));
         B.Glyph.SetSize(46,34); B.Glyph.Canvas.Brush.Color:=PaperColor; B.Glyph.Canvas.FillRect(Rect(0,0,46,34));
-        Bounds:=TeXGlyphInkBounds(Index,Round((46-TeXGlyphMetrics[Index].W*Em)/2-TeXGlyphLeft(Index)*Em),
-          Round((34-TeXGlyphMetrics[Index].H*Em)/2+TeXGlyphMetrics[Index].Above*Em),Em);
+        Bounds:=TeXGlyphInkBounds(Index,Round((46-TeXGlyphMetrics[Index].Width*Em)/2-TeXGlyphLeft(Index)*Em),
+          Round((34-TeXGlyphMetrics[Index].Height*Em)/2+TeXGlyphMetrics[Index].Above*Em),Em);
         if DrawTeXGlyph(B.Glyph.Canvas,Index,Bounds,InkColor,Em) then B.Caption:='';
         B.Glyph.TransparentColor:=PaperColor; B.Glyph.Transparent:=True;
       end;
@@ -256,7 +354,7 @@ begin
   ArgumentKind.OnChange:=@ChangeArgument;
   ArgumentValue:=TSynEdit.Create(Self); ArgumentValue.Parent:=Self; ArgumentValue.SetBounds(16,266,588,176);
   ArgumentValue.Anchors:=[akLeft,akRight,akTop,akBottom]; UseNativeSourceFonts(ArgumentValue);
-  ArgumentValue.SetDefaultKeystrokes; ArgumentValue.ResetMouseActions; TLazSynEditLineWrapPlugin.Create(ArgumentValue);
+  ArgumentValue.SetDefaultKeystrokes; ArgumentValue.ResetMouseActions; TWrappedSource.Create(ArgumentValue);
   Ini:=TIniFile.Create(GetAppConfigFile(False));
   try
     ArgumentValue.Font.Name:=NormalizeSourceFont(Ini.ReadString('Editor','FontName',DefaultSourceFont));
@@ -380,35 +478,47 @@ begin
   L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(16,18,70,24); L.Caption:='Space';
   Preset:=TComboBox.Create(Self); Preset.Parent:=Self; Preset.SetBounds(88,14,276,32);
   Preset.Style:=csDropDownList;
-  Preset.Items.Add('Custom width');
-  Preset.Items.Add('\quad'); Preset.Items.Add('\qquad'); Preset.Items.Add('\enspace'); Preset.Items.Add('\enskip');
-  Preset.Items.Add('\,'); Preset.Items.Add('\:'); Preset.Items.Add('\;'); Preset.Items.Add('\!'); Preset.Items.Add('\ ');
-  Preset.Items.Add('\thinspace'); Preset.Items.Add('\medspace'); Preset.Items.Add('\thickspace');
-  Preset.Items.Add('\negthinspace'); Preset.Items.Add('\negmedspace'); Preset.Items.Add('\negthickspace');
-  Preset.Items.Add('\>'); Preset.Items.Add('\space'); Preset.ItemIndex:=0;
-  L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(16,66,70,24); L.Caption:='Width';
+  L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(16,66,70,24); L.Caption:='Size';
   SpaceWidth:=TEdit.Create(Self); SpaceWidth.Parent:=Self; SpaceWidth.SetBounds(88,62,164,32);
   Units:=TComboBox.Create(Self); Units.Parent:=Self; Units.SetBounds(264,62,100,32);
-  Units.Style:=csDropDownList; Units.Items.CommaText:='em,ex,pt,mu'; Units.ItemIndex:=0;
+  Units.Style:=csDropDownList;
   L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(16,104,348,24);
-  L.Caption:='Change the width or units to use a custom space.';
+  L.Caption:='Change the size or units to use a custom space.';
   Preset.OnChange:=@PresetChanged; SpaceWidth.OnChange:=@WidthChanged; Units.OnChange:=@WidthChanged;
   DialogButtons(Self,'Apply'); ApplyTheme(Self);
 end;
 procedure TMathSpaceDialog.LoadSource(const Source:string);
-var Value:Double; DimensionUnit,Command:string; F:TFormatSettings; P:Integer;
+const TextUnits='em,ex,pt,bp,pc,mm,cm,in,dd,cc,sp';
+var Value:Double; DimensionUnit,Command,Allowed:string; F:TFormatSettings; P:Integer; Vertical:Boolean;
 begin
-  if ReadVerticalSpace(Source,Value,DimensionUnit) then begin
-    if not FVertical then begin
-      FVertical:=True; Caption:='Vertical space'; Preset.Items.Clear;
-      Preset.Items.Add('Custom height'); Preset.Items.Add('\smallskip'); Preset.Items.Add('\medskip'); Preset.Items.Add('\bigskip');
-      Units.Items.CommaText:='em,ex,pt,bp,mm,cm,in';
-    end;
-  end else if not ReadMathSpace(Source,Value,DimensionUnit) then Exit;
+  Vertical:=ReadVerticalSpace(Source,Value,DimensionUnit);
+  if not Vertical and not ReadMathSpace(Source,Value,DimensionUnit) then Exit;
   FUpdating:=True;
   try
+    if (Preset.Items.Count=0) or (FVertical<>Vertical) then begin
+      FVertical:=Vertical; Preset.Items.Clear;
+      if Vertical then begin
+        Caption:='Vertical space';
+        Preset.Items.AddStrings(['Custom height','\smallskip','\medskip','\bigskip']);
+      end else begin
+        Caption:='Math space';
+        Preset.Items.AddStrings(['Custom width','\quad','\qquad','\enspace','\enskip',
+          '\,','\:','\;','\!','\ ','\thinspace','\medspace','\thickspace',
+          '\negthinspace','\negmedspace','\negthickspace','\>','\space']);
+      end;
+    end;
     P:=1; Command:='\'+ReadTeXCommand(Source,P);
     Preset.ItemIndex:=Max(0,Preset.Items.IndexOf(Command));
+    FOriginal:=Source;
+    case Command of
+      '\mspace','\mskip','\mkern':Allowed:='mu';
+      '\hspace','\hskip','\kern':Allowed:=TextUnits;
+      else if Vertical then Allowed:=TextUnits else Allowed:=TextUnits+',mu';
+    end;
+    if Units.Items.CommaText<>Allowed then begin
+      { The same index can name a different unit after a preset switch. }
+      Units.ItemIndex:=-1; Units.Items.CommaText:=Allowed;
+    end;
     F:=DefaultFormatSettings; F.DecimalSeparator:='.'; SpaceWidth.Text:=FloatToStr(Value,F);
     Units.ItemIndex:=Units.Items.IndexOf(DimensionUnit);
   finally FUpdating:=False; end;
@@ -420,12 +530,14 @@ end;
 procedure TMathSpaceDialog.WidthChanged(Sender:TObject);
 begin if not FUpdating then Preset.ItemIndex:=0; end;
 function TMathSpaceDialog.Source:string;
-var DimensionUnit:string;
+var DimensionUnit:string; Value:Double; F:TFormatSettings;
 begin
   if Preset.ItemIndex>0 then Exit(Preset.Items[Preset.ItemIndex]);
-  DimensionUnit:=Units.Text;
-  if FVertical then Result:='\vspace{' else if DimensionUnit='mu' then Result:='\mspace{' else Result:='\hspace{';
-  Result:=Result+Trim(SpaceWidth.Text)+DimensionUnit+'}';
+  if Units.ItemIndex<0 then Exit('');
+  DimensionUnit:=Units.Items[Units.ItemIndex];
+  F:=DefaultFormatSettings; F.DecimalSeparator:='.';
+  if not TryStrToFloat(Trim(SpaceWidth.Text),Value,F) then Exit('');
+  Result:=SpaceSource(Value,DimensionUnit,FOriginal);
 end;
 function EditMathSpaceDialog(Owner:TComponent; var Source:string):Boolean;
 var D:TMathSpaceDialog; Value:Double; UnitName,Candidate:string;
@@ -438,10 +550,10 @@ begin
       Result:=D.ShowModal=mrOK; if not Result then Exit;
       Candidate:=D.Source;
       if ReadMathSpace(Candidate,Value,UnitName) or ReadVerticalSpace(Candidate,Value,UnitName) then begin
-        if (D.Preset.ItemIndex>0) or D.FVertical then Source:=Candidate else Source:=SpaceSource(Value,UnitName);
+        Source:=Candidate;
         Exit;
       end;
-      MessageDlg('Math space','Enter a width between -1000 and 1000, using a decimal point.',mtError,[mbOK],0);
+      MessageDlg('Space dimension','Enter a valid number for the selected TeX unit.',mtError,[mbOK],0);
     until False;
   finally D.Free; end;
 end;

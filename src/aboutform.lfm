@@ -73,6 +73,7 @@ object AboutForm: TAboutForm
     Left = 508
     Top = 376
     Width = 100
+    Height = 32
     Caption = 'Close'
     Anchors = [akRight, akBottom]
     Default = True

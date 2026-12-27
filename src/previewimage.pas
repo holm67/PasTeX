@@ -1,6 +1,7 @@
 unit PreviewImage;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
+{$modeswitch advancedrecords}
 interface
 uses Classes, SysUtils, Types, Controls, ExtCtrls, Graphics, LCLIntf, LCLType, LMessages, Forms, VectorPreview, UITheme, FPImage, FPReadPNG, FPWritePNG
   {$IFDEF LCLgtk3}, Gtk3Objects, LazGdkPixbuf2, LazGdk3, LazGObject2, LazCairo1{$ENDIF};
@@ -16,6 +17,7 @@ type
     procedure Paint; override;
     {$IFDEF LCLgtk3}
     procedure CreateWnd; override;
+    procedure DoSendShowHideToInterface; override;
     function GetClientOrigin:TPoint; override;
     {$ENDIF}
     procedure SendMoveSizeMessages(SizeChanged,PosChanged:Boolean); override;
@@ -30,6 +32,24 @@ type
     procedure ReleaseNativeCache;
   end;
   TSelectionRects = array of TRect;
+  TPreviewContent = record
+    PNG:RawByteString;
+    PDF:IVectorDocument;
+    Page,Width,Height:Integer;
+    procedure LoadPNG(const FileName:string);
+    function LoadVector(const Document:IVectorDocument; PageNumber,DPI:Integer):Boolean;
+  end;
+  { Writable RGBA during rasterization. The widget owns the pixels once drawn. }
+  TPreviewRaster=class
+  private
+    {$IFDEF LCLgtk3}FPixels:PGdkPixbuf;{$ELSE}FBitmap:TBitmap;{$ENDIF}
+  public
+    Data:PByte;
+    Stride:Integer;
+    constructor Create(W,H:Integer);
+    destructor Destroy; override;
+    procedure Draw(Canvas:TCanvas; const Bounds:TRect);
+  end;
   TPreviewSurface = class
   private
     FVectorZoom:Double;
@@ -94,6 +114,8 @@ type
     procedure SetSelection(const Rects:TSelectionRects);
     procedure LoadPreview(const FileName:string);
     function LoadVectorPreview(const Document:IVectorDocument; Page,DPI:Integer):Boolean;
+    function SaveContent:TPreviewContent;
+    procedure RestoreContent(const Content:TPreviewContent);
     procedure ReleaseRenderCache;
     procedure ClearPreview;
     property PreviewWidth:Integer read FPreviewWidth;
@@ -114,7 +136,7 @@ function PreviewRasterCachePixels:Int64;
 procedure DrawSelectionOutline(Canvas:TCanvas; const Boxes:TSelectionRects;
   Color:TColor=$D08030; Width:Integer=2; Style:TPenStyle=psSolid);
 implementation
-uses Math, PreviewBackdrops, IntfGraphics {$IFDEF LCLgtk3}, Gtk3Widgets, LazGtk3, LazGLib2{$ENDIF};
+uses Math, PreviewBackdrops, IntfGraphics, GraphType {$IFDEF LCLgtk3}, Gtk3Widgets, LazGtk3, LazGLib2{$ENDIF};
 {$IFDEF LCLgtk3}
 function PaintPreviewWidget(Widget:PGtkWidget; Context:Pcairo_t; Data:gpointer):gboolean; cdecl;
 begin Result:=TGtk3Widget(Data).GtkEventPaint(Widget,Context); end;
@@ -139,16 +161,32 @@ begin
     while (Control<>nil) and not (Control is TScrollBox) do Control:=Control.Parent;
   end;
 end;
-procedure RequestPreviewSize(Control:TWinControl; W,H:Integer);
-var Widget:PGtkWidget; OldWidth,OldHeight:gint;
+procedure SyncPreviewBounds(Panel:TPreviewPanel);
+var Native,Container:TGtk3Widget; Widget:PGtkWidget; A:TGtkAllocation;
+    X,Y,W,H,OldWidth,OldHeight,ChildX,ChildY:gint; Layout:PGtkLayout;
 begin
-  if not Control.HandleAllocated then Exit;
-  Widget:=TGtk3Widget(Control.Handle).GetContainerWidget; if Widget=nil then Exit;
+  if not Panel.FDocumentBounds or not Panel.HandleAllocated then Exit;
+  Native:=TGtk3Widget(Panel.Handle); Widget:=Native.GetContainerWidget;
+  if Widget=nil then Exit;
+  W:=Max(1,Panel.FDocumentSize.X); H:=Max(1,Panel.FDocumentSize.Y);
   Widget^.get_size_request(@OldWidth,@OldHeight);
-  if (OldWidth<>Max(1,W)) or (OldHeight<>Max(1,H)) then Widget^.set_size_request(Max(1,W),Max(1,H));
-  { GTK also copies this request into LCL constraints. Parent alignment reads
-    those directly, bypassing the control's ConstrainedResize override. }
-  Control.Constraints.MinWidth:=0; Control.Constraints.MinHeight:=0;
+  if (OldWidth<>W) or (OldHeight<>H) then Widget^.set_size_request(W,H);
+  Panel.Constraints.MinWidth:=0; Panel.Constraints.MinHeight:=0;
+  { Offscreen panels may retain the allocation from the previous zoom. }
+  if not (Panel.Parent is TScrollBox) or not Panel.Parent.HandleAllocated or
+     (Native.Widget=nil) or not Native.Widget^.get_visible then Exit;
+  X:=Panel.FDocumentOrigin.X; Y:=Panel.FDocumentOrigin.Y;
+  Native.Widget^.get_allocation(@A);
+  if (A.x<>X) or (A.y<>Y) or (A.width<>W) or (A.height<>H) then
+    Native.SetBounds(X,Y,W,H);
+  { LCL may queue a move with the scroll offset a second time when the
+    range shrinks. GtkLayout stores the pending position separately. }
+  Container:=TGtk3Widget(Panel.Parent.Handle);
+  if not (wtLayout in Container.WidgetType) then Exit;
+  Layout:=PGtkLayout(Container.GetContainerWidget);
+  if (Layout=nil) or (Native.Widget^.get_parent<>PGtkWidget(Layout)) then Exit;
+  gtk_container_child_get(PGtkContainer(Layout),Native.Widget,'x',[@ChildX,PChar('y'),@ChildY,nil]);
+  if (ChildX<>X) or (ChildY<>Y) then Layout^.move(Native.Widget,X,Y);
 end;
 {$ENDIF}
 function PreviewLayoutWidth(Scroll:TScrollBox):Integer;
@@ -210,7 +248,12 @@ end;
 procedure TPreviewPanel.CreateWnd;
 begin
   inherited CreateWnd; ConfigurePreviewPainting(Self);
-  if FDocumentBounds then RequestPreviewSize(Self,FDocumentSize.X,FDocumentSize.Y);
+  SyncPreviewBounds(Self);
+end;
+procedure TPreviewPanel.DoSendShowHideToInterface;
+begin
+  inherited DoSendShowHideToInterface;
+  if Showing then SyncPreviewBounds(Self);
 end;
 procedure TPreviewImage.CreateWnd;
 begin inherited CreateWnd; ConfigurePreviewPainting(Self); end;
@@ -265,24 +308,19 @@ end;
 procedure TPreviewPanel.SetDocumentBounds(X,Y,W,H:Integer);
 begin
   FDocumentOrigin:=Point(X,Y); FDocumentSize:=Point(W,H); FDocumentBounds:=True;
-  {$IFDEF LCLgtk3}
-  { GtkFixed retains its initial size request (usually 50 pixels high).
-    Keep that native minimum in sync with the measured document rectangle. }
-  RequestPreviewSize(Self,W,H);
-  {$ENDIF}
-  { Qt and GTK apply the scroll offset in their viewport. Win32 moves each
-    child window, so it needs the offset in the requested native bounds. }
-  {$IFDEF MSWINDOWS}
-  if Parent is TScrollBox then begin
-    Dec(X,TScrollBox(Parent).HorzScrollBar.Position);
-    Dec(Y,TScrollBox(Parent).VertScrollBar.Position);
-  end;
-  {$ENDIF}
+  { The scroll box translates document coordinates into viewport coordinates. }
   SetBounds(X,Y,W,H);
+  {$IFDEF LCLgtk3}SyncPreviewBounds(Self);{$ENDIF}
 end;
 procedure TPreviewPanel.SyncScrollPosition;
 begin
-  if FDocumentBounds then SetDocumentBounds(FDocumentOrigin.X,FDocumentOrigin.Y,FDocumentSize.X,FDocumentSize.Y);
+  if not FDocumentBounds then Exit;
+  if (Left=FDocumentOrigin.X) and (Top=FDocumentOrigin.Y) and
+     (Width=FDocumentSize.X) and (Height=FDocumentSize.Y) then begin
+    {$IFDEF LCLgtk3}if Visible then SyncPreviewBounds(Self);{$ENDIF}
+    Exit;
+  end;
+  SetDocumentBounds(FDocumentOrigin.X,FDocumentOrigin.Y,FDocumentSize.X,FDocumentSize.Y);
 end;
 procedure TPreviewPanel.ConstrainedResize(var MinWidth,MinHeight,MaxWidth,MaxHeight:TConstraintSize);
 begin
@@ -334,28 +372,37 @@ begin
   Add(Boxes[0].Left,Boxes[0].Top); Canvas.Polyline(Points);
   Canvas.Pen.Width:=1; Canvas.Pen.Style:=psSolid; Canvas.Brush.Style:=bsSolid;
 end;
-procedure SetPreviewScroll(Scroll:TScrollBox; X,Y:Integer);
 {$IFDEF LCLgtk3}
-var Widget:TGtk3ScrollingWinControl; Native:PGtkScrolledWindow;
+type
+  TPreviewScrollWidget=class(TGtk3ScrollingWinControl)
+    procedure ApplyPosition(X,Y:Integer);
+  end;
+procedure TPreviewScrollWidget.ApplyPosition(X,Y:Integer);
+var Native:PGtkScrolledWindow;
+begin
+  Native:=GetScrolledWindow;
+  if Native=nil then Exit;
+  BeginUpdate;
+  try
+    { Newer LCL versions restore these saved adjustments after GTK resizes the viewport. }
+    {$IF DECLARED(LCLVAdj)}
+    if LCLHAdj<>nil then LCLHAdj^.set_value(X);
+    if LCLVAdj<>nil then LCLVAdj^.set_value(Y);
+    {$ENDIF}
+    Native^.get_hadjustment^.set_value(X);
+    Native^.get_vadjustment^.set_value(Y);
+  finally EndUpdate; end;
+end;
 {$ENDIF}
+procedure SetPreviewScroll(Scroll:TScrollBox; X,Y:Integer);
 begin
   { LCL accepts positive positions when Range < Page. Some widget sets then
     reset the reported position to zero after moving the child controls. }
   Scroll.HorzScrollBar.Position:=EnsureRange(X,0,Max(0,Scroll.HorzScrollBar.Range-Scroll.ClientWidth));
   Scroll.VertScrollBar.Position:=EnsureRange(Y,0,Max(0,Scroll.VertScrollBar.Range-Scroll.ClientHeight));
   {$IFDEF LCLgtk3}
-  { LCL GTK3's ScrollBy updates its counters without moving the viewport.
-    Also restore the native adjustments after GTK scrolls a focused child. }
-  if Scroll.HandleAllocated then begin
-    Widget:=TGtk3ScrollingWinControl(Scroll.Handle); Native:=Widget.GetScrolledWindow;
-    if Native<>nil then begin
-      Widget.BeginUpdate;
-      try
-        Native^.get_hadjustment^.set_value(Scroll.HorzScrollBar.Position);
-        Native^.get_vadjustment^.set_value(Scroll.VertScrollBar.Position);
-      finally Widget.EndUpdate; end;
-    end;
-  end;
+  if Scroll.HandleAllocated then
+    TPreviewScrollWidget(Scroll.Handle).ApplyPosition(Scroll.HorzScrollBar.Position,Scroll.VertScrollBar.Position);
   {$ENDIF}
 end;
 function PreviewViewportOrigin(Scroll:TScrollBox):TPoint;
@@ -579,66 +626,101 @@ procedure TPreviewSurface.Draw(Canvas:TCanvas; const Bounds:TRect; Picture:TPict
 begin
   if not DrawVector(Canvas,Bounds) then DrawPixels(Canvas,Bounds,Themed(Picture));
 end;
+constructor TPreviewRaster.Create(W,H:Integer);
+{$IFNDEF LCLgtk3}var Raw:TRawImage;{$ENDIF}
+begin
+  inherited Create;
+  {$IFDEF LCLgtk3}
+  FPixels:=gdk_pixbuf_new(GDK_COLORSPACE_RGB,True,8,W,H);
+  if FPixels=nil then Exit;
+  Stride:=gdk_pixbuf_get_rowstride(FPixels);
+  Data:=PByte(gdk_pixbuf_get_pixels(FPixels));
+  FillChar(Data^,Stride*H,0);
+  {$ELSE}
+  FBitmap:=TBitmap.Create;
+  Raw.Init; Raw.Description.Init_BPP32_R8G8B8A8_BIO_TTB(W,H); Raw.CreateData(True);
+  FBitmap.LoadFromRawImage(Raw,True);
+  Stride:=W*4; Data:=Raw.Data;
+  {$ENDIF}
+end;
+destructor TPreviewRaster.Destroy;
+begin
+  {$IFDEF LCLgtk3}if FPixels<>nil then g_object_unref(FPixels);{$ELSE}FBitmap.Free;{$ENDIF}
+  inherited Destroy;
+end;
+{$IFDEF LCLgtk3}
+function BeginPixelClip(Canvas:TCanvas; const Bounds:TRect; out DC:TGtk3DeviceContext):Boolean;
+begin
+  DC:=TGtk3DeviceContext(Canvas.Handle);
+  Result:=(DC<>nil) and (DC.pcr<>nil);
+  if not Result then Exit;
+  cairo_save(DC.pcr);
+  cairo_new_path(DC.pcr);
+  cairo_rectangle(DC.pcr,Bounds.Left,Bounds.Top,Bounds.Width,Bounds.Height);
+  cairo_clip(DC.pcr);
+end;
+procedure DrawPreviewPixels(Canvas:TCanvas; const Bounds:TRect; Pixels:PGdkPixbuf);
+var DC:TGtk3DeviceContext;
+begin
+  if (Pixels=nil) or not BeginPixelClip(Canvas,Bounds,DC) then Exit;
+  try
+    cairo_translate(DC.pcr,Bounds.Left,Bounds.Top);
+    cairo_scale(DC.pcr,Bounds.Width/gdk_pixbuf_get_width(Pixels),Bounds.Height/gdk_pixbuf_get_height(Pixels));
+    gdk_cairo_set_source_pixbuf(DC.pcr,Pixels,0,0);
+    cairo_set_operator(DC.pcr,CAIRO_OPERATOR_OVER);
+    cairo_paint(DC.pcr);
+  finally cairo_restore(DC.pcr); end;
+end;
+{$ELSE}
+procedure DrawPreviewPixels(Canvas:TCanvas; const Bounds:TRect; Graphic:TGraphic);
+var SavedCopyMode:LongInt;
+begin
+  { A preview is already themed. Shared canvases can retain a raster
+    operation from selection/caret painting; never apply it to PDF colors. }
+  SavedCopyMode:=Canvas.CopyMode; Canvas.CopyMode:=cmSrcCopy;
+  try Canvas.StretchDraw(Bounds,Graphic);
+  finally Canvas.CopyMode:=SavedCopyMode; end;
+end;
+{$ENDIF}
+procedure TPreviewRaster.Draw(Canvas:TCanvas; const Bounds:TRect);
+begin
+  Data:=nil;
+  DrawPreviewPixels(Canvas,Bounds,{$IFDEF LCLgtk3}FPixels{$ELSE}FBitmap{$ENDIF});
+end;
 procedure TPreviewSurface.DrawPixels(Canvas:TCanvas; const Bounds:TRect; Picture:TPicture);
-{$IFDEF LCLgtk3}var DC:TGtk3DeviceContext;
-{$ELSE}var SavedCopyMode:LongInt;{$ENDIF}
 begin
   if (Picture.Width<=0) or (Picture.Height<=0) or
      (Bounds.Right<=Bounds.Left) or (Bounds.Bottom<=Bounds.Top) then Exit;
   {$IFDEF LCLgtk3}
   if FPixels=nil then Decode(Picture);
-  if FPixels=nil then Exit;
-  DC:=TGtk3DeviceContext(Canvas.Handle);
-  if (DC=nil) or (DC.pcr=nil) then Exit;
-  cairo_save(DC.pcr);
-  try
-    cairo_new_path(DC.pcr);
-    cairo_rectangle(DC.pcr,Bounds.Left,Bounds.Top,Bounds.Right-Bounds.Left,Bounds.Bottom-Bounds.Top);
-    cairo_clip(DC.pcr);
-    cairo_translate(DC.pcr,Bounds.Left,Bounds.Top);
-    cairo_scale(DC.pcr,(Bounds.Right-Bounds.Left)/Picture.Width,(Bounds.Bottom-Bounds.Top)/Picture.Height);
-    gdk_cairo_set_source_pixbuf(DC.pcr,FPixels,0,0);
-    cairo_set_operator(DC.pcr,CAIRO_OPERATOR_OVER);
-    cairo_paint(DC.pcr);
-  finally cairo_restore(DC.pcr); end;
+  DrawPreviewPixels(Canvas,Bounds,FPixels);
   {$ELSE}
-  { A preview is already themed. Shared canvases can retain a raster
-    operation from selection/caret painting; never apply it to PDF colors. }
-  SavedCopyMode:=Canvas.CopyMode; Canvas.CopyMode:=cmSrcCopy;
-  try Canvas.StretchDraw(Bounds,Picture.Graphic);
-  finally Canvas.CopyMode:=SavedCopyMode; end;
+  DrawPreviewPixels(Canvas,Bounds,Picture.Graphic);
   {$ENDIF}
 end;
 procedure TPreviewSurface.DrawRegion(Canvas:TCanvas; const Bounds,Source:TRect; Picture:TPicture);
 var SX,SY:Double; R:TRect;
   {$IFDEF LCLgtk3}DC:TGtk3DeviceContext;{$ENDIF}
 begin
-  if (Source.Right<=Source.Left) or (Source.Bottom<=Source.Top) then Exit;
-  SX:=(Bounds.Right-Bounds.Left)/(Source.Right-Source.Left);
-  SY:=(Bounds.Bottom-Bounds.Top)/(Source.Bottom-Source.Top);
+  if (Source.Width<=0) or (Source.Height<=0) or (Bounds.Width<=0) or (Bounds.Height<=0) then Exit;
+  SX:=Bounds.Width/Source.Width; SY:=Bounds.Height/Source.Height;
   R:=Rect(Bounds.Left-Round(Source.Left*SX),Bounds.Top-Round(Source.Top*SY),
     Bounds.Left+Round((Picture.Width-Source.Left)*SX),Bounds.Top+Round((Picture.Height-Source.Top)*SY));
   {$IFDEF LCLgtk3}
-  DC:=TGtk3DeviceContext(Canvas.Handle);
-  if (DC=nil) or (DC.pcr=nil) then Exit;
-  cairo_save(DC.pcr);
-  try
-    cairo_new_path(DC.pcr);
-    cairo_rectangle(DC.pcr,Bounds.Left,Bounds.Top,Bounds.Right-Bounds.Left,Bounds.Bottom-Bounds.Top);
-    cairo_clip(DC.pcr);
-    if (FVector=nil) or (FVectorZoom<=0) or
-      not DrawVectorAt(Canvas,R,Round(Picture.Width*FVectorZoom),Round(Picture.Height*FVectorZoom)) then
-      DrawPixels(Canvas,R,Themed(Picture));
-  finally cairo_restore(DC.pcr); end;
+  if not BeginPixelClip(Canvas,Bounds,DC) then Exit;
   {$ELSE}
   Canvas.SaveHandleState;
+  {$ENDIF}
   try
+    {$IFNDEF LCLgtk3}
     IntersectClipRect(Canvas.Handle,Bounds.Left,Bounds.Top,Bounds.Right,Bounds.Bottom);
+    {$ENDIF}
     if (FVector=nil) or (FVectorZoom<=0) or
       not DrawVectorAt(Canvas,R,Round(Picture.Width*FVectorZoom),Round(Picture.Height*FVectorZoom)) then
       DrawPixels(Canvas,R,Themed(Picture));
-  finally Canvas.RestoreHandleState; end;
-  {$ENDIF}
+  finally
+    {$IFDEF LCLgtk3}cairo_restore(DC.pcr);{$ELSE}Canvas.RestoreHandleState;{$ENDIF}
+  end;
 end;
 constructor TPreviewImage.Create(AOwner:TComponent);
 begin
@@ -672,7 +754,7 @@ begin
   end;
   Result:=FPicture;
 end;
-procedure TPreviewImage.LoadPreview(const FileName:string);
+procedure TPreviewContent.LoadPNG(const FileName:string);
 var Stream:TFileStream; Bytes:RawByteString; W,H:Integer;
   function Dimension(Offset:Integer):Integer;
   begin
@@ -689,10 +771,12 @@ begin
   W:=Dimension(17); H:=Dimension(21);
   if (W<1) or (H<1) or (Int64(W)*H>64000000) then
     raise Exception.Create('Invalid preview dimensions');
-  FStoredPNG:=Bytes; FPreviewWidth:=W; FPreviewHeight:=H;
-  FLoadingPicture:=True;
-  try FPicture.Clear; finally FLoadingPicture:=False; end;
-  FSurface.SetVector(nil,0); Invalidate;
+  PNG:=Bytes; Width:=W; Height:=H; PDF:=nil; Page:=0;
+end;
+procedure TPreviewImage.LoadPreview(const FileName:string);
+var Content:TPreviewContent;
+begin
+  Content.LoadPNG(FileName); RestoreContent(Content);
 end;
 procedure TPreviewImage.ReleaseRenderCache;
 begin
@@ -702,6 +786,19 @@ begin
     try FPicture.Clear; finally FLoadingPicture:=False; end;
   end;
 end;
+function TPreviewImage.SaveContent:TPreviewContent;
+begin
+  Result.PNG:=FStoredPNG; Result.PDF:=FSurface.VectorDocument; Result.Page:=FSurface.VectorPage;
+  Result.Width:=FPreviewWidth; Result.Height:=FPreviewHeight;
+end;
+procedure TPreviewImage.RestoreContent(const Content:TPreviewContent);
+begin
+  if (Content.PNG='') and (Content.PDF=nil) then Exit;
+  FStoredPNG:=Content.PNG; FPreviewWidth:=Content.Width; FPreviewHeight:=Content.Height;
+  FLoadingPicture:=True;
+  try FPicture.Clear; finally FLoadingPicture:=False; end;
+  FSurface.SetVector(Content.PDF,Content.Page); Invalidate;
+end;
 procedure TPreviewImage.ClearPreview;
 begin
   FSurface.SetVector(nil,0); FStoredPNG:=''; FPreviewWidth:=0; FPreviewHeight:=0; FSelection:=nil;
@@ -709,17 +806,21 @@ begin
   try FPicture.Clear; finally FLoadingPicture:=False; end;
   Invalidate;
 end;
-function TPreviewImage.LoadVectorPreview(const Document:IVectorDocument; Page,DPI:Integer):Boolean;
+function TPreviewContent.LoadVector(const Document:IVectorDocument; PageNumber,DPI:Integer):Boolean;
 var W,H:Double;
 begin
   Result:=False;
-  if (Document=nil) or (DPI<=0) or not Document.PageSize(Page,W,H) then Exit;
+  if (Document=nil) or (DPI<=0) or not Document.PageSize(PageNumber,W,H) then Exit;
   W:=Ceil(W*DPI/72); H:=Ceil(H*DPI/72);
   if (W<1) or (H<1) or (W>MaxInt div 4) or (H>MaxInt div 4) then Exit;
-  FStoredPNG:=''; FPreviewWidth:=Round(W); FPreviewHeight:=Round(H);
-  FLoadingPicture:=True;
-  try FPicture.Clear; finally FLoadingPicture:=False; end;
-  FSurface.SetVector(Document,Page); Invalidate; Result:=True;
+  PNG:=''; Width:=Round(W); Height:=Round(H);
+  PDF:=Document; Page:=PageNumber; Result:=True;
+end;
+function TPreviewImage.LoadVectorPreview(const Document:IVectorDocument; Page,DPI:Integer):Boolean;
+var Content:TPreviewContent;
+begin
+  Result:=Content.LoadVector(Document,Page,DPI);
+  if Result then RestoreContent(Content);
 end;
 procedure TPreviewImage.SetSelection(const Rects:TSelectionRects);
 var I:Integer; Same:Boolean;

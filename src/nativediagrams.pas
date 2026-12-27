@@ -24,8 +24,8 @@ function MoveNativeDiagramSegment(const Document:IVectorDocument; const Source:s
 procedure SetNativeDiagramEditingText(const Document:IVectorDocument; Index:Integer);
 function ReplaceDiagramText(const Source:string; const Item:TDiagramText; const Text:string; const Labels:TDiagramTexts):string;
 implementation
-uses SysUtils, Types, Math, Graphics, Contnrs, FPExprPars, TeXMacros,
-  TeXDocumentMetrics, StrUtils, DraftLayout, MathModel, ParagraphModel, PlotGeometry, PlotMath, TikZModel, TikZPath, DiagramCanvas, DiagramArrows, PlotColors, TikZGeometry, TikZGraph, CommutativeDiagrams, CircuitGeometry, TeXDataVisualization, TikZCalc
+uses TeXDimensions, SysUtils, Types, Math, Graphics, Contnrs, FPExprPars, TeXMacros,
+  TeXDocumentMetrics, StrUtils, DraftLayout, MathModel, ParagraphModel, PlotGeometry, PlotMath, TikZModel, TikZPath, DiagramCanvas, DiagramArrows, TeXColors, PlotColors, TikZGeometry, TikZGraph, CommutativeDiagrams, CircuitGeometry, TeXDataVisualization, TikZCalc
   {$IFDEF LCLgtk3}, Gtk3Objects, LazCairo1{$ENDIF};
 {$IFDEF LCLgtk3}
 type TWriteDiagramPNG=function(Closure,Data:Pointer; Length:Cardinal):Tcairo_status_t; cdecl;
@@ -125,7 +125,7 @@ var I:Integer;
 begin
   Result:=0; if Node=nil then Exit;
   Result:=Node.InstanceSize+Length(Node.Text)+Length(Node.Prefix)+Length(Node.Suffix)+
-    Node.Children.InstanceSize+Int64(Node.Children.Capacity)*SizeOf(Pointer);
+    Node.Children.AllocatedBytes;
   Inc(Result,MathTreeBytes(Node.SourcePreview));
   for I:=0 to Node.Children.Count-1 do Inc(Result,MathTreeBytes(TMathNode(Node.Children[I])));
 end;
@@ -501,17 +501,6 @@ end;
 function Numeric(const S:string; var Value:Double):Boolean;
 var F:TFormatSettings; Parsed:Double;
 begin F:=DefaultFormatSettings; F.DecimalSeparator:='.'; Result:=TryStrToFloat(Trim(S),Parsed,F) and not IsNan(Parsed) and not IsInfinite(Parsed); if Result then Value:=Parsed; end;
-function LengthPoints(const S:string; Default,TextWidth:Double):Double;
-var P:Integer; N:Double; UnitName:string;
-begin
-  Result:=Default; P:=1; while (P<=Length(S)) and (S[P] in ['0'..'9','-','+','.']) do Inc(P);
-  if not Numeric(Copy(S,1,P-1),N) then Exit;
-  UnitName:=Trim(Copy(S,P,MaxInt));
-  case UnitName of
-    'cm':Result:=N*72/2.54; 'mm':Result:=N*72/25.4; 'in':Result:=N*72;
-    'pt':Result:=N*72/72.27; 'bp':Result:=N; '\linewidth','\textwidth','\columnwidth':Result:=N*TextWidth;
-  end;
-end;
 procedure ReadOptions(const S:string; Options:TStrings);
 var Fields:TDiagramOptions; Field:TDiagramOption; A,B:Double; AngleValue:string;
 begin
@@ -567,16 +556,22 @@ function NativeDiagram(const Context,Source,Directory:string; out Bytes:Int64; c
 var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; Registry:TMacroRegistry; Parser:TFPExpressionParser;
     P,Q,A,I,J,K,Count,Rows,TotalPoints,AxisOwner,CommandStart:Integer; Command,Environment,Body,Word,NodeName,TablePath:string;
     Item,Plot,LabelItem:TPrimitive; First,Next,RelativeBase,NodePosition:TDiagramPoint; NodeAt:Boolean;
-    Scale,Radius,Step,XMin,XMax,YMin,YMax,ZMin,ZMax,MetaMin,MetaMax,PlotWidth,PlotHeight,V,X,Y,Z,DomainMin,DomainMax,YDomainMin,YDomainMax,Azimuth,Elevation:Double;
+    Scale,Radius,Step,XMin,XMax,YMin,YMax,ZMin,ZMax,MetaMin,MetaMax,PlotWidth,PlotHeight,V,X,Y,DomainMin,DomainMax,YDomainMin,YDomainMax,Azimuth,Elevation:Double;
     InAxis,PGFPlotsAxis,HasXMin,HasXMax,HasYMin,HasYMax,HasZMin,HasZMax,ThreeD,Circuitikz:Boolean;
     Plots,Legends,Surfaces:TList; VariableX,VariableY,VariableT:TFPExprIdentifierDef; Info:TMacroInfo; Measure:TBitmap;
-    GlobalStyle,NodeStyle,Colors,Nodes,NamedPaths,StyleNames,GroupOptions,CircuitDefaults,CircuitOptions:TStringList; LegendW,LegendH,LX,LY:Double; Geometry:TPlotGeometry;
+    Colors:TTeXPalette;
+    GlobalStyle,NodeStyle,Nodes,NamedPaths,StyleNames,GroupOptions,CircuitDefaults,CircuitOptions:TStringList; LegendW,LegendH,LX,LY:Double; Geometry:TPlotGeometry;
     Model:TDiagramModel; CaptionRange:TDiagramRange; AxisPrevious:TList; UseCycle,ExplicitStyle:Boolean; StatementIndex:Integer;
     Polar,LogX,LogY,InGroup:Boolean; GroupIndex,GroupColumns:Integer; GroupWidth,GroupHeight:Double;
     Scopes:array of record Style:string; First,FirstHandle:Integer; end;
     PendingNodeEnd,PendingCoordinate,Scan,ScanStart:Integer; PathNodePosition:Double;
-    DataOptions:TDiagramOptions; DataDefaults:string; Calc:TTikZCalc;
+    DataOptions:TDiagramOptions; DataDefaults:string; Calc:TTikZCalc; Lengths:TLengthContext;
   const PathCommands:array[0..6] of string=('draw','fill','filldraw','path','node','coordinate','pic');
+  function LengthPoints(const S:string; Default:Double):Double;
+  var Points:Double;
+  begin
+    if (S<>'') and TryTeXLength(S,Lengths,Points) then Result:=Points*72/72.27 else Result:=Default;
+  end;
   procedure Point(Item:TPrimitive; const Value:TDiagramPoint);
   var K:Integer;
   begin K:=Length(Item.Points); SetLength(Item.Points,K+1); Item.Points[K]:=Value; end;
@@ -720,49 +715,12 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
       if Row.Operation<>'node' then begin if Row.Operation='move' then First:=N; Previous:=N; end;
     end;
   end;
-  function ColorValue(const Value:string; out Color:TColor; Depth:Integer=0):Boolean;
-  var S,A,B,Model:string; K,N,Q:Integer; Part,Other:TColor; Values:TStringList; R,G,Blue:Double;
+  function ColorValue(const Value:string; out Color:TColor):Boolean;
+  var RGB:LongInt;
   begin
-    Result:=False; if Depth>8 then Exit; S:=Trim(Value);
-    if (Copy(S,1,1)='{') and (Copy(S,Length(S),1)='}') then S:=Copy(S,2,Length(S)-2);
-    K:=Pos('!',S);
-    if K>0 then begin
-      A:=Copy(S,1,K-1); B:=Copy(S,K+1,MaxInt); K:=Pos('!',B);
-      if K>0 then begin N:=StrToIntDef(Copy(B,1,K-1),50); B:=Copy(B,K+1,MaxInt); end
-      else begin N:=StrToIntDef(B,50); B:='white'; end;
-      if not ColorValue(A,Part,Depth+1) or not ColorValue(B,Other,Depth+1) then Exit;
-      N:=EnsureRange(N,0,100); Part:=ColorToRGB(Part); Other:=ColorToRGB(Other);
-      Color:=RGBToColor(((Part and 255)*N+(Other and 255)*(100-N)) div 100,
-        (((Part shr 8) and 255)*N+((Other shr 8) and 255)*(100-N)) div 100,
-        (((Part shr 16) and 255)*N+((Other shr 16) and 255)*(100-N)) div 100); Exit(True);
-    end;
-    Result:=True;
-    case S of
-      'none':Color:=clNone; 'black':Color:=clBlack; 'white':Color:=clWhite; 'red':Color:=clRed; 'blue':Color:=clBlue;
-      'green':Color:=RGBToColor(0,255,0); 'cyan':Color:=RGBToColor(0,255,255);
-      'magenta':Color:=RGBToColor(255,0,255); 'yellow':Color:=clYellow;
-      'gray':Color:=RGBToColor(128,128,128); 'lightgray':Color:=RGBToColor(191,191,191);
-      'darkgray':Color:=RGBToColor(64,64,64); 'orange':Color:=RGBToColor(255,128,0);
-      'purple':Color:=RGBToColor(191,0,64); 'violet':Color:=RGBToColor(128,0,128);
-      'brown':Color:=RGBToColor(191,128,64); 'teal':Color:=RGBToColor(0,128,128);
-      'lime':Color:=RGBToColor(191,255,0); 'olive':Color:=RGBToColor(128,128,0);
-      'pink':Color:=RGBToColor(255,191,191);
-      else begin
-        A:=Colors.Values[S]; K:=Pos(':',A); if K=0 then Exit(False);
-        Model:=Copy(A,1,K-1); A:=Copy(A,K+1,MaxInt);
-        if Model='HTML' then begin Q:=StrToIntDef('$'+A,0); Color:=RGBToColor(Q shr 16,(Q shr 8) and 255,Q and 255); Exit; end;
-        Values:=TStringList.Create;
-        try
-          Values.StrictDelimiter:=True; Values.Delimiter:=','; Values.DelimitedText:=A;
-          R:=0; G:=0; Blue:=0;
-          if (Values.Count=3) and Numeric(Values[0],R) and Numeric(Values[1],G) and Numeric(Values[2],Blue) then begin
-            if Model='rgb' then begin R:=R*255; G:=G*255; Blue:=Blue*255; end;
-            Color:=RGBToColor(EnsureRange(Round(R),0,255),EnsureRange(Round(G),0,255),EnsureRange(Round(Blue),0,255));
-          end else if (Model='gray') and Numeric(A,R) then Color:=RGBToColor(Round(R*255),Round(R*255),Round(R*255))
-          else Result:=False;
-        finally Values.Free; end;
-      end;
-    end;
+    if Value='none' then begin Color:=clNone; Exit(True); end;
+    Result:=Colors.TryColor(Value,RGB);
+    if Result then Color:=RGB;
   end;
   function ArrowColors(const Specification:string):string;
   var P,A:Integer; Code,Group:string; Fields:TDiagramOptions; Field:TDiagramOption; Color:TColor;
@@ -792,8 +750,7 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
     var Key,Value,StartTip,EndTip:string; Color:TColor; K:Integer; Fields:TDiagramOptions;
     begin
       for Key in Values do begin
-        { A flag such as -{Kite[length=8pt]} contains an inner equals sign.
-          Split the stored name/value only at the top level. }
+        // A tip such as -{Kite[length=8pt]} contains a nested equals sign.
         Fields:=DiagramOptions(Key); if Length(Fields)<>1 then Continue;
         Word:=Fields[0].Name; Value:=Fields[0].Value;
         if ColorValue(Word,Color) then Item.Stroke:=Color;
@@ -811,7 +768,7 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
           'ultra thin':Item.Weight:=0.1*72/72.27; 'very thin':Item.Weight:=0.2*72/72.27; 'thin':Item.Weight:=0.4*72/72.27;
           'semithick':Item.Weight:=0.6*72/72.27; 'thick':Item.Weight:=0.8*72/72.27; 'very thick':Item.Weight:=1.2*72/72.27;
           'ultra thick':Item.Weight:=1.6*72/72.27;
-          'line width':Item.Weight:=LengthPoints(Value,Item.Weight,DocumentTextWidth(Context));
+          'line width':Item.Weight:=LengthPoints(Value,Item.Weight);
           'opacity','draw opacity':Numeric(Value,Item.Opacity);
           'fill opacity':Numeric(Value,Item.Opacity);
           'name path','name path global':Item.PathName:=PlainLabel(Value);
@@ -878,9 +835,9 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
     if (NodeStyle.IndexOfName('left')>=0) or (NodeStyle.IndexOfName('above left')>=0) or (NodeStyle.IndexOfName('below left')>=0) or (Pos('east',Anchor)>0) then LabelItem.AnchorX:=1;
     Point(LabelItem,Position); LabelItem.NodeCenter:=Position;
     Numeric(NodeStyle.Values['rotate'],LabelItem.Rotation);
-    LabelItem.Points[0].X:=LabelItem.Points[0].X+LengthPoints(NodeStyle.Values['xshift'],0,DocumentTextWidth(Context));
-    LabelItem.Points[0].Y:=LabelItem.Points[0].Y+LengthPoints(NodeStyle.Values['yshift'],0,DocumentTextWidth(Context));
-    Separation:=LengthPoints(NodeStyle.Values['inner sep'],Scene.FontPoints/3*72/72.27,DocumentTextWidth(Context));
+    LabelItem.Points[0].X:=LabelItem.Points[0].X+LengthPoints(NodeStyle.Values['xshift'],0);
+    LabelItem.Points[0].Y:=LabelItem.Points[0].Y+LengthPoints(NodeStyle.Values['yshift'],0);
+    Separation:=LengthPoints(NodeStyle.Values['inner sep'],Scene.FontPoints/3*72/72.27);
     if LabelItem.AnchorX=0 then LabelItem.Points[0].X:=LabelItem.Points[0].X+Separation
     else if LabelItem.AnchorX=1 then LabelItem.Points[0].X:=LabelItem.Points[0].X-Separation;
     if LabelItem.AnchorY=0 then LabelItem.Points[0].Y:=LabelItem.Points[0].Y+Separation
@@ -990,6 +947,18 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
       LabelItem.Points[0]:=Offset;
     end;
   end;
+  procedure TickLabel(const Key,Text:string; const Position,Normal:TDiagramPoint; Outside:Double; Index:Integer);
+  begin
+    Style.Clear; NodeStyle.Clear;
+    ReadOptions(PlainLabel(Options.Values['tick label style']),NodeStyle);
+    ReadOptions(PlainLabel(Options.Values[Key+' tick label style']),NodeStyle);
+    ReadOptions(PlainLabel(Options.Values[Key+'ticklabel style']),NodeStyle);
+    LabelAt(Text,PointAt(Position.X+Normal.X*(Outside+3),Position.Y+Normal.Y*(Outside+3)));
+    BindOption(Key+'ticklabels',Index);
+    if LabelItem=nil then Exit;
+    LabelItem.AnchorX:=(1-Normal.X)/2; LabelItem.AnchorY:=(1-Normal.Y)/2;
+    LabelOptions;
+  end;
   procedure Axis(const A,B:TDiagramPoint; const Key,Caption:string; Labels:Boolean=True);
   var Start,Finish,Position,Value,Normal,TickDirection:TDiagramPoint; Tick,Grid:TPrimitive;
       Values,GridValues:TPlotTicks; Explicit,Text:string; L,Lower,Upper,Distance,AxisLength,TickWidth,Outside,LabelOffset,About:Double;
@@ -1056,7 +1025,7 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
       Entries:=DiagramOptions(PlainLabel(Options.Values[Key+'ticklabels']));
       for Entry in Entries do Names.Add(PlainLabel(Entry.Name));
       F:=DefaultFormatSettings; F.DecimalSeparator:='.'; TickWidth:=0.15*72/2.54;
-      TickWidth:=LengthPoints(Options.Values['major tick length'],TickWidth,DocumentTextWidth(Context));
+      TickWidth:=LengthPoints(Options.Values['major tick length'],TickWidth);
       Outside:=0; Text:=Options.Values[Key+'tick align']; if Text='' then Text:=Options.Values['tick align'];
       if (Text='') and ((Options.Values['axis lines']='middle') or (Options.Values['axis '+Key+' line']='middle')) then Text:='center';
       if Text='outside' then Outside:=TickWidth else if Text='center' then Outside:=TickWidth/2;
@@ -1102,15 +1071,9 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
         end else if not Obscured then begin TickDirection:=PointAt(-Normal.X,-Normal.Y); TickLine(TickDirection,False); end;
         if not DrawLabels or Obscured then Continue;
         Text:='$'+FloatToStrF(Values[Index],ffGeneral,6,0,F)+'$'; if Index<Names.Count then Text:=Names[Index];
-        Style.Clear; NodeStyle.Clear; ReadOptions(PlainLabel(Options.Values['tick label style']),NodeStyle);
-        ReadOptions(PlainLabel(Options.Values[Key+' tick label style']),NodeStyle);
-        ReadOptions(PlainLabel(Options.Values[Key+'ticklabel style']),NodeStyle);
-        LabelAt(Text,PointAt(Position.X+Normal.X*(Outside+3),Position.Y+Normal.Y*(Outside+3)));
-        BindOption(Key+'ticklabels',Index);
-        if LabelItem<>nil then begin
-          LabelItem.AnchorX:=(1-Normal.X)/2; LabelItem.AnchorY:=(1-Normal.Y)/2;
-          LabelOptions; LabelOffset:=Max(LabelOffset,Abs(Normal.X)*LabelItem.LabelW+Abs(Normal.Y)*LabelItem.LabelH);
-        end;
+        TickLabel(Key,Text,Position,Normal,Outside,Index);
+        if LabelItem<>nil then
+          LabelOffset:=Max(LabelOffset,Abs(Normal.X)*LabelItem.LabelW+Abs(Normal.Y)*LabelItem.LabelH);
       end;
       Style.Clear; NodeStyle.Clear; BaseRotation:=0;
       if ((Key='y') and not ThreeD and (Options.Values['axis lines']<>'middle')) or (Key='z') then BaseRotation:=90;
@@ -1178,9 +1141,9 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
     AxisOwner:=Model.AxisAt(CommandStart);
     Polar:=AxisName='polaraxis'; LogX:=(AxisName='semilogxaxis') or (AxisName='loglogaxis') or (Options.Values['xmode']='log');
     LogY:=(AxisName='semilogyaxis') or (AxisName='loglogaxis') or (Options.Values['ymode']='log');
-    InAxis:=True; PGFPlotsAxis:=True; PlotWidth:=LengthPoints(Options.Values['width'],240,DocumentTextWidth(Context));
+    InAxis:=True; PGFPlotsAxis:=True; PlotWidth:=LengthPoints(Options.Values['width'],240);
     if Polar then PlotHeight:=PlotWidth else PlotHeight:=160;
-    PlotHeight:=LengthPoints(Options.Values['height'],PlotHeight,DocumentTextWidth(Context));
+    PlotHeight:=LengthPoints(Options.Values['height'],PlotHeight);
     Word:=Options.Values['domain']; A:=Pos(':',Word);
     if A>0 then begin Numeric(Copy(Word,1,A-1),DomainMin); Numeric(Copy(Word,A+1,MaxInt),DomainMax); end;
     Word:=Options.Values['y domain']; A:=Pos(':',Word);
@@ -1249,7 +1212,7 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
       for I:=0 to Plots.Count-1 do begin
         Plot:=TPrimitive(Plots[I]);
         if Plot.BetweenFirst<>'' then Continue;
-        Plot.ColorMap:=LoadPlotColorMap(Plot.ColorMapName,Plot.ColorMapDefinition,Context,Directory);
+        Plot.ColorMap:=LoadPlotColorMap(Plot.ColorMapName,Plot.ColorMapDefinition,Context,Directory,Colors);
         if not Plot.HasMetaMin then Plot.MetaMin:=MetaMin; if not Plot.HasMetaMax then Plot.MetaMax:=MetaMax;
         if Plot.ThreeD and (Plot.GridCols>1) then begin
           Count:=Plot.GridCols; Rows:=Length(Plot.Points) div Count;
@@ -1379,8 +1342,8 @@ var Scene:TNativeDiagram; Options,Style,AxisDefaults,TikZDefaults:TStringList; R
         end;
       end;
     DrawColorbar;
-    AxisX:=LengthPoints(Options.Values['xshift'],0,DocumentTextWidth(Context));
-    AxisY:=LengthPoints(Options.Values['yshift'],0,DocumentTextWidth(Context));
+    AxisX:=LengthPoints(Options.Values['xshift'],0);
+    AxisY:=LengthPoints(Options.Values['yshift'],0);
     Word:=PlainLabel(Options.Values['at']); Q:=1;
     if Coordinate(Word,Q,Shift) then begin AxisX:=AxisX+Shift.X*Scale; AxisY:=AxisY+Shift.Y*Scale; end;
     Word:=Options.Values['anchor'];
@@ -1401,30 +1364,23 @@ begin
   Scene.FontPoints:=DocumentFontPoints(Context);
   Registry:=TMacroRegistry.Create; Parser:=TFPExpressionParser.Create(nil); Legends:=TList.Create;
   Calc:=TTikZCalc.Create; Calc.Resolve:=@ResolvePoint;
-  Measure:=TBitmap.Create; Measure.SetSize(1,1); GlobalStyle:=TStringList.Create; NodeStyle:=TStringList.Create; Colors:=TStringList.Create;
+  Measure:=TBitmap.Create; Measure.SetSize(1,1); GlobalStyle:=TStringList.Create; NodeStyle:=TStringList.Create; Colors:=TTeXPalette.Create;
   Nodes:=TStringList.Create; NamedPaths:=TStringList.Create; StyleNames:=TStringList.Create; GroupOptions:=TStringList.Create; Surfaces:=TList.Create;
   CircuitDefaults:=TStringList.Create; CircuitOptions:=TStringList.Create; TikZDefaults:=TStringList.Create;
   Model:=TDiagramModel.Create; Model.Load(Source); AxisOwner:=-1; AxisPrevious:=TList.Create;
   try
     try
-    DataOptions:=nil; Registry.Load(Context,Directory,Engine); Scene.ConfigureLabels(Context,Directory,Engine,Registry);
+    DataOptions:=nil; DataDefaults:=''; Registry.Load(Context,Directory,Engine); Lengths:=Registry.Lengths; Scene.ConfigureLabels(Context,Directory,Engine,Registry);
     ConfigurePlotMath(Parser); VariableX:=Parser.Identifiers.AddFloatVariable('x',0);
     VariableY:=Parser.Identifiers.AddFloatVariable('y',0); VariableT:=Parser.Identifiers.AddFloatVariable('t',0);
+    Colors.Load(Context);
     P:=1;
-    while P<=Length(Context) do begin
-      if Context[P]='%' then begin while (P<=Length(Context)) and (Context[P]<>#10) do Inc(P); Continue; end;
-      if Context[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Context,Q) or SkipTeXLiteral(Context,Q) then begin P:=Q; Continue; end;
-      Command:=ReadTeXCommand(Context,P);
-      if (Command='usepackage') or (Command='RequirePackage') then begin
-        Body:=ReadTeXGroup(Context,P,'[',']'); Word:=ReadTeXGroup(Context,P,'{','}');
+    while NextTeXCommand(Context,P,Command) do begin
+      if IsPackageCommand(Command) then begin
+        ReadPackageDeclaration(Context,P,Body,Word);
         if Pos('circuitikz',Word)>0 then ReadOptions(Body,CircuitDefaults);
       end;
       if Command='ctikzset' then ReadOptions(ReadTeXGroup(Context,P,'{','}'),CircuitDefaults);
-      if Command='definecolor' then begin
-        Word:=ReadTeXGroup(Context,P,'{','}'); Body:=ReadTeXGroup(Context,P,'{','}');
-        Colors.Values[Word]:=Body+':'+ReadTeXGroup(Context,P,'{','}');
-      end;
       if Command='pgfplotsset' then ReadOptions(ReadTeXGroup(Context,P,'{','}'),AxisDefaults);
       if Command='tikzdatavisualizationset' then DataDefaults:=DataDefaults+','+ReadTeXGroup(Context,P,'{','}');
       if Command='tikzset' then begin ReadOptions(ReadTeXGroup(Context,P,'{','}'),TikZDefaults); RememberStyles(TikZDefaults); end;
@@ -1438,6 +1394,7 @@ begin
       SkipTeXSpace(Source,P); if P>Length(Source) then Break;
       if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
       CommandStart:=P-1; Command:=ReadTeXCommand(Source,P); if Command='' then Exit;
+      if IsColorDeclaration(Command) then begin Colors.ReadDeclaration(Command,Source,P); Continue; end;
       { PGF's \addplot macro consumes the following digit as a modifier. }
       if (Command='addplot') and (Copy(Source,P,1)='3') then begin Command:='addplot3'; Inc(P); end;
       if Command='begin' then begin
@@ -1467,7 +1424,7 @@ begin
         if Environment='groupplot' then InGroup:=False;
         if Environment='scope' then begin
           I:=High(Scopes); if I<0 then Exit;
-          X:=LengthPoints(GlobalStyle.Values['xshift'],0,DocumentTextWidth(Context)); Y:=LengthPoints(GlobalStyle.Values['yshift'],0,DocumentTextWidth(Context));
+          X:=LengthPoints(GlobalStyle.Values['xshift'],0); Y:=LengthPoints(GlobalStyle.Values['yshift'],0);
           for J:=Scopes[I].First to Scene.Items.Count-1 do begin
             Item:=TPrimitive(Scene.Items[J]); for K:=0 to High(Item.Points) do begin Item.Points[K].X:=Item.Points[K].X+X; Item.Points[K].Y:=Item.Points[K].Y+Y; end;
             Item.NodeCenter.X:=Item.NodeCenter.X+X; Item.NodeCenter.Y:=Item.NodeCenter.Y+Y;
@@ -1494,10 +1451,10 @@ begin
         ReadOptions(PlainLabel(GroupOptions.Values['group style']),NodeStyle);
         Word:=NodeStyle.Values['group size']; J:=Pos(' by ',Word); GroupColumns:=1;
         if J>0 then GroupColumns:=Max(1,StrToIntDef(Copy(Word,1,J-1),1));
-        GroupWidth:=LengthPoints(GroupOptions.Values['width'],240,DocumentTextWidth(Context));
-        GroupHeight:=LengthPoints(GroupOptions.Values['height'],160,DocumentTextWidth(Context));
-        GroupWidth:=GroupWidth+LengthPoints(NodeStyle.Values['horizontal sep'],72/2.54,DocumentTextWidth(Context));
-        GroupHeight:=GroupHeight+LengthPoints(NodeStyle.Values['vertical sep'],72/2.54,DocumentTextWidth(Context));
+        GroupWidth:=LengthPoints(GroupOptions.Values['width'],240);
+        GroupHeight:=LengthPoints(GroupOptions.Values['height'],160);
+        GroupWidth:=GroupWidth+LengthPoints(NodeStyle.Values['horizontal sep'],72/2.54);
+        GroupHeight:=GroupHeight+LengthPoints(NodeStyle.Values['vertical sep'],72/2.54);
         Str(GroupWidth*(GroupIndex mod GroupColumns):0:6,Word); Options.Values['xshift']:=Trim(Word)+'bp';
         Str(-GroupHeight*(GroupIndex div GroupColumns):0:6,Word); Options.Values['yshift']:=Trim(Word)+'bp';
         StartAxis('axis'); Inc(GroupIndex); Continue;
@@ -1638,12 +1595,12 @@ begin
         end else if Copy(Body,Q,3)='arc' then begin
           Inc(Q,3); if not ArcPath(Item,Q) then Exit;
         end else if Copy(Body,Q,6)='circle' then begin
-          Inc(Q,6); Word:=ReadTeXGroup(Body,Q,'(',')'); Radius:=LengthPoints(Word,-1,DocumentTextWidth(Context));
+          Inc(Q,6); Word:=ReadTeXGroup(Body,Q,'(',')'); Radius:=LengthPoints(Word,-1);
           if Radius<0 then begin if not Numeric(Word,V) then Exit; Radius:=V*Scale; end;
           Item.Kind:=1; Item.Points:=nil; Point(Item,PointAt(First.X*Scale-Radius,First.Y*Scale-Radius)); Point(Item,PointAt(First.X*Scale+Radius,First.Y*Scale+Radius));
         end else if Copy(Body,Q,4)='grid' then begin
           Inc(Q,4); if not Coordinate(Body,Q,Next) then Exit; Item.Points:=nil;
-          Step:=LengthPoints(Style.Values['step'],Scale,DocumentTextWidth(Context)); if Step<=0 then Exit;
+          Step:=LengthPoints(Style.Values['step'],Scale); if Step<=0 then Exit;
           for I:=0 to Min(100,Floor((Next.X-First.X)*Scale/Step)) do begin
             Plot:=TPrimitive.Create; Scene.Items.Add(Plot); ApplyStyle(Plot);
             Point(Plot,PointAt(First.X*Scale+I*Step,First.Y*Scale)); Point(Plot,PointAt(First.X*Scale+I*Step,Next.Y*Scale));

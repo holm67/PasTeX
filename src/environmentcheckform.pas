@@ -26,7 +26,7 @@ type
     destructor Destroy; override;
   end;
 implementation
-uses Clipbrd, LCLIntf, LCLVersion, LCLPlatformDef, UITheme, ToolJobs, NativeTeXGlyphs,
+uses EditorClipboard, LCLIntf, LCLVersion, LCLPlatformDef, UITheme, ToolJobs, NativeTeXGlyphs,
   OpenTypeShaping, VectorPreview, BundledTeX, TeXFontData;
 type TDependencyEntry=class
   Description,URL:string;
@@ -123,7 +123,7 @@ begin
       Item:=ComponentsList.Items[I]; Lines.Add(Item.Caption+': '+Item.SubItems[0]+' '+Item.SubItems[1]);
       Lines.Add(TDependencyEntry(Item.Data).Description); Lines.Add('');
     end;
-    Clipboard.AsText:=Lines.Text;
+    WriteClipboardText(Lines.Text);
   finally Lines.Free; end;
 end;
 procedure TEnvironmentCheckForm.WebsiteClick(Sender:TObject);

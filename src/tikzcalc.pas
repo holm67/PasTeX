@@ -23,7 +23,7 @@ type
     procedure ClearVariables;
   end;
 implementation
-uses SysUtils, Math, TeXMacros, PlotMath, TeXStyles;
+uses SysUtils, Math, TeXMacros, PlotMath, TeXStyles, TeXDimensions;
 function Separator(const Code,Token:string; Start:Integer=1):Integer;
 var I,Braces,Brackets,Parens:Integer;
 begin
@@ -67,13 +67,13 @@ var S,UnitToken:string; P:Integer; Factor:Double;
 begin
   Result:=False; Value:=0; S:=Trim(Substitute(Code));
   if Copy(S,1,1)='{' then begin P:=1; S:=ReadTeXGroup(S,P,'{','}'); end;
-  Factor:=1; P:=Length(S);
+  P:=Length(S);
   while (P>0) and (S[P] in ['a'..'z']) do Dec(P);
   UnitToken:=Copy(S,P+1,MaxInt);
-  if (UnitToken='pt') or (UnitToken='bp') or (UnitToken='mm') or (UnitToken='cm') or
-     (UnitToken='in') or (UnitToken='pc') or (UnitToken='em') or (UnitToken='ex') then begin
-    Factor:=TeXStyleDimension('1'+UnitToken,10)*2.54/72.27; S:=Trim(Copy(S,1,P));
-  end;
+  Factor:=UnitPoints(UnitToken);
+  if (UnitToken='em') or (UnitToken='ex') then Factor:=TeXStyleDimension('1'+UnitToken,10);
+  if Factor=0 then Factor:=1
+  else begin Factor:=Factor/UnitPoints('cm'); S:=Trim(Copy(S,1,P)); end;
   try
     FParser.Expression:=PlotMathExpression(S); Value:=FParser.AsFloat*Factor;
     Result:=not IsNan(Value) and not IsInfinite(Value) and (Abs(Value)<1e8);

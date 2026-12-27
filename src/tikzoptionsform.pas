@@ -8,7 +8,9 @@ type
   private
     FCatalog:TDiagramOptionCatalog;
     FOptions:TDiagramOptions;
-    FRoot,FContext,FDirectory:string;
+    FRoot:string;
+    FSelected:Integer;
+    FAvailable:TList;
     FOptionContext:TDiagramOptionContext;
     FUpdating,FEdited,FOwnCatalog:Boolean;
     FInfo,FHeading,FCount:TLabel;
@@ -21,7 +23,9 @@ type
     procedure EditValue(Sender:TObject);
     procedure Action(Sender:TObject);
     procedure RefreshOptions;
-    procedure Choose(KeyName:string);
+    procedure Choose(KeyName:string; Index:Integer=-1);
+    procedure SelectOption(Index:Integer);
+    procedure FormKey(Sender:TObject; var Key:Word; Shift:TShiftState);
     function IndexOf(const KeyName:string):Integer;
     procedure Store;
     procedure Accept(Sender:TObject);
@@ -41,7 +45,7 @@ type
     function OptionsText:string;
   end;
 implementation
-uses Math, UITheme, Graphics, TeXMacros;
+uses Math, UITheme, Graphics, TeXMacros, LCLType;
 constructor TDiagramOptionsForm.Create(AOwner:TComponent);
 var Footer,LeftPane,RightPane,Header,Fields,Row:TPanel; Split:TSplitter; B:TButton; L:TLabel; I:Integer;
   function Panel(Parent:TWinControl; Align:TAlign; Size:Integer):TPanel;
@@ -54,7 +58,7 @@ var Footer,LeftPane,RightPane,Header,Fields,Row:TPanel; Split:TSplitter; B:TButt
 begin
   inherited CreateNew(AOwner); Caption:='TikZ / PGFPlots options'; Position:=poOwnerFormCenter; PopupMode:=pmAuto;
   ClientWidth:=1040; ClientHeight:=680; Constraints.MinWidth:=800; Constraints.MinHeight:=560;
-  FCatalog:=TDiagramOptionCatalog.Create; FOwnCatalog:=True;
+  FAvailable:=TList.Create; FSelected:=-1; KeyPreview:=True; OnKeyDown:=@FormKey;
   Header:=Panel(Self,alTop,36);
   FHeading:=TLabel.Create(Self); FHeading.Parent:=Header; FHeading.Align:=alClient; FHeading.Layout:=tlCenter; FHeading.Font.Style:=[fsBold];
   Footer:=Panel(Self,alBottom,38);
@@ -64,7 +68,7 @@ begin
   LeftPane:=Panel(Self,alLeft,320); LeftPane.Constraints.MinWidth:=250;
   Header:=Panel(LeftPane,alTop,92); LabelAt(Header,'Find an option');
   Search:=TEdit.Create(Self); Search.Parent:=Header; Search.SetBounds(0,24,Header.ClientWidth,28); Search.Anchors:=[akLeft,akTop,akRight];
-  Search.TextHint:='Search keys or library names'; Search.OnChange:=@Filter;
+  Search.TextHint:='Search options or libraries (Ctrl+F)'; Search.OnChange:=@Filter;
   Scope:=TComboBox.Create(Self); Scope.AutoSize:=False; Scope.Parent:=Header; Scope.SetBounds(0,56,Header.ClientWidth,32); Scope.Anchors:=[akLeft,akTop,akRight];
   Scope.Style:=csDropDownList;
   Scope.Items.Text:='All options'+#10+'TikZ'+#10+'PGFPlots'+#10+'Lines and fills'+#10+'Nodes and text'+#10+'Arrows'+#10+
@@ -75,8 +79,8 @@ begin
   CatalogList.OnClick:=@Browse; CatalogList.OnClickCheck:=@Toggle;
   CatalogList.OnDblClick:=@AddSelected; CatalogList.Hint:='Check or double-click an option to add it'; CatalogList.ShowHint:=True;
   Split:=TSplitter.Create(Self); Split.Parent:=Self; Split.Align:=alLeft; Split.Left:=LeftPane.Width; Split.Width:=6; Split.MinSize:=250; Split.ResizeControl:=LeftPane;
-  RightPane:=Panel(Self,alClient,0); LabelAt(RightPane,'Enabled options · order is preserved');
-  Fields:=Panel(RightPane,alBottom,250);
+  RightPane:=Panel(Self,alClient,0); LabelAt(RightPane,'Enabled options');
+  Fields:=Panel(RightPane,alBottom,258);
   FInfo:=TLabel.Create(Self); FInfo.Parent:=Fields; FInfo.AutoSize:=False; FInfo.SetBounds(0,0,Fields.ClientWidth,36); FInfo.Anchors:=[akLeft,akTop,akRight]; FInfo.WordWrap:=True;
   L:=TLabel.Create(Self); L.Parent:=Fields; L.AutoSize:=False; L.Caption:='Option'; L.SetBounds(0,42,Fields.ClientWidth,20); L.Anchors:=[akLeft,akTop,akRight];
   OptionName:=TEdit.Create(Self); OptionName.Parent:=Fields; OptionName.SetBounds(0,66,Fields.ClientWidth,32); OptionName.Anchors:=[akLeft,akTop,akRight];
@@ -91,15 +95,16 @@ begin
   SubOptions.Caption:='Edit suboptions…'; SubOptions.SetBounds(Fields.ClientWidth-156,102,156,30);
   SubOptions.Anchors:=[akTop,akRight]; SubOptions.OnClick:=@EditChildren;
   SubOptions.Hint:='Edit a nested list such as grid={…}, ticks={…}, or style={…}'; SubOptions.ShowHint:=True;
-  Row:=Panel(Fields,alBottom,68);
+  Row:=Panel(Fields,alBottom,0);
   for I:=0 to 3 do begin
     B:=TButton.Create(Self); FActions[I]:=B; B.Parent:=Row; B.Tag:=I; B.OnClick:=@Action;
     case I of 0:B.Caption:='Add / update'; 1:B.Caption:='Remove'; 2:B.Caption:='Move up'; 3:B.Caption:='Move down'; end;
-    B.SetBounds((I mod 2)*180,(I div 2)*34,172,30);
-    B.Anchors:=[akLeft,akTop];
+    B.Height:=30;
   end;
   Row.ChildSizing.Layout:=cclLeftToRightThenTopToBottom; Row.ChildSizing.ControlsPerLine:=2;
-  Row.ChildSizing.EnlargeHorizontal:=crsHomogenousChildResize; Row.ChildSizing.ShrinkHorizontal:=crsScaleChilds; Row.ChildSizing.HorizontalSpacing:=6; Row.ChildSizing.VerticalSpacing:=4;
+  Row.ChildSizing.EnlargeHorizontal:=crsHomogenousChildResize; Row.ChildSizing.ShrinkHorizontal:=crsScaleChilds;
+  Row.ChildSizing.HorizontalSpacing:=6; Row.ChildSizing.VerticalSpacing:=4;
+  Row.AutoSize:=True;
   Current:=TStringGrid.Create(Self); Current.Parent:=RightPane; Current.Align:=alClient; Current.FixedCols:=0; Current.FixedRows:=1; Current.RowCount:=2;
   Current.Columns.Add.Title.Caption:='Option'; Current.Columns.Add.Title.Caption:='Value'; Current.AutoFillColumns:=True;
   Current.DefaultRowHeight:=28; Current.Options:=[goRowSelect,goHorzLine,goThumbTracking]; Current.OnSelectCell:=@CurrentSelected;
@@ -107,15 +112,25 @@ begin
   ApplyTheme(Self);
 end;
 destructor TDiagramOptionsForm.Destroy;
-begin if FOwnCatalog then FCatalog.Free; inherited; end;
+begin FUpdating:=True; FAvailable.Free; if FOwnCatalog then FCatalog.Free; inherited; end;
+procedure TDiagramOptionsForm.FormKey(Sender:TObject; var Key:Word; Shift:TShiftState);
+begin
+  if not Search.Enabled then Exit;
+  if (Shift=[ssCtrl]) and (Key=VK_F) then begin Search.SetFocus; Search.SelectAll; end
+  else if (Shift=[]) and Search.Focused and (Key=VK_ESCAPE) and (Search.Text<>'') then Search.Clear
+  else if (Shift=[]) and Search.Focused and (Key=VK_DOWN) and (CatalogList.Count>0) then begin
+    CatalogList.SetFocus; CatalogList.ItemIndex:=0; Browse(CatalogList);
+  end else Exit;
+  Key:=0;
+end;
 procedure TDiagramOptionsForm.Load(const AText,Root,Context:string; Catalog:TDiagramOptionCatalog; const Directory:string;
   OptionContext:TDiagramOptionContext);
 begin
   FHeading.Caption:='Options · '+StringReplace(Copy(Root,2,MaxInt),'/',' › ',[rfReplaceAll]);
-  FRoot:=Root; FContext:=Context; FDirectory:=Directory; FOptionContext:=OptionContext; FOptions:=DiagramOptions(AText);
+  FRoot:=Root; FSelected:=-1; FOptionContext:=OptionContext; FOptions:=DiagramOptions(AText);
   FUpdating:=True;
   try
-    FEdited:=False; OptionName.Clear; OptionValue.Items.Clear; OptionValue.Text:=''; SubOptions.Enabled:=False;
+    FEdited:=False; Search.Clear; Scope.ItemIndex:=0; OptionName.Clear; OptionValue.Items.Clear; OptionValue.Text:=''; SubOptions.Enabled:=False;
     HasValue.Checked:=True; HasValue.Enabled:=OptionContext<>ocNoOptions; OptionName.Enabled:=HasValue.Enabled;
     Search.Enabled:=HasValue.Enabled; Scope.Enabled:=HasValue.Enabled; CatalogList.Enabled:=HasValue.Enabled;
     OptionValue.Enabled:=HasValue.Enabled; FActions[0].Enabled:=HasValue.Enabled;
@@ -127,16 +142,20 @@ begin
     if not FOwnCatalog then begin FCatalog:=TDiagramOptionCatalog.Create; FOwnCatalog:=True; end;
     FCatalog.LoadInstalled(Context,Directory);
   end;
+  FCatalog.FindOptions(Root,OptionContext,FAvailable);
   RefreshOptions; Filter(nil);
   if Length(FOptions)>0 then Choose(FOptions[0].Name)
-  else if OptionContext=ocNoOptions then FInfo.Caption:='This environment does not accept an option list.'
-  else FInfo.Caption:='Choose an option from the document’s loaded libraries, or enter a custom key.';
+  else if OptionContext=ocNoOptions then FInfo.Caption:='Edit the environment arguments in source.'
+  else FInfo.Caption:='Choose a library option or enter a custom key.';
 end;
 function TDiagramOptionsForm.IndexOf(const KeyName:string):Integer;
-var I:Integer;
+var I:Integer; Path:string;
 begin
-  Result:=-1; for I:=0 to High(FOptions) do
-    if DiagramOptionPath(FOptions[I].Name,FRoot)=DiagramOptionPath(KeyName,FRoot) then Exit(I);
+  Path:=DiagramOptionPath(KeyName,FRoot);
+  if (FSelected>=0) and (FSelected<Length(FOptions)) and
+    (DiagramOptionPath(FOptions[FSelected].Name,FRoot)=Path) then Exit(FSelected);
+  for I:=0 to High(FOptions) do if DiagramOptionPath(FOptions[I].Name,FRoot)=Path then Exit(I);
+  Result:=-1;
 end;
 procedure TDiagramOptionsForm.Filter(Sender:TObject);
 var I:Integer; Info:TDiagramOptionInfo; Query,KeyName,Prefix,Match:string;
@@ -164,12 +183,13 @@ var I:Integer; Info:TDiagramOptionInfo; Query,KeyName,Prefix,Match:string;
     end;
   end;
 begin
+  if FUpdating then Exit;
   FUpdating:=True; CatalogList.Items.BeginUpdate;
   try
-    CatalogList.Items.Clear; Query:=LowerCase(Trim(Search.Text)); Prefix:='';
+    CatalogList.Clear; Query:=LowerCase(Trim(Search.Text)); Prefix:='';
     if Scope.ItemIndex=1 then Prefix:='/tikz/' else if Scope.ItemIndex=2 then Prefix:='/pgfplots/';
-    for I:=0 to FCatalog.Count-1 do begin
-      Info:=FCatalog[I]; if not FCatalog.Available(Info,FRoot,FOptionContext) then Continue;
+    for I:=0 to FAvailable.Count-1 do begin
+      Info:=TDiagramOptionInfo(FAvailable[I]);
       if (Prefix<>'') and (Copy(Info.Path,1,Length(Prefix))<>Prefix) then Continue;
       Match:=LowerCase(Info.Path+' '+Info.Origin); if not InCategory then Continue;
       if (Query<>'') and (Pos(Query,Match)=0) then Continue;
@@ -195,21 +215,28 @@ begin
   end;
   Form:=TDiagramOptionsForm.Create(Self);
   try
-    Form.Caption:='Suboptions: '+Key; Form.Load(Value,Root,FContext,FCatalog,FDirectory,FCatalog.ChildContext(Key,FRoot,FOptionContext));
+    Form.Caption:='Suboptions: '+Key; Form.Load(Value,Root,'',FCatalog,'',FCatalog.ChildContext(Key,FRoot,FOptionContext));
     if Form.ShowModal=mrOK then begin
       Value:=Form.OptionsText; if Tip<>'' then Value:=Tip+'['+Value+']';
       HasValue.Checked:=True; OptionValue.Text:='{'+Value+'}'; FEdited:=True; Store;
     end;
   finally Form.Free; end;
 end;
-procedure TDiagramOptionsForm.Choose(KeyName:string);
+procedure TDiagramOptionsForm.SelectOption(Index:Integer);
+begin
+  FSelected:=Index;
+  FActions[1].Enabled:=Index>=0; FActions[2].Enabled:=Index>0;
+  FActions[3].Enabled:=(Index>=0) and (Index<High(FOptions));
+  if Index>=0 then Current.Row:=Index+1;
+end;
+procedure TDiagramOptionsForm.Choose(KeyName:string; Index:Integer);
 var Info:TDiagramOptionInfo; I:Integer; Values:TStringList; ChildRoot:string; ChildContext:TDiagramOptionContext;
 begin
   if FEdited then Store;
   FUpdating:=True;
   try
     OptionName.Text:=KeyName; OptionValue.Items.Clear; Info:=FCatalog.Find(DiagramOptionPath(KeyName,FRoot));
-    FInfo.Caption:='Custom key. Enter its value exactly as in TeX.';
+    FInfo.ShowHint:=False; FInfo.Caption:='Custom option';
     HasValue.Checked:=True; HasValue.Enabled:=True; OptionValue.Text:='';
     if Info<>nil then begin
       FInfo.Caption:='Source: '+Info.Origin;
@@ -223,18 +250,17 @@ begin
       if (OptionValue.Text='') and (OptionValue.Items.Count>0) then OptionValue.Text:=OptionValue.Items[0];
       HasValue.Checked:=Info.TakesValue;
     end;
-    I:=IndexOf(KeyName); if I>=0 then begin HasValue.Checked:=FOptions[I].HasValue; OptionValue.Text:=FOptions[I].Value; end;
+    I:=Index; if I<0 then I:=IndexOf(KeyName);
+    if I>=0 then begin HasValue.Checked:=FOptions[I].HasValue; OptionValue.Text:=FOptions[I].Value; end;
     if Info<>nil then begin
       HasValue.Enabled:=not (Info.ValueRequired or Info.ValueForbidden);
       if Info.ValueRequired then HasValue.Checked:=True;
       if Info.ValueForbidden then HasValue.Checked:=False;
     end;
-    FActions[1].Enabled:=I>=0; FActions[2].Enabled:=I>0; FActions[3].Enabled:=(I>=0) and (I<High(FOptions));
+    SelectOption(I);
     OptionValue.Enabled:=HasValue.Checked;
     ChildRoot:=FCatalog.ChildRoot(KeyName,FRoot); ChildContext:=FCatalog.ChildContext(KeyName,FRoot,FOptionContext);
-    SubOptions.Enabled:=False;
-    if (Info=nil) or not Info.Choice then
-      for I:=0 to FCatalog.Count-1 do if FCatalog.Available(FCatalog[I],ChildRoot,ChildContext) then begin SubOptions.Enabled:=True; Break; end;
+    SubOptions.Enabled:=((Info=nil) or not Info.Choice) and FCatalog.FindOptions(ChildRoot,ChildContext);
   finally FEdited:=False; FUpdating:=False; end;
 end;
 procedure TDiagramOptionsForm.Browse(Sender:TObject);
@@ -245,19 +271,20 @@ begin
   Choose(CatalogList.Items[CatalogList.ItemIndex]); Store;
 end;
 procedure TDiagramOptionsForm.Toggle(Sender:TObject);
-var I,J:Integer; KeyName:string;
+var I:Integer; KeyName:string;
 begin
   if FUpdating or (CatalogList.ItemIndex<0) then Exit; KeyName:=CatalogList.Items[CatalogList.ItemIndex];
   if CatalogList.Checked[CatalogList.ItemIndex] then begin Choose(KeyName); Store; end
   else begin
     if DiagramOptionPath(Trim(OptionName.Text),FRoot)=DiagramOptionPath(KeyName,FRoot) then FEdited:=False
     else if FEdited then Store;
-    I:=IndexOf(KeyName); if I>=0 then begin for J:=I to High(FOptions)-1 do FOptions[J]:=FOptions[J+1]; SetLength(FOptions,Length(FOptions)-1); end;
+    I:=IndexOf(KeyName); if I>=0 then Delete(FOptions,I,1);
+    FSelected:=-1;
     RefreshOptions; Choose(KeyName);
   end;
 end;
 procedure TDiagramOptionsForm.CurrentSelected(Sender:TObject; Col,Row:Integer; var CanSelect:Boolean);
-begin if not FUpdating and (Row>0) and (Row<=Length(FOptions)) then Choose(FOptions[Row-1].Name); end;
+begin if not FUpdating and (Row>0) and (Row<=Length(FOptions)) then Choose(FOptions[Row-1].Name,Row-1); end;
 procedure TDiagramOptionsForm.EditValue(Sender:TObject);
 begin if not FUpdating then begin OptionValue.Enabled:=HasValue.Checked; FEdited:=True; end; end;
 procedure TDiagramOptionsForm.RefreshOptions;
@@ -270,10 +297,9 @@ begin
       Current.Cells[0,I]:=''; Current.Cells[1,I]:='';
       if I<=Length(FOptions) then begin Current.Cells[0,I]:=FOptions[I-1].Name; if FOptions[I-1].HasValue then Current.Cells[1,I]:=FOptions[I-1].Value; end;
     end;
+    SelectOption(FSelected);
     for I:=0 to CatalogList.Count-1 do CatalogList.Checked[I]:=IndexOf(CatalogList.Items[I])>=0;
   finally Current.EndUpdate; FUpdating:=False; end;
-  FActions[1].Enabled:=Length(FOptions)>0; FActions[2].Enabled:=(Current.Row>1) and (Length(FOptions)>1);
-  FActions[3].Enabled:=(Current.Row<Length(FOptions)) and (Length(FOptions)>1);
   if FCount<>nil then FCount.Caption:=IntToStr(CatalogList.Count)+' available · '+IntToStr(Length(FOptions))+' enabled';
 end;
 procedure TDiagramOptionsForm.Store;
@@ -283,8 +309,7 @@ begin
   if I<0 then begin I:=Length(FOptions); SetLength(FOptions,I+1); end;
   FOptions[I].Name:=KeyName; FOptions[I].HasValue:=HasValue.Checked; Value:=OptionValue.Text;
   if (Pos(',',Value)>0) and (Copy(Trim(Value),1,1)<>'{') then Value:='{'+Value+'}';
-  FOptions[I].Value:=Value; FEdited:=False; RefreshOptions;
-  FUpdating:=True; try Current.Row:=I+1; finally FUpdating:=False; end;
+  FOptions[I].Value:=Value; FEdited:=False; FSelected:=I; RefreshOptions;
 end;
 procedure TDiagramOptionsForm.Accept(Sender:TObject);
 begin if FEdited then Store; end;
@@ -293,15 +318,15 @@ var I,J:Integer; Swap:TDiagramOption;
 begin
   if TComponent(Sender).Tag=0 then begin Store; Exit; end;
   if TComponent(Sender).Tag=1 then FEdited:=False else if FEdited then Store;
-  I:=Current.Row-1; if (I<0) or (I>=Length(FOptions)) then Exit; J:=I;
+  I:=FSelected; if (I<0) or (I>=Length(FOptions)) then Exit; J:=I;
   case TComponent(Sender).Tag of
-    1:begin for J:=I to High(FOptions)-1 do FOptions[J]:=FOptions[J+1]; SetLength(FOptions,Length(FOptions)-1); J:=I; end;
+    1:Delete(FOptions,I,1);
     2:if I>0 then J:=I-1;
     3:if I<High(FOptions) then J:=I+1;
   end;
   if (TComponent(Sender).Tag<>1) and (I<>J) then begin Swap:=FOptions[I]; FOptions[I]:=FOptions[J]; FOptions[J]:=Swap; end;
-  RefreshOptions; Current.Row:=EnsureRange(J+1,1,Current.RowCount-1);
-  if Length(FOptions)>0 then Choose(FOptions[Current.Row-1].Name)
+  FSelected:=Min(J,High(FOptions)); RefreshOptions;
+  if FSelected>=0 then Choose(FOptions[FSelected].Name,FSelected)
   else begin
     FUpdating:=True; try OptionName.Clear; OptionValue.Text:=''; finally FUpdating:=False; FEdited:=False; end;
   end;

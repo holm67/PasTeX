@@ -11,17 +11,23 @@
 \begin{document}
 \maketitle
 \section{Citations and notes}
-Open References, Bibliography to change databases, backend and style.
-Choose an installed style, such as numeric, authoryear or apa. Refresh the
-preview after changing it. Citation entries can be clicked to edit their
-keys and optional notes.
+The sample database contains two fictional field manuals.
+A parenthetical citation identifies the measurement method
+\parencite{field2021}. In a narrative citation, \textcite{survey2023}
+introduces the sampling protocol.
 
-A parenthetical citation is \parencite{knuth1984}; a narrative citation is
-\textcite{lamport1994}. Notes are supported:
-\parencite[see][123]{knuth1984}. Several entries can be cited together:
-\parencite{knuth1984,lamport1994}.
+Use optional notes to identify a page \parencite[see][123]{field2021}.
+Separate keys with a comma to cite both manuals
+\parencite{field2021,survey2023}.
 
-The formatted list below follows the document's bibliography style.
-Select its text to copy it; Ctrl+click a link to open its destination.
-\printbibliography
+\section{Changing styles}
+Open References, then Bibliography. Select Biber and the
+\texttt{numeric} style. Refresh the preview to compare numbered
+citations with the \texttt{authoryear} style used here.
+
+The keyword \texttt{field} separates field manuals from other works.
+Both lists use the same citation style and database.
+
+\printbibliography[keyword=field,title={Field manuals}]
+\printbibliography[notkeyword=field,title={Other works}]
 \end{document}

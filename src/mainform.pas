@@ -2,12 +2,13 @@ unit MainForm;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 
 {$mode objfpc}{$H+}
+{$modeswitch advancedrecords}
 
 interface
 
 uses
-  Classes, SysUtils, LResources, Contnrs, IniFiles, RibbonIcons, PlatformLibraries, DocumentOutline, Spin, ToolDialogs, ObjectDialogs, DiagramForm, FullSourceForm, PreambleForm, PreambleModel, BibliographyForm, MathCommands, TeXProject, LinkedSource, EditablePreamble, TeXTextStyle, TextSelectionStyle, TeXStyles, SourceRanges, SourceFonts, SourceStyle, SourceCompletion, TeXDocumentMetrics, TeXBibliography, TeXTables, TeXEditing, ParagraphModel, ProseEditing, UITheme, SettingsForm, AboutForm, SynEditTextBuffer, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
-  ComCtrls, ImgList, Menus, Buttons, Clipbrd, Types, LCLType, LCLIntf, LCLProc, LazUTF8, Math, MathModel, MathSelection, MathEditor, TeXMacros, CommandDefinition, DefinitionForm, TeXFontData, NativeTeXGlyphs, TeXContext, PreviewImage, GeneratedPreview, VectorPreview, DiagramPreview, QuickAccessForm, DocumentInfo, SynEdit, SourceLinkMarkup, SynEditWrappedView, SynEditKeyCmds, SynEditTypes, SynHighlighterTeX, TeXDocument, TeXRenderer, FormulaRender, EditorStatus, PagedView, SourcePDFView;
+  Classes, SysUtils, LResources, Contnrs, IniFiles, RibbonIcons, PlatformLibraries, DocumentOutline, DocumentSearch, Spin, ToolDialogs, ObjectDialogs, DiagramForm, FullSourceForm, PreambleForm, PreambleModel, BibliographyForm, MathCommands, TeXProject, SourceBuffers, LinkedSource, EditablePreamble, TeXTextStyle, TextSelectionStyle, TeXStyles, SourceRanges, SourceFonts, SourceStyle, SourceCompletion, TeXDocumentMetrics, TeXBibliography, TeXTables, TeXEditing, ParagraphModel, ProseEditing, UITheme, SettingsForm, AboutForm, SynEditTextBuffer, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
+  ComCtrls, Menus, Buttons, Types, LCLType, LCLIntf, LCLProc, LazUTF8, Math, MathModel, MathSelection, MathEditor, TeXMacros, CommandDefinition, DefinitionForm, TeXFontData, TeXGlyphs, TeXContext, PreviewImage, GeneratedPreview, VectorPreview, DiagramPreview, QuickAccessForm, DocumentInfo, SynEdit, SourceLinkMarkup, SynEditWrappedView, SynEditKeyCmds, SynEditTypes, SynHighlighterTeX, TeXDocument, TeXRenderer, FormulaRender, EditorStatus, PagedView, SourcePDFView;
 
 type
   TPluginToggle=class(TCheckBox)
@@ -19,27 +20,32 @@ type
     RequiredPackage:string;
     ToolAvailable:Boolean;
   end;
+  TStatusViewButton=class(TSpeedButton)
+  protected
+    procedure PaintBackground(var PaintRect:TRect); override;
+  end;
   TStatusLabel=class(TLabel)
   protected
     procedure DoDrawText(var Bounds:TRect; Flags:Longint); override;
   end;
-  TDocumentSnapshot = class
-    Blocks:TStringList;
-    Preamble,Ending:string;
-    PreambleOnly:Boolean;
-    BlockIndex,Caret:Integer;
-    constructor Create(Document:TTeXDocument; Index,Offset:Integer);
+  TSourceParagraph=class(TSourceFields)
+    Styles:TTeXStyles;
+    Base:TTeXTextStyle;
+    constructor Create(const Text,Header,Directory:string; Registry:TMacroRegistry);
     destructor Destroy; override;
   end;
-
   TParagraphCard = record
-    Panel: TPanel;
+    Panel:TPreviewPanel;
     Image: TPreviewImage;
     Draft:TMathEditor;
-    SourceKey,LayoutXML,Positions,ContextSource,Declarations:string;
-    LayoutPage,PreviewState,DocumentTop,MeasuredHeight:Integer;
+    Preview:TPreviewContent;
+    SourceKey,LayoutXML,Positions:string;
+    LayoutPage,PreviewState,DocumentTop,DocumentBottom,MeasuredHeight:Integer;
+    DocumentLeft,PanelWidth,ImageLeft,ImageWidth:Integer;
     SelectionModel:TParagraphSelection;
-    Folded,PartlyFolded:Boolean;
+    Folded,PartlyFolded,Estimated:Boolean;
+    procedure ApplyBounds;
+    procedure Detach;
   end;
   TParagraphCards=array of TParagraphCard;
   TPreviewAnchor=record
@@ -47,12 +53,12 @@ type
     Offset:Double;
     UseCaret:Boolean;
   end;
+  PPreviewAnchor=^TPreviewAnchor;
   TOpenDocument=class
     Document:TTeXDocument;
     Linked:TLinkedSource;
     ReloadLinked:Boolean;
     PreviewContext:TTeXContext;
-    Undo,Redo:TObjectList;
     Cards:TParagraphCards;
     Wrapped,Plain,Editor:TSynEdit;
     WrapPlugin:TLazSynEditLineWrapPlugin;
@@ -60,7 +66,8 @@ type
     FileName,RootName,CacheContext,LastLog:string;
     Modified,Visual,NeedsPreview,PreambleExpanded,PluginSource,PageMode:Boolean;
     PluginText,FormatID,FormatName,SourceExtension:string;
-    ObservedSource:string;
+    ObservedHeader,ObservedEnding,DiskKey:string;
+    ObservedRevision:QWord;
     ActiveBlock,Anchor,Focus,ScrollX,ScrollY,EngineIndex,SourceHeight:Integer;
     constructor Create;
     destructor Destroy; override;
@@ -77,56 +84,16 @@ type
     InsertTab: TTabSheet;
     EquationTab: TTabSheet;
     ViewTab: TTabSheet;
-    HomeFileGroup: TGroupBox;
-    HomeFileNewButton: TBitBtn;
-    HomeFileOpenButton: TBitBtn;
-    HomeFileSaveButton: TBitBtn;
     HomeEditingGroup: TGroupBox;
-    HomeEditingUndoButton: TBitBtn;
-    HomeEditingRedoButton: TBitBtn;
-    HomeEditingCutButton,HomeEditingCopyButton,HomeEditingPasteButton,HomeEditingSelectallButton:TBitBtn;
+    HomeEditingCutButton,HomeEditingCopyButton,HomeEditingPasteButton,HomeEditingSelectallButton:TSpeedButton;
     HomeTextGroup: TGroupBox;
     HomeTextBoldButton: TSpeedButton;
     HomeTextItalicButton: TSpeedButton;
-    HomeTextHeadingButton: TBitBtn;
     HomeModeGroup: TGroupBox;
-    HomeModeSourceButton: TBitBtn;
-    HomeModeEquationButton: TBitBtn;
-    HomeModePreviewButton: TBitBtn;
-    InsertDocumentGroup: TGroupBox;
-    InsertDocumentParagraphButton: TBitBtn;
-    InsertDocumentInsertequationButton: TBitBtn;
-    InsertStructureGroup: TGroupBox;
-    InsertStructureFractionButton: TBitBtn;
-    InsertStructureSquarerootButton: TBitBtn;
-    InsertStructureSuperscriptButton: TBitBtn;
-    InsertStructureSubscriptButton: TBitBtn;
-    EquationStructureGroup: TGroupBox;
-    EquationStructureFractionButton: TBitBtn;
-    EquationStructureSquarerootButton: TBitBtn;
-    EquationStructureSuperscriptButton: TBitBtn;
-    EquationStructureSubscriptButton: TBitBtn;
-    EquationSymbolGroup: TGroupBox;
-    EquationSymbolAlphaButton: TBitBtn;
-    EquationSymbolBetaButton: TBitBtn;
-    EquationSymbolPiButton: TBitBtn;
-    EquationSymbolSumButton: TBitBtn;
-    EquationSymbolIntegralButton: TBitBtn;
-    EquationSymbolInfinityButton: TBitBtn;
-    EquationChoiceGroup: TGroupBox;
-    EquationFieldGroup: TGroupBox;
-    EquationTemplateGroup: TGroupBox;
-    EquationMacroGroup: TGroupBox;
-    ViewDocumentGroup: TGroupBox;
-    ViewDocumentPreviewButton: TBitBtn;
-    ViewDocumentDocumentsettingsButton: TBitBtn;
-    ViewDocumentCompilerlogButton: TBitBtn;
+    HomeModeSourceButton: TSpeedButton;
+    HomeModeEquationButton: TSpeedButton;
+    HomeModePreviewButton: TSpeedButton;
     EngineGroup: TGroupBox;
-    EquationActionsButton:TSpeedButton;
-    EquationSelector: TComboBox;
-    FieldSelector: TComboBox;
-    TemplateSelector: TComboBox;
-    MacroSelector: TComboBox;
     Engine: TComboBox;
     Scroll: TScrollBox;
     Status: TPanel;
@@ -211,19 +178,14 @@ type
     procedure EditorKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure EngineChanged(Sender: TObject);
     procedure EquationModeClick(Sender: TObject);
-    procedure EquationSelected(Sender: TObject);
-    procedure FieldSelected(Sender: TObject);
     procedure FormatClick(Sender: TObject);
-    procedure HeadingClick(Sender:TObject);
     procedure SourceWrapClick(Sender:TObject);
     procedure InsertEquationClick(Sender: TObject);
-    procedure EquationActionsClick(Sender:TObject);
     procedure EquationActionClick(Sender:TObject);
     procedure LayoutCards(Sender: TObject);
     function CapturePreviewAnchor:TPreviewAnchor;
     procedure RestorePreviewAnchor(const Anchor:TPreviewAnchor);
     procedure LogClick(Sender: TObject);
-    procedure MacroSelected(Sender: TObject);
     procedure NewClick(Sender: TObject);
     procedure OpenClick(Sender: TObject);
     procedure PreambleClick(Sender: TObject);
@@ -235,7 +197,6 @@ type
     procedure SourceModeClick(Sender: TObject);
     procedure StructureClick(Sender: TObject);
     procedure SymbolClick(Sender: TObject);
-    procedure TemplateSelected(Sender: TObject);
     procedure Tick(Sender: TObject);
     procedure UndoClick(Sender: TObject);
     procedure WindowActivated(Sender: TObject);
@@ -255,7 +216,6 @@ type
     procedure PagedSelectionChanged(Sender:TObject);
   private
     FPagedView:TPagedEditor;
-    FPageHistoryStarted:Boolean;
     FPluginSourcePane:TPanel;
     FPluginSourceSplit:TSplitter;
     FPluginSourceDue:QWord;
@@ -300,12 +260,13 @@ type
     FSessions:TObjectList;
     FSessionIndex:Integer;
     FSwitchingDocument:Boolean;
-    FPreviewLayoutDeadline:QWord;
+    FPreviewLayoutDeadline,FMeasurePagesAfter:QWord;
+    FLastPreviewScroll:TPoint;
     FDragTab:Integer;
     FDragTabOrigin:TPoint;
     FClosingTab:TOpenDocument;
     FPressedCloseTab:Integer;
-    FTabCloseImages:TImageList;
+    FTextTabClose:Boolean;
     FLinkedPath,FLinkedRoot:string;
     TabMoveLeft,TabMoveRight:TMenuItem;
     FEffectivePreamble,FProjectBefore,FProjectAfter,FSourceFontPreference:string;
@@ -314,10 +275,9 @@ type
     DuplicateMathRowButton,DuplicateMathColumnButton:TSpeedButton;
     FPermanentAvailable,FRealtimeCompile,FManualPreview,FCompilerAvailable:Boolean;
     FPreambleFields:TEditablePreamble;
-    FFieldsRevision:QWord;
     FPreambleRefreshDue,FMemoryTrimDue,FDocumentRefreshDue:QWord;
     FPreamblePanel,FBodySeparator,FPreambleToggle:TPreviewPanel;
-    FSourceStyles:TTeXStyles;
+    FSourceParagraph:TSourceParagraph;
     FPreambleEditing,FPreviewOnly,FPreambleExpanded:Boolean;
     function PreambleContentVisible:Boolean;
     function PreambleAvailable:Boolean;
@@ -338,8 +298,6 @@ type
     procedure FileTabCloseClicked(Sender:TObject);
     procedure CloseFileTabAsync(Data:PtrInt);
     procedure CloseFileTab(Sender:TObject);
-    procedure FileTabImage(Sender:TObject; TabIndex:Integer; var ImageIndex:Integer);
-    procedure UpdateFileTabCloseIcon;
     function FileTabCloseHit(X,Y:Integer):Integer;
     procedure FileTabMouseDown(Sender:TObject; Button:TMouseButton; Shift:TShiftState; X,Y:Integer);
     procedure FileTabMouseMove(Sender:TObject; Shift:TShiftState; X,Y:Integer);
@@ -355,14 +313,15 @@ type
     procedure SaveAllClick(Sender:TObject);
     procedure OpenLinkedFiles(Sender:TObject);
     procedure OpenRootClick(Sender:TObject);
-    function Project:TTeXProject;
+    function Project(Refreshing:TLinkedSource=nil):TTeXProject;
     function DocumentDirectory:string;
     procedure NotifyProjectChanged;
     procedure GuideClick(Sender:TObject);
     procedure RefreshProjectContext;
+    procedure InvalidateProjectContext;
     function PreviewSnapshot:string;
     procedure UpdateSourceFonts;
-    function SyncDocumentPackages(const Body:string):string;
+    function SyncDocumentPackages:string;
     procedure UpdatePreviewCards(State:Integer);
     function LinkedProject:TLinkedSource;
     function FileDocumentSource(Session:TOpenDocument):string;
@@ -373,6 +332,10 @@ type
   private
     FSyncingLinked,FLinkedRefreshQueued,FRestoreInlineSubfiles:Boolean;
     FInlineSubfilesCheck:TCheckBox;
+    FInlineSubfilesMenu:TMenuItem;
+    FFamilyChoice,FSizeChoice,FParagraphChoice,FClosingChoice:TComboBox;
+    FStyleCommitTick:QWord;
+    FPlainCommandsCurrent:Boolean;
     FLinkedBoundaries:TSourceBoundaries;
     FFoldedSources:TSourceRanges;
     FSubfileTogglePath,FSubfileToggleRoot:string;
@@ -383,6 +346,7 @@ type
     procedure SubfileBoundaryClick(Sender:TObject; Button:TMouseButton; Shift:TShiftState; X,Y:Integer);
   private
     FNavigation:TPanel;
+    FSearch:TDocumentSearch;
     FNavigationTree:TTreeView;
     FNavigationMenu:TMenuItem;
     FViewRibbon:TTabSheet;
@@ -401,6 +365,9 @@ type
     procedure NavigateToSource(Offset:Integer);
     procedure NavigateOutline(Sender:TObject; Node:TTreeNode);
     procedure OpenSubfileClick(Sender:TObject);
+    {$IFDEF LCLgtk3}
+    procedure GTKEditorArrow(Sender:TObject; var Key:Word; Shift:TShiftState);
+    {$ENDIF}
     procedure WorkspaceKeyDown(Sender:TObject; var Key:Word; Shift:TShiftState);
     procedure ToggleMathSelection(Sender:TObject);
     procedure SelectionSourceClick(Sender:TObject);
@@ -414,7 +381,7 @@ type
     procedure PreviewPDF(Sender:TObject);
     procedure CompletePDF;
   private
-    ToolPopups:array[0..7] of TPopupMenu;
+    FBibliographyCommand:TMenuItem;
     HistoryPopup:TPopupMenu;
     AppearanceChoice,ZoomChoice:TComboBox;
     FUpdatingRibbon,FApplyingSettings,FSourceLayoutQueued:Boolean;
@@ -436,6 +403,7 @@ type
     FStatusCache:TEditorStatusCache;
     FStatusPopup:TPopupMenu;
     FStatusDetails:TPanel;
+    FStatusTextWidth:Integer;
     FStatusTrail,FStatusMetrics:TLabel;
     FStatusShow:array[0..3] of Boolean;
     FSourceCommandPath:string;
@@ -471,11 +439,20 @@ type
     procedure SplitMessage(Sender:TObject; const AText:string);
     procedure UpdateContextTabs(InEquation,InTable,InTheorem:Boolean; ActivateTab:Boolean=True; InFigure:Boolean=False);
     procedure FullSourceClick(Sender:TObject);
-    procedure FullSourceChanged(Sender:TObject);
+    procedure FullSourceChanged(Sender:TObject; const Edited:string);
     procedure FullSourceSelection(Sender:TObject);
     procedure LocateSourceFromPreview(Sender:TObject);
     procedure LocatePreviewFromSource(Sender:TObject);
     procedure SyncFullSource(Force:Boolean=False);
+    procedure ReadDocumentSelection(out Anchor,Focus:Integer; Ranges:PSourceRanges=nil);
+    procedure SelectDocumentRange(Anchor,Focus:Integer; FromSource:Boolean);
+    procedure ApplyDocumentSource(const Edited:string; var Anchor,Focus:Integer);
+    procedure FindClick(Sender:TObject);
+    procedure GoToClick(Sender:TObject);
+    procedure RevealSearchResult;
+    procedure ReadSearch(var Doc:TSearchDocument);
+    procedure ApplySearch(const Doc:TSearchDocument; ChangedText:Boolean);
+    procedure ReturnFromSearch(Sender:TObject);
     procedure StatusZoomClick(Sender:TObject);
   private
     SourceGrip:TPanel;
@@ -485,6 +462,7 @@ type
     procedure SetFitWidth(SaveSetting:Boolean=True);
     procedure SetFitPage;
     function PreviewContentWidth:Integer;
+    function PreviewGeometry(LayoutWidth,DocumentWidth:Integer; out CardWidth:Integer):Double;
     function PreviewScalePercent:Integer;
     procedure SourceLayoutReady(Data:PtrInt);
     procedure BuildRibbon;
@@ -497,7 +475,9 @@ type
     procedure RibbonChoice(Sender:TObject);
     procedure RefreshParagraphStyles(Sender:TObject);
     procedure RibbonChoiceMenu(Sender:TObject);
+    procedure StyleChoiceEntered(Sender:TObject);
     procedure RestoreRibbonEditFocus(Data:PtrInt);
+    procedure TextColorMenu(Sender:TObject);
     procedure RibbonDropDown(Sender:TObject);
     procedure ConfigureQuickAccess(Sender:TObject);
     procedure LayoutQuickAccess;
@@ -508,9 +488,8 @@ type
     procedure SetupTools;
     procedure SourceSelectionChanged(Sender:TObject; Changes:TSynStatusChanges);
     procedure CompletionContext(Source:TSynEdit; out Prefix,Directory,AEngine:string; out MathMode,AEnabled:Boolean);
-    procedure ToolPopupClick(Sender:TObject);
-    procedure ReferenceToolClick(Sender:TObject);
-    procedure TheoremToolClick(Sender:TObject);
+    procedure RequirePackages(const Packages:string; const Declaration:string='');
+    procedure ExecuteTool(Sender:TObject);
     procedure ToolCommandClick(Sender:TObject);
     function ObjectTool(const Code:string):Boolean;
     procedure OpenFigure(Sender:TObject);
@@ -524,33 +503,43 @@ type
     procedure ApplyAppearance;
   private
     FSourceBeforeCommand:string;
-    FSourceUndoBlock,FReblockQueued,FReblockKeepEmpty,FSourceJoinNext:Boolean;
+    FSourceUndoBlock,FReblockQueued,FReblockHadBreak:Boolean;
+    FReblockIndex:Integer;
     procedure SourceCommandBefore(Sender:TObject; var Command:TSynEditorCommand; var AChar:TUTF8Char; Data:Pointer);
     procedure SourceCommandAfter(Sender:TObject; var Command:TSynEditorCommand; var AChar:TUTF8Char; Data:Pointer);
-    procedure ReblockSource(Data:PtrInt);
-    procedure ReblockVisual(Data:PtrInt);
+    procedure QueueReblock;
+    procedure ReblockParagraph(Data:PtrInt);
     procedure ParagraphBreak(Sender:TObject);
     procedure ParagraphBoundary(Sender:TObject; Direction:Integer; Merge:Boolean);
   private
     Document: TTeXDocument;
-    FVisualUndo,FVisualRedo:TObjectList;
     FRestoringHistory:Boolean;
     SourceTools:TPanel;
     Cards:TParagraphCards;
+    FViewportFirst,FViewportAfter,FViewportEditor:Integer;
     FContinuousEditor:TMathEditor;
     SourceWrap:TLazSynEditLineWrapPlugin;
     WrappedEditor,PlainEditor:TSynEdit;
-    HeadingPopup,EditPopup,EquationActionsPopup:TPopupMenu;
+    EditPopup:TPopupMenu;
     FSelectionStartBlock,FSelectionStartOffset,FSelectionEndBlock,FSelectionEndOffset:Integer;
+    FMarkedFirst,FMarkedAfter:Integer;
     FDocumentDragging:Boolean;
     FSelectionRegistry:TMacroRegistry;
     FSelectionContext:TTeXContext;
     FSelectionRevision:Integer;
+    procedure ResetSelectionMarks(First:Integer=0; Last:Integer=-1);
     procedure ClearDocumentSelection;
+    procedure LoadSelectionContext(const Directory:string);
     function SelectionModelFor(Index:Integer):TParagraphSelection;
     procedure NormalizeParagraphSelection(Index:Integer; var A,B:Integer);
     function ParagraphHitOffset(Index:Integer; P:TPoint):Integer;
     procedure RevealVisualCaret;
+    procedure RevealDocumentPoint(P:TPoint);
+    procedure LayoutPreview(Keep:PPreviewAnchor);
+    procedure PreviewCardRange(FirstY,LastY:Integer; out First,After:Integer);
+    procedure MeasurePagesOnIdle(Sender:TObject; var Done:Boolean);
+    procedure RefreshMeasuredPreviews(Diagrams:Boolean);
+    function UpdatePreviewViewport:Boolean;
     procedure TrimPreviewCaches;
     procedure CompleteParagraphPreview;
     function DocumentSelectionBounds(out A,AO,B,BO:Integer):Boolean;
@@ -564,25 +553,22 @@ type
 
   private
     EquationMode: Boolean;
-    FormulaSpans: TMathSpans;
-    FormulaIndex: Integer;
     CacheContext: string;
     Worker: TRenderThread;
     FileName, LastLog: string;
     ActiveBlock, Revision: Integer;
     Modified, FLoading, Pending, FLayoutBusy, FTickBusy, FPreviewRasterFallback: Boolean;
     Due: QWord;
-    FDeferredAction:TNotifyEvent;
-    FDeferredSender:TObject;
-    FDeferredClick:TPoint;
-    FReplayingAction:Boolean;
     procedure RecordVisualEdit(Caret:Integer=-1);
-    procedure RestoreVisualEdit(Undoing:Boolean);
-    function MenuSelector(Kind:Integer):TComboBox;
-    function DeferInput(Callback:TNotifyEvent; Sender:TObject):Boolean;
-    procedure CloseAfterInput(Sender:TObject);
+    function HistorySource:TSynEdit;
+    procedure UpdateHistoryControls;
+    procedure PrepareHistory(Sender:TObject);
+    procedure NavigateHistory(Undoing:Boolean; Steps:Integer=1);
+    function SearchEntry(const Title:string; Entries:TStrings; Current:Integer):Integer;
+    function SelectorEntries(Kind:Integer; Entries:TStrings):Integer;
+    procedure InsertEquationTemplate(Index:Integer);
+    procedure FinishInput;
     procedure BuildCards;
-    procedure RefreshFields(Force:Boolean=False);
     procedure VisualSelectionChanged(Sender:TObject);
     procedure FormulaChanged(Sender: TObject);
     procedure LoadEquation;
@@ -592,7 +578,7 @@ type
     procedure CheckPreviewTools;
     function UseCompiledPreview:Boolean;
     procedure ClearCompiledPreviews;
-    procedure SyncLabelReferences(const Before,After:string);
+    procedure UpdateParagraph(const Value:string);
     procedure UpdateTitle;
     function SaveDocument(ChooseName: Boolean): Boolean;
     function MayDiscard: Boolean;
@@ -600,9 +586,11 @@ type
     function BodyEditor:TMathEditor;
     function BodyEditing:Boolean;
     property FormulaEditor:TMathEditor read BodyEditor write FContinuousEditor;
+    {$IFDEF LCLgtk3}procedure SizeInitialWindow(Data:PtrInt);{$ENDIF}
   public
     PreambleEditor:TMathEditor;
     StatusText:string;
+    function PreviewImageAt(Index:Integer):TPreviewImage;
     property PreambleExpanded:Boolean read FPreambleExpanded write SetPreambleExpanded;
     procedure LoadDocument(const Path:string; Reload:Boolean=False);
     procedure SwitchDocument(Index:Integer);
@@ -617,7 +605,7 @@ type
 var MainWindow: TMainForm;
 
 implementation
-uses AtomicFiles, EditorClipboard, EnvironmentForm, SymbolBrowser, CommandSearch, ToolJobs, ImportForms, AddonForm, TeXRules, MathSpacing,
+uses {$IFDEF LCLgtk3}UnicodeEdits,{$ENDIF} AtomicFiles, TeXColors, SourceSelectionMarkup, EditorClipboard, TeXFonts, EnvironmentForm, SymbolBrowser, CommandSearch, ToolJobs, ImportForms, AddonForm, TeXRules, MathSpacing, TeXFileSearch, TeXInputs,
   ShortcutsForm, DocumentFormats, ExtensionFormats, SpreadsheetData, AddonModel, AddonContext, PluginRunner, FPJSON, Zipper, URIParser, FileUtil, BeamerModel, EnvironmentCheckForm;
 
 type TSourceEditorAccess = class(TSynEdit);
@@ -630,16 +618,10 @@ type TSourceEditorAccess = class(TSynEdit);
 
 {$R *.lfm}
 
-constructor TDocumentSnapshot.Create(Document:TTeXDocument; Index,Offset:Integer);
-begin
-  inherited Create; Blocks:=TStringList.Create; Blocks.Assign(Document.Blocks);
-  Preamble:=Document.Preamble; Ending:=Document.Ending; PreambleOnly:=Document.PreambleOnly;
-  BlockIndex:=Index; Caret:=Offset;
-end;
-destructor TDocumentSnapshot.Destroy;
-begin Blocks.Free; inherited Destroy; end;
-
-const Starter = '\documentclass[12pt]{article}' + LineEnding +
+const EagerPreviewLimit=24;
+      MenuEntryLimit=14;
+      TextStylePrefix='@textstyle:';
+      Starter = '\documentclass[12pt]{article}' + LineEnding +
   '\usepackage{amsmath,amssymb}' + LineEnding +
   '\usepackage[margin=1in]{geometry}' + LineEnding +
   '\begin{document}' + LineEnding +
@@ -655,24 +637,34 @@ const Starter = '\documentclass[12pt]{article}' + LineEnding +
   'Use Document settings to edit packages and custom commands. Blank lines separate paragraphs.' +
   LineEnding + '\end{document}' + LineEnding;
 
-const FormulaKinds:array[0..7] of string = ('inline','display','equation','equation*','align','align*','gather','gather*');
+const QuickSymbols:array[0..5] of string=('\alpha','\beta','\pi','\sum','\int','\infty');
+      FormulaKinds:array[0..7] of string = ('inline','display','equation','equation*','align','align*','gather','gather*');
       FormulaLabels:array[0..7] of string = ('Inline formula','Displayed formula','Numbered equation','Unnumbered equation','Align','Align (unnumbered)','Gather','Gather (unnumbered)');
       GridLabels:array[0..7] of string = ('Insert row above','Insert row below (Enter)','Delete current row','Insert column before','Insert column after','Delete current column','Duplicate row','Duplicate column');
-function BytePoint(const S:string; Offset:Integer):TPoint; forward;
 
 procedure SetMenuChecked(Item:TMenuItem; Value:Boolean);
 var Handler:TNotifyEvent;
 begin
+  { GTK3 chooses a checkable widget when a menu first appears. }
+  {$IFDEF LCLgtk3}Item.ShowAlwaysCheckable:=True;{$ENDIF}
+  if Item.Checked=Value then Exit;
   { GTK3 emits activate while setting a native check item. A state refresh
     must never execute its editing command. }
   Handler:=Item.OnClick; Item.OnClick:=nil;
   try Item.Checked:=Value; finally Item.OnClick:=Handler; end;
 end;
 
+function MenuTextStyle(Item:TObject):string;
+begin
+  Result:='';
+  if (Item is TMenuItem) and (Copy(TMenuItem(Item).Hint,1,Length(TextStylePrefix))=TextStylePrefix) then
+    Result:=Copy(TMenuItem(Item).Hint,Length(TextStylePrefix)+1,MaxInt);
+end;
 {$I mainformtools.inc}
 {$I mainformribbon.inc}
 {$I mainformmenus.inc}
 {$I mainformsource.inc}
+{$I mainformsearch.inc}
 {$I mainformpreamble.inc}
 {$I mainformobjects.inc}
 {$I mainformdocuments.inc}
@@ -682,6 +674,19 @@ end;
 {$I mainformextended.inc}
 {$I mainformformats.inc}
 {$I mainformaddons.inc}
+
+{$IFDEF LCLgtk3}
+procedure TMainForm.SizeInitialWindow(Data:PtrInt);
+var Area:TRect; W,H:Integer;
+begin
+  { GTK centres the temporary window before applying the form constraints. }
+  if WindowState<>wsNormal then Exit;
+  Area:=Screen.PrimaryMonitor.WorkareaRect;
+  W:=Min(Scale96ToForm(1180),Area.Width-32);
+  H:=Min(Scale96ToForm(860),Area.Height-80);
+  SetBounds(Area.Left+(Area.Width-W) div 2,Area.Top+(Area.Height-H) div 2,W,H);
+end;
+{$ENDIF}
 
 constructor TMainForm.Create(TheOwner: TComponent);
 var I:Integer; Control:TControl; Item,ActionItem:TMenuItem; WrapIcon:TBitmap;
@@ -703,13 +708,14 @@ var I:Integer; Control:TControl; Item,ActionItem:TMenuItem; WrapIcon:TBitmap;
   end;
 begin
   { Suppress editor/layout events while the form resource is being streamed. }
-  FSelectionStartBlock:=-1; FSelectionEndBlock:=-1;
+  FSelectionStartBlock:=-1; FSelectionEndBlock:=-1; FViewportAfter:=-1;
   ActiveBlock:=-1; FLoading:=True; FLayoutBusy:=True; FPreviewPercent:=100; FPreviewMarginRevision:=-1;
   inherited Create(TheOwner);
+  {$IFDEF LCLgtk3}Position:=poDesigned;{$ENDIF}
   SourceCompletionContext:=@CompletionContext;
   Editor.SetDefaultKeystrokes; Editor.ResetMouseActions;
   Editor.ReadOnly:=False;
-  SourceWrap:=TLazSynEditLineWrapPlugin.Create(Editor);
+  SourceWrap:=TWrappedSource.Create(Editor);
   WrappedEditor:=Editor;
   { Closing the original tab must not clear the published Editor field while
     it points to another tab's widget. TComponent clears fields by name. }
@@ -732,7 +738,6 @@ begin
     end;
     WrapIcon.Transparent:=True; SourceWrapButton.Glyph.Assign(WrapIcon);
   finally WrapIcon.Free; end;
-  EquationActionsPopup:=TPopupMenu.Create(Self); PopulateActions(EquationActionsPopup.Items);
   Item:=TMenuItem.Create(Self); Item.Caption:='Formula layout'; NavigateMenu.Add(Item); PopulateActions(Item);
   Item:=TMenuItem.Create(Self); Item.Caption:='Formula layouts'; InsertMenu.Add(Item);
   for I:=0 to High(FormulaKinds) do
@@ -740,26 +745,18 @@ begin
     ActionItem:=TMenuItem.Create(Self); ActionItem.Caption:=FormulaLabels[I];
     ActionItem.Tag:=100+I; ActionItem.OnClick:=@EquationActionClick; Item.Add(ActionItem);
   end;
-  HeadingPopup:=TPopupMenu.Create(Self);
-  for I:=0 to HeadingMenuItem.Count-1 do
-  begin
-    Item:=TMenuItem.Create(Self); Item.Caption:=HeadingMenuItem.Items[I].Caption;
-    Item.Tag:=HeadingMenuItem.Items[I].Tag; Item.OnClick:=@FormatClick; HeadingPopup.Items.Add(Item);
-  end;
   Editor.OnProcessCommand:=@SourceCommandBefore;
   Editor.OnCommandProcessed:=@SourceCommandAfter; Editor.OnStatusChange:=@SourceSelectionChanged;
   Editor.OnMouseDown:=@SourceMouseDown;
   for I:=0 to ComponentCount-1 do
-    if (Components[I] is TBitBtn) or (Components[I] is TSpeedButton) then
+    if Components[I] is TSpeedButton then
     begin
       Control:=TControl(Components[I]);
       Control.AccessibleName:=Control.Hint;
     end;
   Document:=TTeXDocument.Create; FSelectionRegistry:=TMacroRegistry.Create;
   FSelectionContext:=TTeXContext.Create; FSelectionRevision:=-1;
-  FVisualUndo:=TObjectList.Create(True); FVisualRedo:=TObjectList.Create(True);
-  EquationMode:=True; FormulaIndex:=0;
-  Application.Icon.Assign(Icon);
+  EquationMode:=True;
   { The custom canvas and document-dependent cards are runtime controls. }
   FormulaEditor:=TMathEditor.Create(Self); FormulaEditor.Parent:=FormulaBox;
   FormulaEditor.OnDocumentGesture:=@DocumentGesture;
@@ -786,7 +783,10 @@ begin
   SetupTools;
   FSourceFontPreference:=Editor.Font.Name;
   InitDocumentTabs; InitWorkspace; InitStatusBar; InitExtendedWorkspace;
+  {$IFDEF LCLgtk3}Application.QueueAsyncCall(@SizeInitialWindow,0);{$ENDIF}
   for I:=1 to ParamCount do if Copy(ParamStr(I),1,1)<>'-' then LoadDocument(ExpandFileName(ParamStr(I)));
+  {$IFDEF LCLgtk3}Application.AddOnKeyDownBeforeHandler(@GTKEditorArrow,False);{$ENDIF}
+  Application.AddOnIdleHandler(@MeasurePagesOnIdle);
   Timer.Enabled:=True;
 end;
 
@@ -795,6 +795,8 @@ begin
   SourceCompletionContext:=nil;
   OnToolStatus:=nil; CancelToolJob;
   FLoading:=True; FLayoutBusy:=True;
+  {$IFDEF LCLgtk3}Application.RemoveOnKeyDownBeforeHandler(@GTKEditorArrow);{$ENDIF}
+  Application.RemoveOnIdleHandler(@MeasurePagesOnIdle);
   FreeAndNil(FSplitView);
   FreeAndNil(FPagedView);
   CancelTabUpdates(Ribbon);
@@ -802,20 +804,14 @@ begin
   if Assigned(PreambleEditor) then PreambleEditor.CancelSelectionDrag;
   Application.RemoveAsyncCalls(Self);
   if Assigned(Timer) then Timer.Enabled := False;
-  if Assigned(Worker) then
-  begin
-    Worker.Terminate;
-    Worker.WaitFor;
-    FreeAndNil(Worker);
-  end;
-  if FPDFWorker<>nil then begin FPDFWorker.Terminate; FPDFWorker.WaitFor; FreeAndNil(FPDFWorker); end;
+  FreeAndNil(Worker); FreeAndNil(FPDFWorker);
   if FPDFPath<>'' then DeleteFile(FPDFPath);
   SourceWrap:=nil;
   { Both source views and the wrap plugin live until the form is destroyed. }
-  ClearDocumentSelection; FSelectionRegistry.Free; FSelectionContext.Free; FPreambleFields.Free; FSourceStyles.Free;
+  ClearDocumentSelection; FSourceParagraph.Free; FSelectionRegistry.Free; FSelectionContext.Free; FPreambleFields.Free;
   FQuickOrder.Free; FQuickCatalog.Free; FStatusCache.Free;
   if FSessions<>nil then begin StoreDocumentTab; FreeAndNil(FSessions); end
-  else begin FVisualUndo.Free; FVisualRedo.Free; Document.Free; end;
+  else Document.Free;
   inherited Destroy;
 end;
 
@@ -826,48 +822,75 @@ begin
   else DisplayName := ExtractFileName(FileName);
   if Modified then DisplayName := '* ' + DisplayName;
   Caption := DisplayName + ' — PasTeX';
+  if FTextTabClose then DisplayName:=DisplayName+'   ×';
   if (FileTabs<>nil) and (FSessionIndex>=0) and (FSessionIndex<FileTabs.Tabs.Count) then FileTabs.Tabs[FSessionIndex]:=DisplayName;
 end;
 
-procedure TMainForm.ClearDocumentSelection;
+procedure TMainForm.ResetSelectionMarks(First:Integer; Last:Integer);
 var I:Integer;
 begin
-  FSelectionStartBlock:=-1; FSelectionEndBlock:=-1; FDocumentDragging:=False;
-  for I:=0 to High(Cards) do
-  begin
-    Cards[I].Image.SetSelection(nil); FreeAndNil(Cards[I].SelectionModel);
+  { The painted range may differ from the new drag or keyboard endpoints. }
+  for I:=FMarkedFirst to Min(FMarkedAfter,Length(Cards))-1 do begin
+    if (Last<First) or ((I<>First) and (I<>Last)) then FreeAndNil(Cards[I].SelectionModel);
+    if Cards[I].Image<>nil then Cards[I].Image.SetSelection(nil);
     if Cards[I].Draft<>nil then Cards[I].Draft.ClearSourceSelection;
   end;
+  FMarkedFirst:=First; FMarkedAfter:=Last+1;
+end;
+
+procedure TMainForm.ClearDocumentSelection;
+begin
+  FSelectionStartBlock:=-1; FSelectionEndBlock:=-1; FDocumentDragging:=False;
+  ResetSelectionMarks;
+end;
+
+procedure TMainForm.LoadSelectionContext(const Directory:string);
+begin
+  if FSelectionRevision=Revision then Exit;
+  FreeAndNil(FSourceParagraph);
+  FSelectionContext.Load(Document,Directory,Engine.Text);
+  FSelectionRegistry.Load(FSelectionContext.Source,Directory,Engine.Text);
+  FSelectionRevision:=Revision;
 end;
 
 function TMainForm.SelectionModelFor(Index:Integer):TParagraphSelection;
-var Directory,Header:string; I:Integer;
+var Directory,Header:string;
 begin
   if Cards[Index].SelectionModel=nil then begin
+    if FMarkedAfter=0 then FMarkedFirst:=Index else FMarkedFirst:=Min(FMarkedFirst,Index);
+    FMarkedAfter:=Max(FMarkedAfter,Index+1);
     Directory:=DocumentDirectory;
-    if FSelectionRevision<>Revision then begin
-      FSelectionRegistry.Load(Document.Source,Directory,Engine.Text); FSelectionContext.Load(Document.Source,Directory,Engine.Text);
-      FSelectionRevision:=Revision;
-    end;
-    Header:=Document.Preamble;
-    for I:=0 to Index-1 do Header:=Header+Document.Blocks[I];
+    LoadSelectionContext(Directory);
+    Header:=Copy(FSelectionContext.Source,1,Document.SourceOffset(Index,0));
     Cards[Index].SelectionModel:=TParagraphSelection.Create(Document.Blocks[Index],Header,
       Cards[Index].LayoutXML,Cards[Index].Positions,FSelectionRegistry,Cards[Index].LayoutPage,
-      Cards[Index].Image.PreviewWidth,Cards[Index].Image.PreviewHeight,Cards[Index].Image.Width,Canvas,FSelectionContext,Directory);
+      Cards[Index].Preview.Width,Cards[Index].Preview.Height,Cards[Index].ImageWidth,Canvas,FSelectionContext,Directory);
   end;
   Result:=Cards[Index].SelectionModel;
 end;
 procedure TMainForm.NormalizeParagraphSelection(Index:Integer; var A,B:Integer);
 begin
+  if (A=0) and (B=Length(Document.Blocks[Index])) then Exit;
+  if (Index=ActiveBlock) and Editor.Visible then Exit;
   if (Index=ActiveBlock) and FormulaBox.Visible then FormulaEditor.NormalizeSelection(A,B)
   else if (Cards[Index].Draft<>nil) and Cards[Index].Draft.Visible then Cards[Index].Draft.NormalizeSelection(A,B)
   else SelectionModelFor(Index).Normalize(A,B);
 end;
 function TMainForm.ParagraphHitOffset(Index:Integer; P:TPoint):Integer;
+var W,H:Integer;
 begin
   if (Index=ActiveBlock) and FormulaBox.Visible then Result:=FormulaEditor.HitOffset(P.X,P.Y)
   else if (Cards[Index].Draft<>nil) and Cards[Index].Draft.Visible then Result:=Cards[Index].Draft.HitOffset(P.X,P.Y)
-  else Result:=SelectionModelFor(Index).HitOffset(P.X,P.Y);
+  else with Cards[Index] do begin
+    { The selection map uses the requested zoom. The widget may still be
+      showing the previous size when the click arrives. }
+    if (Image<>nil) and Image.Visible then begin
+      W:=Image.ClientWidth; H:=Image.ClientHeight;
+      if (W>0) and (ImageWidth>0) and (W<>ImageWidth) then P.X:=Round(P.X*(ImageWidth/W));
+      if (H>0) and (MeasuredHeight>0) and (H<>MeasuredHeight) then P.Y:=Round(P.Y*(MeasuredHeight/H));
+    end;
+    Result:=SelectionModelFor(Index).HitOffset(P.X,P.Y);
+  end;
 end;
 function TMainForm.DocumentSelectionBounds(out A,AO,B,BO:Integer):Boolean;
 var T,L,R:Integer;
@@ -892,24 +915,25 @@ procedure TMainForm.UpdateDocumentSelection;
 var A,AO,B,BO,I,L,R:Integer; Backwards:Boolean; Boxes:TSelectionRects;
 begin
   if not DocumentSelectionBounds(A,AO,B,BO) then begin
-    for I:=0 to High(Cards) do begin
-      Cards[I].Image.SetSelection(nil);
-      if Cards[I].Draft<>nil then Cards[I].Draft.ClearSourceSelection;
+    ResetSelectionMarks;
+    if (FSelectionStartBlock=ActiveBlock) and (ActiveBlock>=0) then begin
+      if Editor.Visible then SetEditorSelection(Editor,Document.Blocks[ActiveBlock],FSelectionStartOffset,FSelectionEndOffset)
+      else FormulaEditor.SetSourceSelection(FSelectionStartOffset,FSelectionEndOffset);
     end;
-    if (FSelectionStartBlock=ActiveBlock) and (ActiveBlock>=0) then
-      FormulaEditor.SetSourceSelection(FSelectionStartOffset,FSelectionEndOffset);
     Exit;
   end;
   Backwards:=(FSelectionEndBlock<FSelectionStartBlock) or
     ((FSelectionEndBlock=FSelectionStartBlock) and (FSelectionEndOffset<FSelectionStartOffset));
-  for I:=0 to High(Cards) do begin
-    Cards[I].Image.SetSelection(nil);
-    if Cards[I].Draft<>nil then Cards[I].Draft.ClearSourceSelection;
-    { Only partial endpoint paragraphs need parsed selection geometry. }
-    if (I<>A) and (I<>B) then FreeAndNil(Cards[I].SelectionModel);
-    if (I<A) or (I>B) then Continue;
+  ResetSelectionMarks(A,B);
+  for I:=A to B do begin
+    { Offscreen paragraphs keep their selection in the document range.
+      UpdatePreviewViewport paints it when their controls return. }
+    if Cards[I].Image=nil then Continue;
     L:=0; R:=Length(Document.Blocks[I]); if I=A then L:=AO; if I=B then R:=BO;
-    if (I=ActiveBlock) and FormulaBox.Visible then begin
+    if (I=ActiveBlock) and Editor.Visible then begin
+      if Backwards then SetEditorSelection(Editor,Document.Blocks[I],R,L)
+      else SetEditorSelection(Editor,Document.Blocks[I],L,R);
+    end else if (I=ActiveBlock) and FormulaBox.Visible then begin
       if Backwards then FormulaEditor.SetSourceSelection(R,L) else FormulaEditor.SetSourceSelection(L,R);
     end else if (Cards[I].Draft<>nil) and Cards[I].Draft.Visible then begin
       if Backwards then Cards[I].Draft.SetSourceSelection(R,L) else Cards[I].Draft.SetSourceSelection(L,R);
@@ -948,14 +972,18 @@ begin
   end;
 end;
 procedure TMainForm.RevealVisualCaret;
-var P:TPoint; X,Y:Integer;
 begin
   if FPagedView<>nil then Exit;
   if not FormulaBox.Visible or (ActiveBlock<0) or (ActiveBlock>High(Cards)) then Exit;
   { Native allocations can still describe the previous paragraph after a
     mode switch. Use document coordinates to reveal the new source caret. }
-  P:=FormulaEditor.CaretPoint+TPreviewPanel(Cards[ActiveBlock].Panel).DocumentOrigin+
-    Point(FormulaBox.Left+FormulaEditor.Left,FormulaBox.Top+FormulaEditor.Top);
+  RevealDocumentPoint(FormulaEditor.CaretPoint+Cards[ActiveBlock].Panel.DocumentOrigin+
+    Point(FormulaBox.Left+FormulaEditor.Left,FormulaBox.Top+FormulaEditor.Top));
+end;
+
+procedure TMainForm.RevealDocumentPoint(P:TPoint);
+var X,Y:Integer;
+begin
   X:=Scroll.HorzScrollBar.Position; Y:=Scroll.VertScrollBar.Position;
   Dec(P.X,X); Dec(P.Y,Y);
   if P.X<16 then Inc(X,P.X-16)
@@ -997,7 +1025,7 @@ begin
       if Index<0 then Exit;
       if Index=ActiveBlock then P:=FormulaEditor.ScreenToClient(ScreenPoint)
       else if (Cards[Index].Draft<>nil) and Cards[Index].Draft.Visible then P:=Cards[Index].Draft.ScreenToClient(ScreenPoint)
-      else P:=Cards[Index].Image.ScreenToClient(ScreenPoint);
+      else P:=PreviewImageAt(Index).ScreenToClient(ScreenPoint);
       FSelectionEndBlock:=Index; FSelectionEndOffset:=ParagraphHitOffset(Index,P);
     end;
     2:FDocumentDragging:=False;
@@ -1015,18 +1043,23 @@ begin
 end;
 
 function TMainForm.SelectedDocumentText(ForClipboard:Boolean):string;
-var A,AO,B,BO,I,L,R:Integer; Root:TMathNode;
-begin
-  Result:=''; if not DocumentSelectionBounds(A,AO,B,BO) then Exit;
-  for I:=A to B do
+var A,AO,B,BO:Integer;
+  function Fragment(I,L,R:Integer):string;
+  var Root:TMathNode; Source:string;
   begin
-    L:=0; R:=Length(Document.Blocks[I]); if I=A then L:=AO; if I=B then R:=BO;
-    Root:=ParseParagraph(Document.Blocks[I],FSelectionRegistry);
+    if L>=R then Exit('');
+    Source:=Document.Blocks[I];
+    if (L=0) and (R=Length(Source)) then Exit(Source);
+    Root:=ParseParagraph(Source,FSelectionRegistry);
     try
-      if ForClipboard then Result:=Result+BodyClipboardFragment(Root,Document.Blocks[I],L,R)
-      else Result:=Result+ProseFragment(Root,Document.Blocks[I],L,R);
+      if ForClipboard then Result:=BodyClipboardFragment(Root,Source,L,R)
+      else Result:=ProseFragment(Root,Source,L,R);
     finally Root.Free; end;
   end;
+begin
+  if not DocumentSelectionBounds(A,AO,B,BO) then Exit('');
+  if A=B then Exit(Fragment(A,AO,BO));
+  Result:=Document.SourceWith(Fragment(A,AO,Length(Document.Blocks[A])),Fragment(B,0,BO),A+1,B);
 end;
 
 procedure TMainForm.ReplaceDocumentSelection(const Value:string);
@@ -1067,16 +1100,28 @@ begin
 end;
 
 procedure TMainForm.DocumentKey(Sender:TObject; Key:Word; Shift:TShiftState; var Handled:Boolean);
-var A,AO,B,BO,Index,Offset:Integer; HasSelection,Cross,Selecting:Boolean; P:TPoint;
+var A,AO,B,BO,Index,Offset:Integer; Cross,Selecting:Boolean; P:TPoint; Pasted:string;
 begin
   if (FPagedView<>nil) or not FormulaBox.Visible or (ActiveBlock<0) then Exit;
-  HasSelection:=DocumentSelectionBounds(A,AO,B,BO); Cross:=HasSelection and (A<>B);
+  Cross:=(FSelectionStartBlock<>FSelectionEndBlock) and DocumentSelectionBounds(A,AO,B,BO) and (A<>B);
   if not Cross and FormulaEditor.EditingTable and (ssShift in Shift) and (Key in [VK_UP,VK_DOWN]) then begin
     if FSelectionStartBlock<0 then begin FSelectionStartBlock:=ActiveBlock; FSelectionStartOffset:=FormulaEditor.SourceCaret; end;
     Exit;
   end;
-  if ssCtrl in Shift then
+  if (ssCtrl in Shift) and not (Key in [VK_LEFT,VK_RIGHT]) then
   begin
+    if Key in [VK_HOME,VK_END] then begin
+      if FSelectionStartBlock>=0 then A:=Document.SourceOffset(FSelectionStartBlock,FSelectionStartOffset)
+      else begin FormulaEditor.GetSourceSelection(A,B); A:=Document.SourceOffset(ActiveBlock,A); end;
+      B:=Document.BodyCaretLimit(Key=VK_END);
+      ClearDocumentSelection; Document.LocateOffset(B,Index,Offset); EditBlock(Index);
+      Document.LocateOffset(B,Index,Offset); FormulaEditor.SetSourceCaret(Offset);
+      if ssShift in Shift then begin
+        Document.LocateOffset(A,FSelectionStartBlock,FSelectionStartOffset);
+        FSelectionEndBlock:=Index; FSelectionEndOffset:=Offset; UpdateDocumentSelection;
+      end;
+      RevealVisualCaret; Handled:=True; Exit;
+    end;
     if Key=VK_A then
     begin
       ClearDocumentSelection; FSelectionStartBlock:=0; FSelectionStartOffset:=0;
@@ -1086,7 +1131,10 @@ begin
     if Cross then
       case Key of
         VK_C,VK_X:begin WriteVisualClipboard(SelectedDocumentText,SelectedDocumentText(True)); if Key=VK_X then ReplaceDocumentSelection(''); Handled:=True; end;
-        VK_V:begin ReplaceDocumentSelection(ReadBodyClipboard); Handled:=True; end;
+        VK_V:begin
+          Handled:=True; Pasted:=ReadBodyClipboard;
+          if Pasted<>'' then ReplaceDocumentSelection(Pasted);
+        end;
       end;
     Exit;
   end;
@@ -1139,11 +1187,50 @@ begin
   end;
 end;
 
+procedure TParagraphCard.ApplyBounds;
+begin
+  if (Panel=nil) or (MeasuredHeight=0) then Exit;
+  if Image.Visible and (ImageWidth>0) then Image.SetBounds(ImageLeft,0,ImageWidth,MeasuredHeight);
+  Panel.SetDocumentBounds(DocumentLeft,DocumentTop,PanelWidth,MeasuredHeight);
+end;
+
+procedure TParagraphCard.Detach;
+begin
+  FreeAndNil(SelectionModel);
+  if Panel=nil then Exit;
+  Preview:=Image.SaveContent;
+  FreeAndNil(Panel); Image:=nil; Draft:=nil;
+end;
+
+function TMainForm.PreviewImageAt(Index:Integer):TPreviewImage;
+begin
+  if (Index<0) or (Index>High(Cards)) then Exit(nil);
+  with Cards[Index] do begin
+    if Image<>nil then Exit(Image);
+    { Viewport panels come and go on every long scroll. Keep component
+      notifications local to the viewport instead of the entire ribbon. }
+    Panel:=TPreviewPanel.Create(Scroll);
+    Panel.Visible:=False; Panel.Parent:=Scroll; Panel.BevelOuter:=bvNone;
+    Panel.Color:=PaperColor; Panel.ParentBackground:=False; Panel.OnClick:=@CardClick;
+    Panel.Cursor:=crHandPoint; Panel.Tag:=Index;
+    Image:=TPreviewImage.Create(Panel);
+    with Image do begin
+      Parent:=Panel; Tag:=Index; OnMouseDown:=@PreviewMouseDown; OnDblClick:=@PreviewDoubleClick;
+      PopupMenu:=EditPopup; Cursor:=crIBeam;
+    end;
+    Image.RestoreContent(Preview);
+    if Preview.Width>0 then Image.Surface.SetSourceGraphics(SourceKey);
+    ApplyBounds;
+    Result:=Image;
+  end;
+end;
+
 procedure TMainForm.BuildCards;
 var I,J,K: Integer; Old: array of TParagraphCard; Used: array of Boolean;
     NextCard:array of Integer; Reuse:TStringList; Context,SourceKey:string;
 begin
-  Reuse:=TStringList.Create; Reuse.CaseSensitive:=True; Reuse.Duplicates:=dupAccept;
+  FReblockQueued:=False; FreeAndNil(FSourceParagraph);
+  Reuse:=TStringList.Create; Reuse.CaseSensitive:=True; Reuse.UseLocale:=False; Reuse.Duplicates:=dupAccept;
   Scroll.DisableAlign;
   try
   FScaleClamped:=False;
@@ -1157,7 +1244,7 @@ begin
   FormulaBox.Visible := False; FormulaBox.Parent := Self;
   ActiveBlock := -1; FPreambleEditing:=False;
   UpdateContextTabs(False,False,False,False);
-  Old := Cards; SetLength(Cards,0);
+  Old := Cards; SetLength(Cards,0); FViewportAfter:=-1;
   SetLength(Used,Length(Old));
   SetLength(Cards,Document.Blocks.Count);
   Context := FileName + #0 + Document.Preamble + #0 + Engine.Text;
@@ -1181,24 +1268,9 @@ begin
         Cards[I]:=Old[J]; Used[J]:=True; Reuse.Objects[K]:=TObject(PtrInt(NextCard[J]+1));
       end;
     end;
-    if Cards[I].Panel = nil then
-    begin
-      Cards[I].Panel := TPreviewPanel.Create(Self);
-      with Cards[I].Panel do
-      begin
-        Visible:=False;
-        Parent := Scroll; BevelOuter := bvNone; Color := PaperColor;
-        ParentBackground := False; OnClick := @CardClick; Cursor := crHandPoint;
-      end;
-      Cards[I].Image := TPreviewImage.Create(Cards[I].Panel);
-      with Cards[I].Image do
-      begin
-        Parent := Cards[I].Panel;
-        OnMouseDown := @PreviewMouseDown; OnDblClick:=@PreviewDoubleClick; PopupMenu:=EditPopup; Cursor := crIBeam;
-      end;
-    end;
     Cards[I].SourceKey := SourceKey;
-    Cards[I].Image.Surface.SetSourceGraphics(Cards[I].SourceKey);
+    if Length(Cards)<=EagerPreviewLimit then PreviewImageAt(I);
+    if Cards[I].Panel=nil then Continue;
     Cards[I].Panel.Tag := I; Cards[I].Image.Tag := I;
     if Cards[I].Draft<>nil then Cards[I].Draft.Tag:=I;
     Cards[I].Image.Visible := True;
@@ -1212,13 +1284,13 @@ begin
 end;
 
 function TMainForm.CapturePreviewAnchor:TPreviewAnchor;
-var I,Y:Integer;
+var I,Y,First,After:Integer;
 begin
   Result:=Default(TPreviewAnchor); Result.Block:=-1; Result.Horizontal:=Scroll.HorzScrollBar.Position;
   Y:=Scroll.VertScrollBar.Position; Result.Position:=Y;
-  for I:=0 to High(Cards) do begin
-    if Cards[I].DocumentTop>Y then Break; { The viewport starts in the preamble or top margin. }
-    if Cards[I].DocumentTop+Max(1,Cards[I].MeasuredHeight)>Y then begin
+  PreviewCardRange(Y,Y,First,After);
+  for I:=First to After-1 do begin
+    if Cards[I].DocumentBottom>Y then begin
       Result.Block:=I; Result.Offset:=(Y-Cards[I].DocumentTop)/Max(1,Cards[I].MeasuredHeight); Break;
     end;
   end;
@@ -1230,7 +1302,7 @@ begin
   end;
 end;
 procedure TMainForm.RestorePreviewAnchor(const Anchor:TPreviewAnchor);
-var Y,I:Integer;
+var Y:Integer;
 begin
   Y:=Anchor.Position;
   if (Anchor.Block>=0) and (Anchor.Block<Length(Cards)) then begin
@@ -1241,17 +1313,21 @@ begin
   end;
   FScaleClamped:=False;
   SetPreviewScroll(Scroll,Anchor.Horizontal,Y);
-  for I:=0 to High(Cards) do TPreviewPanel(Cards[I].Panel).SyncScrollPosition;
   TrimPreviewCaches;
 end;
 procedure TMainForm.LayoutCards(Sender: TObject);
+begin LayoutPreview(nil); end;
+
+procedure TMainForm.LayoutPreview(Keep:PPreviewAnchor);
 var I,J,Y,W,H,IW,LayoutWidth,DocumentWidth,LeftMargin,SavedPosition,SavedHorizontal,Columns,VisualLines,Anchor:Integer;
-    Zoom,Ratio,AnchorOffset:Double; ScaleChanged:Boolean; CardWidth,BlockWidth,PanelWidth,ContentWidth,BodyLeft,ContentRight:Integer; PaperWidth,PaperHeight:Double; PDFBlock:Boolean;
+    Zoom,Ratio,AnchorOffset:Double; ScaleChanged,BoundsReady:Boolean;
+    CardWidth,BlockWidth,PanelWidth,BodyLeft,ContentRight:Integer; PaperWidth,PaperHeight:Double; PDFBlock:Boolean;
 begin
   if (FPagedView<>nil) or (FSplitView<>nil) then Exit;
   if not Assigned(Scroll) or FLayoutBusy then Exit;
   if FDocumentDragging or ((FormulaEditor<>nil) and FormulaEditor.MouseSelecting) then Exit;
-  FLayoutBusy:=True; SavedPosition:=Scroll.VertScrollBar.Position; SavedHorizontal:=Scroll.HorzScrollBar.Position;
+  FLayoutBusy:=True; BoundsReady:=False;
+  SavedPosition:=Scroll.VertScrollBar.Position; SavedHorizontal:=Scroll.HorzScrollBar.Position;
   Scroll.DisableAlign;
   try
     { Keep document positions separate from the scrollbox's shifted children.
@@ -1260,13 +1336,9 @@ begin
       Otherwise showing it can shrink a nearly fitting document enough to
       hide it again, endlessly alternating editor bounds in LCL layout. }
     LayoutWidth:=PreviewLayoutWidth(Scroll);
-    if FFitWidth then W:=Max(100,LayoutWidth-64)
-    else W:=Max(100,Round(Min(940,LayoutWidth-64)*FPreviewPercent/100));
-    LeftMargin:=Max(16,(Scroll.ClientWidth-W) div 2);
     DocumentWidth:=DocumentPreviewWidth(FEffectivePreamble);
-    ContentWidth:=PreviewContentWidth;
-    if FFitWidth then Zoom:=(W-24)/Max(1,ContentWidth)
-    else Zoom:=Min(FPreviewPercent/100,(W-24)/Max(1,DocumentWidth));
+    Zoom:=PreviewGeometry(LayoutWidth,DocumentWidth,W);
+    LeftMargin:=Max(16,(Scroll.ClientWidth-W) div 2);
     ScaleChanged:=(FLayoutZoom>0) and not SameValue(Zoom,FLayoutZoom,0.000001);
     Ratio:=1; Anchor:=-1; AnchorOffset:=0;
     if ScaleChanged then begin
@@ -1310,10 +1382,10 @@ begin
     begin
       PlaceLinkedBoundaries(I,False,Y,LeftMargin+12,W-24);
       if Cards[I].Folded then begin
-        Cards[I].DocumentTop:=Y; Cards[I].MeasuredHeight:=0; Cards[I].Panel.Visible:=False;
+        Cards[I].DocumentTop:=Y; Cards[I].DocumentBottom:=Y; Cards[I].MeasuredHeight:=0;
         PlaceLinkedBoundaries(I,True,Y,LeftMargin+12,W-24); Continue;
       end;
-      PDFBlock:=Copy(Trim(Document.Blocks[I]),1,11)='\includepdf';
+      PDFBlock:=BlockStartsWith(Document.Blocks[I],'includepdf');
       BlockWidth:=DocumentWidth; CardWidth:=W;
       if PDFBlock then begin
         DocumentPaperSize(FEffectivePreamble,PaperWidth,PaperHeight);
@@ -1323,14 +1395,19 @@ begin
       BodyLeft:=(CardWidth-Min(CardWidth-24,Round(BlockWidth*Zoom))) div 2;
       if FFitWidth and not PDFBlock then BodyLeft:=12+Round(FPreviewMarginLeft*Zoom);
       H:=Cards[I].MeasuredHeight;
-      if H=0 then H:=Max(40,24+((UTF8Length(Document.Blocks[I])+79) div 80)*22);
-      if ScaleChanged then H:=Max(28,Round(H*Ratio));
+      { An unmeasured paragraph has a natural size at 100%. A transient
+        initial window width must never multiply this estimate on resize. }
+      if (H=0) or (ScaleChanged and Cards[I].Estimated) then begin
+        H:=Max(28,Round((24+Max(1,(UTF8Length(Document.Blocks[I])+79) div 80)*22)*Zoom));
+        Cards[I].Estimated:=True;
+      end else if ScaleChanged then H:=Max(28,Round(H*Ratio));
       if (I=ActiveBlock) and FormulaBox.Visible then
       begin
         IW:=Min(CardWidth-24,Round(BlockWidth*Zoom));
         FormulaEditor.PreviewZoom:=Zoom;
         FormulaEditor.TextAreaWidth:=IW; FormulaEditor.Width:=IW;
         H:=FormulaEditor.PreferredHeight;
+        Cards[I].Estimated:=False;
         FormulaEditor.SetBounds(0,0,FormulaEditor.PreferredWidth,H);
         FormulaBox.SetBounds(BodyLeft-FormulaEditor.MarginLeft,0,FormulaEditor.PreferredWidth,H);
       end
@@ -1346,7 +1423,7 @@ begin
           VisualLines:=0;
           for J:=0 to Editor.Lines.Count-1 do Inc(VisualLines,Max(1,(UTF8Length(StringReplace(Editor.Lines[J],#9,StringOfChar(' ',Editor.TabWidth),[rfReplaceAll]))+Columns-1) div Columns));
           if SourceWrap.WrapColumn>=Max(2,Columns div 2) then
-            VisualLines:=Max(VisualLines,SourceWrap.FLineMapView.ViewedCount)
+            VisualLines:=Max(VisualLines,TSourceEditorAccess(Editor).TextView.ViewedCount)
           else if not FSourceLayoutQueued then begin
             { GTK3 can report a one-column viewport while reparenting. Wait
               until native allocation completes before trusting its wrap map. }
@@ -1360,7 +1437,7 @@ begin
         if FSourceHeight>0 then H:=Max(Editor.LineHeight*3+12,FSourceHeight);
         H:=Min(H,30000); { LCL child coordinates use signed 16-bit positions. }
         SourceGrip.Parent:=Cards[I].Panel; SourceGrip.Align:=alBottom; SourceGrip.Visible:=True;
-        Inc(H,SourceGrip.Height);
+        Inc(H,SourceGrip.Height); Cards[I].Estimated:=False;
         if SourceTools<>nil then begin
           SourceTools.Parent:=Cards[I].Panel; SourceTools.Align:=alTop; SourceTools.Visible:=True;
           SourceTools.Top:=0; Inc(H,SourceTools.Height);
@@ -1370,37 +1447,35 @@ begin
         IW:=Min(CardWidth-24,Round(BlockWidth*Zoom)); Cards[I].Draft.PreviewZoom:=Zoom;
         Cards[I].Draft.TextAreaWidth:=IW; Cards[I].Draft.Width:=IW;
         if ((FPreviewLayoutDeadline=0) or (GetTickCount64<FPreviewLayoutDeadline) or not Cards[I].Draft.LayoutPending) and
-           ((Length(Cards)<=24) or (I=ActiveBlock) or
+           ((Length(Cards)<=EagerPreviewLimit) or (I=ActiveBlock) or
            ((Y+H>=SavedPosition) and (Y<=SavedPosition+Scroll.ClientHeight))) then begin
-          H:=Cards[I].Draft.PreferredHeight; Cards[I].MeasuredHeight:=H;
+          H:=Cards[I].Draft.PreferredHeight; Cards[I].Estimated:=False;
         end;
         Cards[I].Draft.SetBounds(BodyLeft-Cards[I].Draft.MarginLeft,0,Cards[I].Draft.PreferredWidth,H);
       end
-      else if Cards[I].Image.PreviewWidth>0 then
+      else if Cards[I].Preview.Width>0 then
       begin
-        IW:=Round(Cards[I].Image.PreviewWidth*Zoom);
+        IW:=Round(Cards[I].Preview.Width*Zoom);
         if PDFBlock then IW:=Min(IW,CardWidth-24);
-        H:=Round(Cards[I].Image.PreviewHeight*IW/Cards[I].Image.PreviewWidth);
-        if IW<>Cards[I].Image.Width then FreeAndNil(Cards[I].SelectionModel);
-        if PDFBlock then Cards[I].Image.SetBounds((CardWidth-IW) div 2,0,IW,H)
-        else Cards[I].Image.SetBounds(BodyLeft+Max(0,(Round(BlockWidth*Zoom)-IW) div 2),0,IW,H);
+        H:=Round(Cards[I].Preview.Height*IW/Cards[I].Preview.Width);
+        Cards[I].Estimated:=False;
+        if IW<>Cards[I].ImageWidth then FreeAndNil(Cards[I].SelectionModel);
+        Cards[I].ImageWidth:=IW;
+        if PDFBlock then Cards[I].ImageLeft:=(CardWidth-IW) div 2
+        else Cards[I].ImageLeft:=BodyLeft+Max(0,(Round(BlockWidth*Zoom)-IW) div 2);
       end;
       Cards[I].MeasuredHeight:=H;
-      Cards[I].DocumentTop:=Y;
+      Cards[I].DocumentTop:=Y; Cards[I].DocumentBottom:=Y+H;
       if I=Anchor then SavedPosition:=Y+Round(AnchorOffset*H);
       PanelWidth:=CardWidth;
       if (I=ActiveBlock) and FormulaBox.Visible then PanelWidth:=Max(PanelWidth,FormulaBox.Left+FormulaBox.Width)
       else if (Cards[I].Draft<>nil) and Cards[I].Draft.Visible then
         PanelWidth:=Max(PanelWidth,Cards[I].Draft.Left+Cards[I].Draft.Width)
-      else if Cards[I].Image.Visible then PanelWidth:=Max(PanelWidth,Cards[I].Image.Left+Cards[I].Image.Width+12);
-      TPreviewPanel(Cards[I].Panel).SetDocumentBounds(Max(16,(Scroll.ClientWidth-CardWidth) div 2),Y,PanelWidth,H);
-      ContentRight:=Max(ContentRight,Max(16,(Scroll.ClientWidth-CardWidth) div 2)+PanelWidth+16);
-      Cards[I].Panel.Visible:=(I=ActiveBlock) or
-        ((Y+H>=SavedPosition-Scroll.ClientHeight) and (Y<=SavedPosition+Scroll.ClientHeight*2));
-      if (I<>ActiveBlock) and (Cards[I].Draft<>nil) and
-         ((Y+H<SavedPosition-Scroll.ClientHeight) or (Y>SavedPosition+Scroll.ClientHeight*2)) then
-        if (Y+H<SavedPosition-Scroll.ClientHeight*3) or (Y>SavedPosition+Scroll.ClientHeight*4) then
-          Cards[I].Draft.ReleaseRenderCache;
+      else if Cards[I].Preview.Width>0 then PanelWidth:=Max(PanelWidth,Cards[I].ImageLeft+Cards[I].ImageWidth+12);
+      Cards[I].DocumentLeft:=Max(16,(Scroll.ClientWidth-CardWidth) div 2);
+      Cards[I].PanelWidth:=PanelWidth;
+      Cards[I].ApplyBounds;
+      ContentRight:=Max(ContentRight,Cards[I].DocumentLeft+PanelWidth+16);
       Inc(Y,H);
       PlaceLinkedBoundaries(I,True,Y,LeftMargin+12,W-24);
     end;
@@ -1411,21 +1486,22 @@ begin
     Scroll.HorzScrollBar.Visible:=ContentRight>Scroll.ClientWidth;
     Scroll.HorzScrollBar.Range:=Max(ContentRight,Scroll.ClientWidth);
     Scroll.HorzScrollBar.Page:=Max(1,Scroll.ClientWidth); Scroll.HorzScrollBar.Tracking:=True;
-    FLayoutZoom:=Zoom;
+    FLayoutZoom:=Zoom; BoundsReady:=True;
   finally
-    Scroll.EnableAlign; SetPreviewScroll(Scroll,SavedHorizontal,SavedPosition);
-    if ScaleChanged then begin
-      { A transient native allocation can make the whole document fit and
-        clamp scrolling to zero. Retain its logical anchor for the next size. }
-      FScaleClamped:=(Anchor>=0) and (SavedPosition>Scroll.VertScrollBar.Position+1);
-      FClampAnchor:=Anchor; FClampOffset:=AnchorOffset; FClampPosition:=Scroll.VertScrollBar.Position; FClampBlock:=ActiveBlock;
-    end;
-    { Updating the range can clamp the scrollbar without moving every child. }
-    UpdatePreambleVisibility(Scroll.VertScrollBar.Position);
-    if FBodySeparator<>nil then FBodySeparator.SyncScrollPosition;
-    for I:=0 to High(FLinkedBoundaryPanels) do FLinkedBoundaryPanels[I].SyncScrollPosition;
-    for I:=0 to High(Cards) do TPreviewPanel(Cards[I].Panel).SyncScrollPosition;
-    FLayoutBusy:=False;
+    try
+      Scroll.EnableAlign;
+      { Restore the reading position before evicting offscreen controls.
+        The old pixel offset can now point several paragraphs away. }
+      if BoundsReady and (Keep<>nil) then RestorePreviewAnchor(Keep^)
+      else SetPreviewScroll(Scroll,SavedHorizontal,SavedPosition);
+      if ScaleChanged and (Keep=nil) then begin
+        { A transient native allocation can make the whole document fit and
+          clamp scrolling to zero. Retain its logical anchor for the next size. }
+        FScaleClamped:=(Anchor>=0) and (SavedPosition>Scroll.VertScrollBar.Position+1);
+        FClampAnchor:=Anchor; FClampOffset:=AnchorOffset; FClampPosition:=Scroll.VertScrollBar.Position; FClampBlock:=ActiveBlock;
+      end;
+      if BoundsReady then UpdatePreviewViewport else FViewportAfter:=-1;
+    finally FLayoutBusy:=False; end;
   end;
   if FFitWidth then begin
     FUpdatingZoom:=True;
@@ -1434,39 +1510,98 @@ begin
   end;
 end;
 
-procedure TMainForm.TrimPreviewCaches;
-var I,Y:Integer; NeedDraft,Freed:Boolean;
+procedure TMainForm.PreviewCardRange(FirstY,LastY:Integer; out First,After:Integer);
+var L,R,M:Integer;
 begin
-  if FPagedView<>nil then Exit;
-  if FLayoutBusy or FDocumentDragging then Exit; NeedDraft:=False; Freed:=False;
-  { Visibility and handle changes otherwise trigger a complete LCL layout
-    for each card entering or leaving the viewport. }
-  Scroll.DisableAlign;
-  try
-  UpdatePreambleVisibility(Scroll.VertScrollBar.Position);
-  for I:=0 to High(FLinkedBoundaryPanels) do begin
-    FLinkedBoundaryPanels[I].SyncScrollPosition;
-    Y:=FLinkedBoundaryPanels[I].DocumentOrigin.Y-Scroll.VertScrollBar.Position;
-    FLinkedBoundaryPanels[I].Visible:=not FPreviewOnly and
-      (Y+FLinkedBoundaryPanels[I].Height>=-Scroll.ClientHeight) and (Y<=Scroll.ClientHeight*2);
+  { Bounds are published together by LayoutCards, so both edges are ordered. }
+  L:=0; R:=Length(Cards);
+  while L<R do begin
+    M:=L+(R-L) div 2;
+    if Cards[M].DocumentBottom<FirstY then L:=M+1 else R:=M;
   end;
-  for I:=0 to High(Cards) do begin
-    Y:=Cards[I].DocumentTop-Scroll.VertScrollBar.Position;
-    TPreviewPanel(Cards[I].Panel).SyncScrollPosition;
-    if I=ActiveBlock then Continue;
-    Cards[I].Panel.Visible:=not Cards[I].Folded and (Y+Cards[I].Panel.Height>=-Scroll.ClientHeight) and (Y<=Scroll.ClientHeight*2);
-    if not Cards[I].Folded and (Y+Cards[I].Panel.Height>=0) and (Y<=Scroll.ClientHeight) and
-       (not FPermanentAvailable or Cards[I].PartlyFolded or (Cards[I].Image.PreviewWidth=0) or (Copy(Cards[I].SourceKey,1,9)='\appendix')) then
-      if (Cards[I].Draft=nil) or Cards[I].Draft.LayoutPending then NeedDraft:=True;
-    if not Cards[I].Panel.Visible then begin
-      Freed:=Freed or (Cards[I].Draft<>nil) or Cards[I].Panel.HandleAllocated;
-      Cards[I].Image.ReleaseRenderCache;
-      FreeAndNil(Cards[I].Draft); FreeAndNil(Cards[I].SelectionModel);
-      TPreviewPanel(Cards[I].Panel).ReleaseNativeCache;
+  First:=L; R:=Length(Cards);
+  while L<R do begin
+    M:=L+(R-L) div 2;
+    if Cards[M].DocumentTop<=LastY then L:=M+1 else R:=M;
+  end;
+  After:=L;
+end;
+
+function TMainForm.UpdatePreviewViewport:Boolean;
+var I,First,After,ScrollTop,ViewHeight,Y:Integer; Freed,NeedDraft,Attached:Boolean;
+  procedure UpdateCard(Index:Integer);
+  var ShowCard:Boolean;
+  begin
+    with Cards[Index] do begin
+      ShowCard:=not Folded and ((Index=ActiveBlock) or ((Index>=First) and (Index<After)));
+      if Panel=nil then begin
+        if not ShowCard then Exit;
+        { Keep previously rendered neighbours warm. Empty native controls
+          cannot paint anything until their first visible layout. }
+        if (Index<>ActiveBlock) and (Preview.Width=0) and (Length(Cards)>EagerPreviewLimit) and
+           ((DocumentBottom<ScrollTop) or (DocumentTop>ScrollTop+ViewHeight)) then Exit;
+        PreviewImageAt(Index); Attached:=True;
+      end;
+      if ShowCard then Panel.SyncScrollPosition;
+      Panel.Visible:=ShowCard;
+      if ShowCard and (Index<>ActiveBlock) and (DocumentBottom>=ScrollTop) and (DocumentTop<=ScrollTop+ViewHeight) and
+         (not FPermanentAvailable or PartlyFolded or (Image.PreviewWidth=0) or BlockStartsWith(SourceKey,'appendix')) and
+         ((Draft=nil) or Draft.LayoutPending) then NeedDraft:=True;
+      if ShowCard then Exit;
+      Freed:=Freed or (Draft<>nil) or Panel.HandleAllocated;
+      FreeAndNil(Draft);
+      { The paragraph editor and source tools can still belong to a hidden
+        panel during a mode switch. Only discard panels owning just the image. }
+      if (Length(Cards)>EagerPreviewLimit) and (Panel.ControlCount=1) then Detach
+      else begin FreeAndNil(SelectionModel); Image.ReleaseRenderCache; Panel.ReleaseNativeCache; end;
     end;
   end;
-  if Freed and (FMemoryTrimDue>GetTickCount64+1200) then FMemoryTrimDue:=GetTickCount64+1200;
-  if NeedDraft then begin UpdatePreviewCards(-1); LayoutCards(nil); end;
+  function OutsideRange(Index:Integer):Boolean;
+  begin Result:=(Index<First) or (Index>=After); end;
+begin
+  ScrollTop:=Scroll.VertScrollBar.Position; ViewHeight:=Scroll.ClientHeight;
+  { GTK can report a zero-sized viewport between showing the form and the
+    first allocation. Wait for resize before discarding paragraph controls. }
+  if (ViewHeight<=0) or (Scroll.ClientWidth<=0) then begin
+    FViewportAfter:=-1; Exit(False);
+  end;
+  PreviewCardRange(ScrollTop-ViewHeight,ScrollTop+2*ViewHeight,First,After);
+  Freed:=False; NeedDraft:=False; Attached:=False;
+  Scroll.DisableAlign;
+  try
+    UpdatePreambleVisibility(ScrollTop);
+    for I:=0 to High(FLinkedBoundaryPanels) do begin
+      Y:=FLinkedBoundaryPanels[I].DocumentOrigin.Y-ScrollTop;
+      FLinkedBoundaryPanels[I].SyncScrollPosition;
+      FLinkedBoundaryPanels[I].Visible:=not FPreviewOnly and
+        (Y+FLinkedBoundaryPanels[I].Height>=-ViewHeight) and (Y<=ViewHeight*2);
+    end;
+    if (FViewportAfter<0) or (Length(Cards)<=EagerPreviewLimit) then
+      for I:=0 to High(Cards) do UpdateCard(I)
+    else begin
+      for I:=FViewportFirst to FViewportAfter-1 do
+        if (I<>ActiveBlock) and OutsideRange(I) then UpdateCard(I);
+      if (FViewportEditor>=0) and (FViewportEditor<>ActiveBlock) and OutsideRange(FViewportEditor) and
+         ((FViewportEditor<FViewportFirst) or (FViewportEditor>=FViewportAfter)) then UpdateCard(FViewportEditor);
+      for I:=First to After-1 do UpdateCard(I);
+      if (ActiveBlock>=0) and OutsideRange(ActiveBlock) then UpdateCard(ActiveBlock);
+    end;
+    FViewportFirst:=First; FViewportAfter:=After; FViewportEditor:=ActiveBlock;
+    if Attached and (FSelectionStartBlock>=0) then UpdateDocumentSelection;
+  finally Scroll.EnableAlign; end;
+  if Freed then FMemoryTrimDue:=Min(FMemoryTrimDue,GetTickCount64+500);
+  Result:=NeedDraft;
+end;
+
+procedure TMainForm.TrimPreviewCaches;
+var NeedDraft:Boolean;
+begin
+  if (FPagedView<>nil) or FLayoutBusy or FDocumentDragging or (FViewportAfter<0) then Exit;
+  Scroll.DisableAlign;
+  try
+    FLayoutBusy:=True;
+    try NeedDraft:=UpdatePreviewViewport; finally FLayoutBusy:=False; end;
+    if NeedDraft then begin UpdatePreviewCards(-1); LayoutCards(nil); end;
   finally Scroll.EnableAlign; end;
 end;
 
@@ -1496,10 +1631,10 @@ var Index,Offset:Integer; P:TPoint;
 begin
   if FPagedView<>nil then Exit;
   if PluginSourceActive then begin if Editor.CanFocus then Editor.SetFocus; Exit; end;
-  if not FReplayingAction then FDeferredClick:=Mouse.CursorPos;
-  if DeferInput(@CardClick,Sender) then Exit;
-  Index:=TControl(Sender).Tag;
-  P:=Cards[Index].Image.ScreenToClient(FDeferredClick);
+  Index:=TControl(Sender).Tag; P:=Mouse.CursorPos;
+  FinishInput;
+  if (Index<0) or (Index>High(Cards)) then Exit;
+  P:=PreviewImageAt(Index).ScreenToClient(P);
   Offset:=ParagraphHitOffset(Index,P);
   EquationMode:=True;
   if Index=ActiveBlock then
@@ -1534,6 +1669,7 @@ begin
     if Index>EmptyIndex then Dec(Index);
     BuildCards; SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedPosition);
   end;
+  PreviewImageAt(Index);
   Anchor:=Cards[Index].DocumentTop;
   if ActiveBlock>=0 then
   begin
@@ -1545,9 +1681,10 @@ begin
   FLoading:=True;
   try
     ActiveBlock:=Index;
-    Editor.Parent:=Cards[Index].Panel; Editor.Align:=alClient;
-    if Editor.Text<>Document.Blocks[Index] then begin Editor.Text:=Document.Blocks[Index]; Editor.ClearUndo; end;
-    if not FSwitchingDocument then Editor.ClearUndo;
+    if not EquationMode then begin
+      Editor.Parent:=Cards[Index].Panel; Editor.Align:=alClient;
+      LoadEditorText(Editor,Document.Blocks[Index],not FSwitchingDocument);
+    end;
     Cards[Index].Image.Visible:=False;
     Editor.Visible:=not EquationMode;
   finally FLoading:=False; end;
@@ -1563,9 +1700,9 @@ begin
 end;
 
 procedure TMainForm.SourceModeClick(Sender: TObject);
-var Index: Integer;
+var Index,Anchor,Focus:Integer;
 begin
-  if DeferInput(@SourceModeClick,Sender) then Exit;
+  FinishInput;
   if FSplitView<>nil then begin FFullSource.SourceEditor.SetFocus; Exit; end;
   if CurrentVisualEditor<>nil then CurrentVisualEditor.FinishVisualSource;
   if (FPagedView<>nil) and not PluginSourceActive then begin
@@ -1575,17 +1712,23 @@ begin
   end;
   if PluginSourceActive then begin ShowPluginSourceEditor; if Editor.CanFocus then Editor.SetFocus; Exit; end;
   if Document.PreambleOnly then begin EquationModeClick(nil); Exit; end;
+  if Editor.Visible then begin if Editor.CanFocus then Editor.SetFocus; Exit; end;
   FormulaEditor.FinishDefinitionEdit;
+  ReblockParagraph(0);
+  Anchor:=0; Focus:=0;
+  if (ActiveBlock>=0) and FormulaBox.Visible then FormulaEditor.GetSourceSelection(Anchor,Focus);
   ClearDocumentSelection;
   EquationMode := False; FPreambleEditing:=False;
   Index := ActiveBlock; if Index < 0 then Index := 0;
   ActiveBlock := -1; EditBlock(Index);
+  if Editor.Visible and (ActiveBlock>=0) then SetEditorSelection(Editor,Document.Blocks[ActiveBlock],Anchor,Focus);
   Ribbon.ActivePageIndex := 0;
 end;
 
 procedure TMainForm.EquationModeClick(Sender: TObject);
+var Anchor,Focus:Integer; WasSource,WasVisual:Boolean;
 begin
-  if DeferInput(@EquationModeClick,Sender) then Exit;
+  FinishInput;
   ExitSplitView;
   if (FPagedView<>nil) and not PluginSourceActive then begin
     FormulaEditor.SetParagraphSourceMode(False);
@@ -1593,6 +1736,10 @@ begin
     UpdateStatusBar; Exit;
   end;
   if PluginSourceActive then begin ShowPluginSourceEditor; Exit; end;
+  ReblockParagraph(0);
+  WasSource:=Editor.Visible and (ActiveBlock>=0);
+  WasVisual:=FormulaBox.Visible and (ActiveBlock>=0);
+  if WasSource then ReadEditorSelection(Editor,Anchor,Focus);
   EquationMode := True; FPreviewOnly:=False; FPreambleEditing:=False;
   if Document.PreambleOnly then begin
     LayoutCards(nil); FPreambleEditing:=True;
@@ -1600,37 +1747,24 @@ begin
     Exit;
   end;
   if ActiveBlock < 0 then EditBlock(0) else if not FormulaBox.Visible then LoadEquation;
-  FormulaEditor.SelectFormula(FormulaIndex);
+  if WasSource then FormulaEditor.SetSourceSelection(Anchor,Focus)
+  else if not WasVisual then FormulaEditor.SelectFormula(0);
   if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
 end;
 
 procedure TMainForm.LoadEquation;
-var I,SavedPosition,BeforeOffset:Integer; Directory,Declarations:string; SharedContext:TTeXContext;
+var SavedPosition:Integer; SharedContext:TTeXContext;
 begin
   if ActiveBlock<0 then Exit;
+  FreeAndNil(FSourceParagraph);
   SavedPosition:=Scroll.VertScrollBar.Position;
   Editor.Visible:=False;
-  FormulaSpans:=FindMath(Document.Blocks[ActiveBlock]);
-  FLoading:=True;
-  try
-    if EquationSelector.Showing then begin
-      EquationSelector.Items.Clear;
-      for I:=0 to High(FormulaSpans) do EquationSelector.Items.Add('Formula '+IntToStr(I+1));
-    end;
-    if FormulaIndex>High(FormulaSpans) then FormulaIndex:=0;
-    if (Length(FormulaSpans)>0) and EquationSelector.Showing then EquationSelector.ItemIndex:=FormulaIndex;
-  finally FLoading:=False; end;
   FormulaBox.Parent:=Cards[ActiveBlock].Panel;
   FormulaBox.Visible:=True;
-  Directory:=DocumentDirectory;
-  FormulaEditor.SetContext(FEffectivePreamble+FProjectBefore,Directory,Engine.Text,'',False);
-  Declarations:=''; BeforeOffset:=0; SharedContext:=nil;
-  for I:=0 to ActiveBlock-1 do begin
-    Declarations:=Declarations+Cards[I].Declarations; Inc(BeforeOffset,Length(Document.Blocks[I]));
-  end;
+  FormulaEditor.SetContext(FEffectivePreamble+FProjectBefore,DocumentDirectory,Engine.Text,'',False);
+  SharedContext:=nil;
   if (FSessions<>nil) and (FSessionIndex>=0) then SharedContext:=TOpenDocument(FSessions[FSessionIndex]).PreviewContext;
-  FormulaEditor.SetDocumentContext(Document.Blocks,ActiveBlock,SharedContext,Declarations,BeforeOffset);
-  FormulaEditor.SetFoldedRanges(FFoldedSources,Document.SourceOffset(ActiveBlock,0),Length(Document.Blocks[ActiveBlock]));
+  FormulaEditor.SetParagraphContext(Document,ActiveBlock,SharedContext,FFoldedSources);
   if Cards[ActiveBlock].SourceKey<>Trim(Document.Blocks[ActiveBlock]) then
     FormulaEditor.LoadParagraph(Document.Blocks[ActiveBlock],nil)
   else FormulaEditor.LoadParagraph(Document.Blocks[ActiveBlock],nil,
@@ -1638,40 +1772,12 @@ begin
   if Cards[ActiveBlock].SourceKey=Trim(Document.Blocks[ActiveBlock]) then
     FormulaEditor.SetGeneratedPreview(Cards[ActiveBlock].Image,Cards[ActiveBlock].LayoutXML,Cards[ActiveBlock].LayoutPage)
   else FormulaEditor.SetGeneratedPreview(nil);
-  if MacroSelector.Showing then begin
-    FLoading:=True;
-    try FormulaEditor.MacroNames(MacroSelector.Items); finally FLoading:=False; end;
-  end;
   Cards[ActiveBlock].Image.Visible:=False;
-  if Cards[ActiveBlock].Draft<>nil then begin Cards[ActiveBlock].Draft.Visible:=False; FormulaEditor.PreviewFrame:=Cards[ActiveBlock].Draft.PreviewFrame; end
-  else FormulaEditor.PreviewFrame:=0;
-  StatusText:='Visual editing · click text or mathematics · Source opens LaTeX manually';
-  RefreshFields; RefreshParagraphStyles(nil); LayoutCards(nil);
+  if Cards[ActiveBlock].Draft<>nil then Cards[ActiveBlock].Draft.Visible:=False;
+  FormulaEditor.PreviewFrame:=Cards[ActiveBlock].PreviewState;
+  StatusText:='Visual editing';
+  RefreshParagraphStyles(nil); LayoutCards(nil);
   SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedPosition);
-end;
-
-procedure TMainForm.EquationSelected(Sender: TObject);
-begin
-  if FLoading or (EquationSelector.ItemIndex<0) then Exit;
-  FormulaIndex:=EquationSelector.ItemIndex;
-  FormulaEditor.SelectFormula(FormulaIndex);
-  if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
-end;
-
-procedure TMainForm.RefreshFields(Force:Boolean);
-begin
-  { These legacy selectors also supply navigation menus. Populate hidden
-    native list models only when the corresponding menu is opened. }
-  if not Force and not FieldSelector.Showing then Exit;
-  FLoading:=True;
-  try
-    if FFieldsRevision<>FormulaEditor.FieldsRevision then begin
-      FieldSelector.Items.BeginUpdate;
-      try FormulaEditor.FieldNames(FieldSelector.Items); finally FieldSelector.Items.EndUpdate; end;
-      FFieldsRevision:=FormulaEditor.FieldsRevision;
-    end;
-    FieldSelector.ItemIndex:=FormulaEditor.ActiveField;
-  finally FLoading:=False; end;
 end;
 
 procedure TMainForm.VisualSelectionChanged(Sender:TObject);
@@ -1689,7 +1795,7 @@ begin
   if FormulaEditor.FormulaSourceMode and not FormulaEditor.EditingSourcePreview then FormulaEditor.FormulaSourceMode:=False;
   if FormulaSourceButton<>nil then FormulaSourceButton.Down:=FormulaEditor.FormulaSourceMode;
   if FDocumentDragging or FormulaEditor.MouseSelecting then begin SyncFullSource; Exit; end;
-  RefreshFields; RefreshFontControls; UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle);
+  RefreshFontControls; UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle);
   UpdateContextTabs(FormulaEditor.MathActive,FormulaEditor.EditingTable or
     (Pos('\begin{table',FormulaEditor.CurrentFloatSource)=1),
     FormulaEditor.EditingTheorem,
@@ -1697,138 +1803,61 @@ begin
   SyncFullSource;
 end;
 
-procedure TMainForm.FieldSelected(Sender:TObject);
-begin
-  if not FLoading and (FieldSelector.ItemIndex>=0) then
-  begin
-    FormulaEditor.SelectField(FieldSelector.ItemIndex);
-    if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
-  end;
-end;
-
-procedure TMainForm.MacroSelected(Sender:TObject);
-begin
-  if FLoading or (MacroSelector.ItemIndex<0) or not BodyEditing then Exit;
-  if DeferInput(@MacroSelected,Sender) then Exit;
-  FormulaEditor.InsertCommand(FormulaEditor.MacroTemplate(MacroSelector.Text));
-  MacroSelector.ItemIndex:=-1;
-  if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
-end;
-
-procedure TMainForm.TemplateSelected(Sender:TObject);
+procedure TMainForm.InsertEquationTemplate(Index:Integer);
 var K:TMathKind;
 begin
-  if FLoading or (TemplateSelector.ItemIndex<0) then Exit;
-  if DeferInput(@TemplateSelected,Sender) then Exit;
-  if not FormulaBox.Visible then EquationModeClick(nil);
-  if not FormulaBox.Visible then Exit;
-  case TemplateSelector.ItemIndex of
+  FinishInput;
+  if not BodyEditing then EquationModeClick(nil);
+  if not BodyEditing then Exit;
+  case Index of
     0: K:=mkIndexedRoot; 1: K:=mkMatrix; 2: K:=mkCases; 3: K:=mkAligned;
     4: K:=mkBinomial; 5: K:=mkAccent;
     else K:=mkRaw;
   end;
   if K<>mkRaw then FormulaEditor.InsertStructure(K)
-  else case TemplateSelector.ItemIndex of
+  else case Index of
     6:FormulaEditor.InsertTeX('\sum_{n=1}^{\infty} a_n');
     7:FormulaEditor.InsertTeX('\int_a^b f(x)\,dx');
     else FormulaEditor.InsertTeX('\lim_{x\to 0} f(x)');
   end;
-  TemplateSelector.ItemIndex:=-1;
-  if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
 end;
 
-procedure TMainForm.SyncLabelReferences(const Before,After:string);
-var OldKeys,NewKeys:TStringList; J,Caret,Anchor,Dummy:Integer; S:string; SourceMode:Boolean;
+procedure TMainForm.UpdateParagraph(const Value:string);
+var Caret,Anchor:Integer; S:string;
 begin
-  SourceMode:=Editor.Visible;
-  Document.Blocks[ActiveBlock]:=After; OldKeys:=TStringList.Create; NewKeys:=TStringList.Create;
+  if Editor.Visible then ReadEditorSelection(Editor,Anchor,Caret)
+  else FormulaEditor.GetSourceSelection(Anchor,Caret);
+  if not Document.EditParagraph(ActiveBlock,Value,Anchor,Caret) then Exit;
+  S:=Document.Blocks[ActiveBlock];
+  if S=Value then Exit;
+  FLoading:=True;
   try
-    ChangedLabels(Before,After,OldKeys,NewKeys);
-    if SourceMode then begin
-      Caret:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]);
-      Anchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]);
-      if Anchor=Caret then Anchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockEnd]);
-    end else FormulaEditor.GetSourceSelection(Anchor,Caret);
-    if OldKeys.Count>0 then begin
-      Dummy:=0; Document.Preamble:=RenameReferenceKeys(Document.Preamble,OldKeys,NewKeys,Dummy);
-      Dummy:=0; Document.Ending:=RenameReferenceKeys(Document.Ending,OldKeys,NewKeys,Dummy);
-      for J:=0 to Document.Blocks.Count-1 do begin
-        S:=Document.Blocks[J]; Dummy:=0; if J=ActiveBlock then Dummy:=Caret;
-        Document.Blocks[J]:=RenameReferenceKeys(S,OldKeys,NewKeys,Dummy);
-        if J=ActiveBlock then begin Caret:=Dummy; RenameReferenceKeys(S,OldKeys,NewKeys,Anchor); end;
-      end;
+    if Editor.Visible then ReplaceEditorText(Editor,Value,S,Anchor,Caret)
+    else begin
+      FormulaEditor.ReplaceSource(S,Caret); FormulaEditor.SetSourceSelection(Anchor,Caret);
     end;
-    S:=Document.Blocks[ActiveBlock];
-    if SourceMode then begin
-      if S<>Editor.Text then begin
-        FLoading:=True; Editor.BeginUndoBlock;
-        try Editor.SelectAll; Editor.SelText:=S; Editor.BlockBegin:=BytePoint(S,Anchor);
-          Editor.BlockEnd:=BytePoint(S,Caret); Editor.LogicalCaretXY:=BytePoint(S,Caret);
-        finally Editor.EndUndoBlock; FLoading:=False; end;
-      end;
-    end else if S<>FormulaEditor.Formula then begin
-      FLoading:=True; try FormulaEditor.ReplaceSource(S,Caret); FormulaEditor.SetSourceSelection(Anchor,Caret); finally FLoading:=False; end;
-    end;
-  finally NewKeys.Free; OldKeys.Free; end;
+  finally FLoading:=False; end;
 end;
 
 procedure TMainForm.FormulaChanged(Sender: TObject);
-var I:Integer;
 begin
   if FPagedView<>nil then Exit;
   if FLoading or FRestoringHistory or (ActiveBlock<0) then Exit;
   if Document.Blocks[ActiveBlock]=FormulaEditor.Formula then Exit;
+  if not FormulaEditor.WordEditPending then QueueReblock;
   ClearDocumentSelection;
   if not FormulaEditor.FormattingSource then RecordVisualEdit(FormulaEditor.EditCaretBefore);
-  SyncLabelReferences(Document.Blocks[ActiveBlock],FormulaEditor.Formula);
-  FormulaSpans:=FindMath(Document.Blocks[ActiveBlock]);
-  FLoading:=True;
-  try
-    Editor.Text:=Document.Blocks[ActiveBlock];
-    if EquationSelector.Showing then begin
-      EquationSelector.Items.Clear;
-      for I:=0 to High(FormulaSpans) do EquationSelector.Items.Add('Formula '+IntToStr(I+1));
-    end;
-  finally FLoading:=False; end;
-  RefreshFields; UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle);
+  UpdateParagraph(FormulaEditor.Formula);
+  UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle);
   if (CommandsTab<>nil) and (CommandsTab.TabVisible or FormulaEditor.EditingDefinition) then
     UpdateContextTabs(FormulaEditor.MathActive,FormulaEditor.EditingTable,FormulaEditor.EditingTheorem,False);
   Modified:=True; UpdateTitle; QueuePreview(True);
-  if not FReblockQueued then
-  begin FReblockQueued:=True; Application.QueueAsyncCall(@ReblockVisual,0); end;
-  SyncFullSource;
 end;
 
-procedure TMainForm.ReblockVisual(Data:PtrInt);
-var Parts:TTeXDocument; Index,Target,Offset,I,SavedScroll:Integer;
-begin
-  if not FReblockQueued or FRestoringHistory then Exit;
-  SavedScroll:=Scroll.VertScrollBar.Position;
-  FReblockQueued:=False;
-  if FLoading or not FormulaBox.Visible or (ActiveBlock<0) then Exit;
-  Parts:=TTeXDocument.Create;
-  try
-    Parts.Parse(Document.Blocks[ActiveBlock]);
-    if (Parts.Preamble<>'') or (Parts.Ending<>'') or (Parts.Blocks.Count<2) then Exit;
-    Offset:=FormulaEditor.SourceCaret; Target:=0;
-    while (Target<Parts.Blocks.Count-1) and (Offset>=Length(Parts.Blocks[Target])) do
-    begin Dec(Offset,Length(Parts.Blocks[Target])); Inc(Target); end;
-    Index:=ActiveBlock; Document.Blocks[Index]:=Parts.Blocks[0];
-    for I:=1 to Parts.Blocks.Count-1 do Document.Blocks.Insert(Index+I,Parts.Blocks[I]);
-    BuildCards; EditBlock(Index+Target); FormulaEditor.SetSourceCaret(Offset); SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedScroll); QueuePreview;
-  finally Parts.Free; end;
-end;
-
-procedure TMainForm.EquationActionsClick(Sender:TObject);
-var P:TPoint;
-begin
-  P:=EquationActionsButton.ClientToScreen(Point(0,EquationActionsButton.Height));
-  EquationActionsPopup.PopUp(P.X,P.Y);
-end;
 procedure TMainForm.EquationActionClick(Sender:TObject);
 var ActionKind,Index:Integer;
 begin
-  if DeferInput(@EquationActionClick,Sender) then Exit;
+  FinishInput;
   if not BodyEditing then EquationModeClick(nil);
   if not BodyEditing then Exit;
   ActionKind:=TComponent(Sender).Tag div 100; Index:=TComponent(Sender).Tag mod 100;
@@ -1842,7 +1871,7 @@ begin
 end;
 procedure TMainForm.InsertEquationClick(Sender: TObject);
 begin
-  if DeferInput(@InsertEquationClick,Sender) then Exit;
+  FinishInput;
   if not FormulaBox.Visible then EquationModeClick(nil);
   if FormulaBox.Visible then
   begin
@@ -1853,31 +1882,31 @@ end;
 
 procedure TMainForm.StructureClick(Sender: TObject);
 begin
-  if DeferInput(@StructureClick,Sender) then Exit;
+  FinishInput;
   if not BodyEditing then EquationModeClick(nil);
   if BodyEditing then FormulaEditor.InsertStructure(TMathKind(TComponent(Sender).Tag));
   if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
 end;
 
 procedure TMainForm.SymbolClick(Sender: TObject);
-const Symbols:array[0..5] of string=('\alpha','\beta','\pi','\sum','\int','\infty');
 var Index:Integer;
 begin
-  if DeferInput(@SymbolClick,Sender) then Exit;
+  FinishInput;
   if not BodyEditing then EquationModeClick(nil);
   Index:=TComponent(Sender).Tag;
-  if BodyEditing and (Index>=Low(Symbols)) and (Index<=High(Symbols)) then
-    FormulaEditor.InsertTeX(Symbols[Index]);
+  if BodyEditing and (Index>=Low(QuickSymbols)) and (Index<=High(QuickSymbols)) then
+    FormulaEditor.InsertTeX(QuickSymbols[Index]);
   if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
 end;
 
 procedure TMainForm.FormatClick(Sender: TObject);
-var Command,Value,AllText:string; A,B,PrefixLength,SavedScroll:Integer; SelStart,SelEnd:TPoint;
+var Command,Value,AllText:string; A,B,PrefixLength,SavedScroll:Integer;
 begin
-  if DeferInput(@FormatClick,Sender) then Exit;
+  FinishInput;
   SavedScroll:=Scroll.VertScrollBar.Position;
   try
-  case TComponent(Sender).Tag of
+  Command:=MenuTextStyle(Sender);
+  if Command='' then case TComponent(Sender).Tag of
     0:Command:='\textbf'; 1:Command:='\textit'; 2:Command:='\section';
     3:Command:='\subsection'; 4:Command:='\subsubsection';
     5:Command:='\section*'; 6:Command:='\subsection*'; 8:Command:=''; else Command:='\subsubsection*';
@@ -1901,17 +1930,16 @@ begin
     end
     else
     begin
-      SelStart:=Editor.BlockBegin; SelEnd:=Editor.BlockEnd;
-      A:=Length(Editor.TextBetweenPoints[Point(1,1),SelStart]); B:=Length(Editor.TextBetweenPoints[Point(1,1),SelEnd]);
+      EditorSelectionRange(Editor,A,B);
       AllText:=Editor.Text; Value:=Editor.SelText; PrefixLength:=Length(Command)+1;
       if (A>=PrefixLength) and (Copy(AllText,A-PrefixLength+1,PrefixLength)=Command+'{') and (Copy(AllText,B+1,1)='}') then
       begin
-        Editor.BlockBegin:=BytePoint(AllText,A-PrefixLength); Editor.BlockEnd:=BytePoint(AllText,B+1);
+        SetEditorSelection(Editor,AllText,A-PrefixLength,B+1);
         Editor.SelText:=Value; Dec(A,PrefixLength);
       end else begin
         if Value='' then Value:='Text'; Editor.SelText:=Command+'{'+Value+'}'; Inc(A,PrefixLength);
       end;
-      Editor.BlockBegin:=BytePoint(Editor.Text,A); Editor.BlockEnd:=BytePoint(Editor.Text,A+Length(Value));
+      SetEditorSelection(Editor,Editor.Text,A,A+Length(Value));
       SourceSelectionChanged(Editor,[]);
     end;
     Editor.SetFocus;
@@ -1926,12 +1954,6 @@ begin
   finally SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedScroll); end;
 end;
 
-procedure TMainForm.HeadingClick(Sender:TObject);
-var P:TPoint;
-begin
-  P:=HomeTextHeadingButton.ClientToScreen(Point(0,HomeTextHeadingButton.Height));
-  HeadingPopup.PopUp(P.X,P.Y);
-end;
 procedure TMainForm.SourceWrapClick(Sender:TObject);
 var OldEditor,NewEditor:TSynEdit;
     Caret,SelBegin,SelEnd:TPoint; SavedTop:Integer; WasFocused,WasLoading:Boolean;
@@ -1961,8 +1983,7 @@ begin
     NewEditor.Gutter.Width:=OldEditor.Gutter.Width;
     NewEditor.TabWidth:=OldEditor.TabWidth;
     NewEditor.Keystrokes.Assign(OldEditor.Keystrokes); NewEditor.ReadOnly:=OldEditor.ReadOnly;
-    if NewEditor.Text<>OldEditor.Text then
-    begin NewEditor.Text:=OldEditor.Text; NewEditor.ClearUndo; end;
+    LoadEditorText(NewEditor,OldEditor.Text);
     NewEditor.OnChange:=@EditorChanged; NewEditor.OnKeyDown:=@EditorKeyDown; NewEditor.OnMouseDown:=@SourceMouseDown;
     NewEditor.OnProcessCommand:=@SourceCommandBefore; NewEditor.OnCommandProcessed:=@SourceCommandAfter; NewEditor.OnStatusChange:=@SourceSelectionChanged;
     SetMenuChecked(SourceWrapMenuItem,NewEditor=WrappedEditor);
@@ -1980,63 +2001,93 @@ begin
 end;
 
 procedure TMainForm.RecordVisualEdit(Caret:Integer);
+var Index:Integer;
 begin
   if FRestoringHistory then Exit;
-  if Caret<0 then begin
-    if FPreambleEditing then Caret:=FPreambleFields.SourceOffset(PreambleEditor.SourceCaret)
+  Index:=ActiveBlock;
+  if FPagedView<>nil then Index:=FPagedView.EditingBlock;
+  if FPreambleEditing then begin
+    Index:=-2;
+    if Caret<0 then Caret:=FPreambleFields.SourceOffset(PreambleEditor.SourceCaret);
+  end else if Caret<0 then begin
+    if Editor.Visible then Caret:=EditorPointOffset(Editor,Editor.LogicalCaretXY)
     else Caret:=FormulaEditor.SourceCaret;
   end;
-  if FPreambleEditing then FVisualUndo.Add(TDocumentSnapshot.Create(Document,-2,Caret))
-  else FVisualUndo.Add(TDocumentSnapshot.Create(Document,ActiveBlock,Caret));
-  if FVisualUndo.Count>100 then FVisualUndo.Delete(0);
-  FVisualRedo.Clear;
+  Document.History.Remember(Document,Index,Caret);
 end;
 
-procedure TMainForm.RestoreVisualEdit(Undoing:Boolean);
-var FromList,ToList:TObjectList; Snapshot:TDocumentSnapshot; Index:Integer;
+function TMainForm.HistorySource:TSynEdit;
 begin
-  if Undoing then begin FromList:=FVisualUndo; ToList:=FVisualRedo; end
-  else begin FromList:=FVisualRedo; ToList:=FVisualUndo; end;
-  if FromList.Count=0 then Exit;
-  if FPreambleEditing then ToList.Add(TDocumentSnapshot.Create(Document,-2,FPreambleFields.SourceOffset(PreambleEditor.SourceCaret)))
-  else ToList.Add(TDocumentSnapshot.Create(Document,ActiveBlock,FormulaEditor.SourceCaret));
-  Snapshot:=TDocumentSnapshot(FromList.Extract(FromList.Last));
+  if FSplitView<>nil then Exit(FFullSource.SourceEditor);
+  if Editor.Visible and not FPreambleEditing and (PluginSourceActive or Editor.CanUndo or Editor.CanRedo) then Exit(Editor);
+  Result:=nil;
+end;
+
+procedure TMainForm.NavigateHistory(Undoing:Boolean; Steps:Integer);
+var Index,Caret,I:Integer; Source:TSynEdit;
+begin
+  FinishInput;
+  Source:=HistorySource;
+  if Source<>nil then begin
+    for I:=1 to Steps do if Undoing then Source.Undo else Source.Redo;
+    UpdateHistoryControls; Exit;
+  end;
+  if FPagedView<>nil then begin
+    FPagedView.RestoreHistory(Undoing,Steps);
+    if Document.PreambleOnly then ContinuousViewClick(nil);
+    UpdateHistoryControls; Exit;
+  end;
+  if FPreambleEditing then begin
+    Index:=-2; Caret:=FPreambleFields.SourceOffset(PreambleEditor.SourceCaret);
+  end else begin
+    Index:=ActiveBlock;
+    if Editor.Visible then Caret:=EditorPointOffset(Editor,Editor.LogicalCaretXY)
+    else Caret:=FormulaEditor.SourceCaret;
+  end;
+  if not Document.History.Restore(Document,Undoing,Steps,Index,Caret) then Exit;
   FRestoringHistory:=True; FReblockQueued:=False; FPreambleRefreshDue:=0;
   try
     Inc(Revision); if Worker<>nil then Worker.Terminate;
-    Document.Blocks.Assign(Snapshot.Blocks); Document.Preamble:=Snapshot.Preamble; Document.Ending:=Snapshot.Ending;
-    Document.PreambleOnly:=Snapshot.PreambleOnly;
     if not Document.PreambleOnly and (Document.Blocks.Count=0) then Document.Blocks.Add('');
-    Index:=Max(0,Min(Snapshot.BlockIndex,Document.Blocks.Count-1));
     BuildCards;
-    if Document.PreambleOnly or (Snapshot.BlockIndex=-2) then begin
+    if Document.PreambleOnly or (Index=-2) then begin
       FPreviewOnly:=False; SetPreambleExpanded(True); LayoutCards(nil); FPreambleEditing:=True;
-      PreambleEditor.SetSourceCaret(Max(0,FPreambleFields.DisplayOffset(Snapshot.Caret)));
+      PreambleEditor.SetSourceCaret(Max(0,FPreambleFields.DisplayOffset(Caret)));
       if PreambleEditor.CanFocus then PreambleEditor.SetFocus;
-    end else begin EditBlock(Index); FormulaEditor.SetSourceCaret(Snapshot.Caret); end;
+    end else begin
+      EditBlock(EnsureRange(Index,0,Document.Blocks.Count-1));
+      if Editor.Visible then SetEditorSelection(Editor,Editor.Text,Caret,Caret)
+      else FormulaEditor.SetSourceCaret(Caret);
+    end;
     Modified:=True; UpdateTitle; QueuePreview;
-  finally FRestoringHistory:=False; Snapshot.Free; end;
+  finally FRestoringHistory:=False; end;
+  UpdateHistoryControls;
 end;
 
 procedure TMainForm.UndoClick(Sender: TObject);
 begin
-  if DeferInput(@UndoClick,Sender) then Exit;
-  if FSplitView<>nil then begin FFullSource.SourceEditor.Undo; Exit; end;
-  if FPagedView<>nil then begin FPagedView.Undo; Exit; end;
-  if Editor.Visible and not FPreambleEditing then Editor.Undo else RestoreVisualEdit(True);
+  if (FSearch<>nil) and FSearch.EditingField then TCustomEdit(ActiveControl).Undo
+  else NavigateHistory(True);
 end;
 
 procedure TMainForm.RedoClick(Sender: TObject);
 begin
-  if DeferInput(@RedoClick,Sender) then Exit;
-  if FSplitView<>nil then begin FFullSource.SourceEditor.Redo; Exit; end;
-  if FPagedView<>nil then begin FPagedView.RedoEdit; Exit; end;
-  if Editor.Visible and not FPreambleEditing then Editor.Redo else RestoreVisualEdit(False);
+  if (FSearch=nil) or not FSearch.EditingField then NavigateHistory(False);
 end;
 
 procedure TMainForm.ClipboardClick(Sender:TObject);
 var Handled:Boolean;
 begin
+  if ActiveControl is TCustomEdit then
+  begin
+    case TComponent(Sender).Tag of
+      VK_X:TCustomEdit(ActiveControl).CutToClipboard;
+      VK_C:TCustomEdit(ActiveControl).CopyToClipboard;
+      VK_V:TCustomEdit(ActiveControl).PasteFromClipboard;
+      VK_A:TCustomEdit(ActiveControl).SelectAll;
+    end;
+    Exit;
+  end;
   if FSplitView<>nil then begin
     case TComponent(Sender).Tag of
       VK_X:FFullSource.SourceEditor.CutToClipboard;
@@ -2054,17 +2105,7 @@ begin
     Handled:=False; DocumentKey(Self,TComponent(Sender).Tag,[ssCtrl],Handled);
     if Handled then Exit;
   end;
-  if ActiveControl is TCustomEdit then
-  begin
-    case TComponent(Sender).Tag of
-      VK_X:TCustomEdit(ActiveControl).CutToClipboard;
-      VK_C:TCustomEdit(ActiveControl).CopyToClipboard;
-      VK_V:TCustomEdit(ActiveControl).PasteFromClipboard;
-      VK_A:TCustomEdit(ActiveControl).SelectAll;
-    end;
-    Exit;
-  end;
-  if DeferInput(@ClipboardClick,Sender) then Exit;
+  FinishInput;
   if Editor.Visible then
     case TComponent(Sender).Tag of
       VK_X:Editor.CommandProcessor(ecCut,'',nil);
@@ -2078,67 +2119,98 @@ end;
 procedure TMainForm.ExitClick(Sender:TObject);
 begin Close; end;
 
-function TMainForm.MenuSelector(Kind:Integer):TComboBox;
+function TMainForm.SelectorEntries(Kind:Integer; Entries:TStrings):Integer;
+const Templates:array[0..8] of string=('Indexed root','Matrix (2 × 2)','Piecewise cases',
+  'Aligned equations','Binomial','Accent','Sum with limits','Integral with limits','Limit');
+var I:Integer; S:string;
 begin
+  Result:=-1;
+  if (Kind in [0,1,3]) and not BodyEditing then Exit;
   case Kind of
-    0:Result:=EquationSelector;
-    1:Result:=FieldSelector;
-    2:Result:=TemplateSelector;
-    3:Result:=MacroSelector;
-    else Result:=Engine;
+    0:Result:=FormulaEditor.FormulaNames(Entries);
+    1:begin FormulaEditor.FieldNames(Entries); Result:=FormulaEditor.ActiveField; end;
+    2:for S in Templates do Entries.Add(S);
+    3:FormulaEditor.MacroNames(Entries,True);
+    4:begin
+      for I:=0 to Engine.Items.Count-1 do Entries.Add(Engine.Items[I]);
+      Result:=Engine.ItemIndex;
+    end;
+  end;
+  if not (Kind in [0,1]) then Exit;
+  for I:=0 to Entries.Count-1 do begin
+    S:=Entries[I];
+    if Length(S)>160 then S:=UTF8Copy(S,1,150)+'…';
+    S:=StringReplace(S,#13,'',[rfReplaceAll]);
+    S:=StringReplace(S,#10,' ',[rfReplaceAll]);
+    Entries[I]:=StringReplace(S,#9,' ',[rfReplaceAll]);
   end;
 end;
 
 procedure TMainForm.PopulateSelectorMenu(Sender:TObject);
-var MenuGroup,Item:TMenuItem; Selector:TComboBox; I:Integer;
+var MenuGroup,Item:TMenuItem; Entries:TStringList; I,Current,First,Kind:Integer;
 begin
-  MenuGroup:=TMenuItem(Sender); Selector:=MenuSelector(MenuGroup.Tag);
-  if BodyEditing then begin
-    if (FPagedView<>nil) and (MenuGroup.Tag=0) then FormulaSpans:=FindMath(FormulaEditor.Formula);
-    if MenuGroup.Tag=1 then RefreshFields(True);
-    if MenuGroup.Tag in [0,3] then begin
-      FLoading:=True; Selector.Items.BeginUpdate;
-      try
-        if MenuGroup.Tag=3 then FormulaEditor.MacroNames(Selector.Items)
-        else begin
-          Selector.Items.Clear;
-          for I:=0 to High(FormulaSpans) do Selector.Items.Add('Formula '+IntToStr(I+1));
-          if Length(FormulaSpans)>0 then Selector.ItemIndex:=FormulaIndex;
-        end;
-      finally Selector.Items.EndUpdate; FLoading:=False; end;
+  MenuGroup:=TMenuItem(Sender); Kind:=MenuGroup.Tag; Entries:=TStringList.Create;
+  try
+    Current:=SelectorEntries(Kind,Entries); MenuGroup.Clear;
+    if Entries.Count=0 then begin
+      Item:=TMenuItem.Create(MenuGroup); Item.Caption:='(No items available)';
+      Item.Enabled:=False; MenuGroup.Add(Item); Exit;
     end;
-  end;
-  MenuGroup.Clear;
-  if (Selector.Items.Count=0) or
-     ((MenuGroup.Tag in [0,1,3]) and not BodyEditing) then
-  begin
-    Item:=TMenuItem.Create(Self); Item.Caption:='(No items available)';
-    Item.Enabled:=False; MenuGroup.Add(Item); Exit;
-  end;
-  for I:=0 to Selector.Items.Count-1 do
-  begin
-    Item:=TMenuItem.Create(Self);
-    Item.Caption:=StringReplace(Selector.Items[I],'&','&&',[rfReplaceAll]);
-    Item.Tag:=I; Item.OnClick:=@SelectorMenuClick;
-    if MenuGroup.Tag in [0,1,4] then
-    begin Item.RadioItem:=True; SetMenuChecked(Item,I=Selector.ItemIndex); end;
-    MenuGroup.Add(Item);
-  end;
+    First:=EnsureRange(Current-MenuEntryLimit div 2,0,Max(0,Entries.Count-MenuEntryLimit));
+    for I:=First to Min(Entries.Count,First+MenuEntryLimit)-1 do begin
+      Item:=TMenuItem.Create(MenuGroup);
+      Item.Caption:=StringReplace(UTF8Copy(Entries[I],1,64),'&','&&',[rfReplaceAll]);
+      if UTF8Length(Entries[I])>64 then Item.Caption:=Item.Caption+'…';
+      if Kind=3 then Item.Hint:=Entries[I];
+      Item.Tag:=I; Item.OnClick:=@SelectorMenuClick;
+      if Kind in [0,1,4] then begin Item.RadioItem:=True; SetMenuChecked(Item,I=Current); end;
+      MenuGroup.Add(Item);
+    end;
+    if Entries.Count>MenuEntryLimit then begin
+      Item:=TMenuItem.Create(MenuGroup); Item.Caption:='-'; MenuGroup.Add(Item);
+      Item:=TMenuItem.Create(MenuGroup); Item.Caption:=Format('Search all %d…',[Entries.Count]);
+      Item.Tag:=-1; Item.OnClick:=@SelectorMenuClick; MenuGroup.Add(Item);
+    end;
+  finally Entries.Free; end;
+end;
+
+function TMainForm.SearchEntry(const Title:string; Entries:TStrings; Current:Integer):Integer;
+var Picker:TCommandSearchForm;
+begin
+  Picker:=TCommandSearchForm.Create(Self);
+  try Result:=Picker.Choose(Title,Entries,Current);
+  finally Picker.Free; end;
 end;
 
 procedure TMainForm.SelectorMenuClick(Sender:TObject);
-var Item:TMenuItem; Selector:TComboBox;
+var Item:TMenuItem; Kind,Index,Current:Integer; Value:string;
+    Entries:TStringList;
 begin
-  Item:=TMenuItem(Sender); Selector:=MenuSelector(Item.Parent.Tag);
-  Selector.ItemIndex:=Item.Tag;
-  case Item.Parent.Tag of
-    0:EquationSelected(Selector);
-    1:FieldSelected(Selector);
-    2:TemplateSelected(Selector);
-    3:MacroSelected(Selector);
-    4:EngineChanged(Selector);
+  if FLoading then Exit;
+  Item:=TMenuItem(Sender); Kind:=Item.Parent.Tag; Index:=Item.Tag; Value:=Item.Hint;
+  if (Kind in [0,1,3]) and not BodyEditing then Exit;
+  if Index<0 then begin
+    Entries:=TStringList.Create;
+    try
+      Current:=SelectorEntries(Kind,Entries);
+      Index:=SearchEntry(StringReplace(Item.Parent.Caption,'&','',[rfReplaceAll]),Entries,Current);
+      if Index<0 then Exit;
+      Value:=Entries[Index];
+    finally Entries.Free; end;
   end;
+  case Kind of
+    0:FormulaEditor.SelectFormula(Index);
+    1:FormulaEditor.SelectField(Index);
+    2:InsertEquationTemplate(Index);
+    3:begin FinishInput; FormulaEditor.InsertCommand(Value); end;
+    4:begin
+      if Index<Engine.Items.Count then begin Engine.ItemIndex:=Index; EngineChanged(Engine); end;
+      Exit;
+    end;
+  end;
+  if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
 end;
+
 
 function EndsParagraph(const S:string):Boolean;
 var P:Integer;
@@ -2156,92 +2228,85 @@ begin
     FPluginSourceDue:=GetTickCount64+150; Modified:=True; UpdateTitle; Exit;
   end;
   if FLoading or FRestoringHistory or (ActiveBlock < 0) then Exit;
-  FVisualUndo.Clear; FVisualRedo.Clear;
-  FReblockKeepEmpty:=not EndsParagraph(Document.Blocks[ActiveBlock]) and EndsParagraph(Editor.Text);
-  FSourceJoinNext:=EndsParagraph(Document.Blocks[ActiveBlock]) and not EndsParagraph(Editor.Text)
-    and (ActiveBlock<Document.Blocks.Count-1);
-  SyncLabelReferences(Document.Blocks[ActiveBlock],Editor.Text);
-  Modified := True;
-  UpdateTitle;
-  LayoutCards(nil);
-  QueuePreview;
-  if not FReblockQueued then
-  begin FReblockQueued:=True; Application.QueueAsyncCall(@ReblockSource,0); end;
-end;
-
-function BytePoint(const S:string; Offset:Integer):TPoint;
-var I:Integer;
-begin
-  Result:=Point(1,1);
-  for I:=1 to Min(Length(S),Offset) do
-    if S[I]=#10 then begin Inc(Result.Y); Result.X:=1; end
-    else if S[I]<>#13 then Inc(Result.X);
+  Document.History.Clear;
+  QueueReblock;
+  UpdateParagraph(Editor.Text);
+  Modified:=True; UpdateTitle; QueuePreview(True);
 end;
 
 procedure TMainForm.SourceCommandBefore(Sender:TObject; var Command:TSynEditorCommand; var AChar:TUTF8Char; Data:Pointer);
 begin
   if PluginSourceActive then begin FSourceUndoBlock:=False; Exit; end;
-  FSourceBeforeCommand:=Editor.Text;
   FSourceUndoBlock:=(Command>=ecEditCommandFirst) and (Command<=ecEditCommandLast) and
     (Command<>ecUndo) and (Command<>ecRedo);
-  if FSourceUndoBlock then Editor.BeginUndoBlock;
+  if FSourceUndoBlock then begin FSourceBeforeCommand:=Editor.Text; Editor.BeginUndoBlock; end;
 end;
 
 procedure TMainForm.SourceCommandAfter(Sender:TObject; var Command:TSynEditorCommand; var AChar:TUTF8Char; Data:Pointer);
-var Spans:TMathSpans; I:Integer; NewSource:string; P:TPoint;
+var Spans:TMathSpans; I,Removed:Integer; NewSource:string; P:TPoint;
 begin
   try
     if not FSourceUndoBlock then Exit;
-    NewSource:=Editor.Text; Spans:=FindMath(FSourceBeforeCommand);
+    NewSource:=Editor.Text; Removed:=Length(FSourceBeforeCommand)-Length(NewSource);
+    if (Removed<=0) or (Pos('$$',NewSource)=0) then Exit;
+    Spans:=FindMath(FSourceBeforeCommand);
     for I:=0 to High(Spans) do
       if not Spans[I].DisplayMath and (Spans[I].Environment='') and
          (Spans[I].Start>1) and (FSourceBeforeCommand[Spans[I].Start-1]='$') and
-         (Spans[I].Count>0) and
+         (Spans[I].Count=Removed) and
          (NewSource=Copy(FSourceBeforeCommand,1,Spans[I].Start-1)+
            Copy(FSourceBeforeCommand,Spans[I].Start+Spans[I].Count,MaxInt)) then
       begin
-        P:=BytePoint(NewSource,Spans[I].Start-1);
+        P:=SourceBytePoint(NewSource,Spans[I].Start-1);
         Editor.TextBetweenPoints[P,P]:=' ';
         Editor.LogicalCaretXY:=P;
         Break;
       end;
   finally
-    if FSourceUndoBlock then begin FSourceUndoBlock:=False; Editor.EndUndoBlock; end;
+    if FSourceUndoBlock then begin FSourceBeforeCommand:=''; FSourceUndoBlock:=False; Editor.EndUndoBlock; end;
   end;
 end;
 
-procedure TMainForm.ReblockSource(Data:PtrInt);
-var Parts:TTeXDocument; I,Index,Offset,Target:Integer;
+procedure TMainForm.QueueReblock;
 begin
-  FReblockQueued:=False;
-  if FLoading or not Editor.Visible or (ActiveBlock<0) then Exit;
-  if FSourceJoinNext and (ActiveBlock<Document.Blocks.Count-1) then
-  begin
-    FSourceJoinNext:=False;
-    Offset:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]);
-    Index:=ActiveBlock;
-    Document.Blocks[Index]:=Editor.Text+Document.Blocks[Index+1];
-    Document.Blocks.Delete(Index+1);
-    BuildCards; EditBlock(Index); Editor.LogicalCaretXY:=BytePoint(Editor.Text,Offset);
-    QueuePreview;
-  end;
+  if FReblockQueued and (FReblockIndex=ActiveBlock) then Exit;
+  FReblockIndex:=ActiveBlock;
+  FReblockHadBreak:=Editor.Visible and EndsParagraph(Document.Blocks[ActiveBlock]);
+  FReblockQueued:=True;
+  Application.QueueAsyncCall(@ReblockParagraph,0);
+end;
+
+procedure TMainForm.ReblockParagraph(Data:PtrInt);
+var Parts:TTeXDocument; I,Index,Offset,Target,Local,SavedScroll:Integer;
+    Content:string; SourceMode,HasBreak,JoinNext:Boolean;
+begin
+  if not FReblockQueued then Exit;
+  FReblockQueued:=False; Index:=ActiveBlock;
+  if FLoading or FRestoringHistory or (Index<0) or (Index<>FReblockIndex) or
+     (Index>=Document.Blocks.Count) or (not Editor.Visible and not FormulaBox.Visible) then Exit;
+  SourceMode:=Editor.Visible; Content:=Document.Blocks[Index];
+  HasBreak:=SourceMode and EndsParagraph(Content);
+  JoinNext:=SourceMode and FReblockHadBreak and not HasBreak and (Index<Document.Blocks.Count-1);
+  if JoinNext then Content:=Content+Document.Blocks[Index+1];
   Parts:=TTeXDocument.Create;
   try
-    Parts.Parse(Editor.Text);
-    if FReblockKeepEmpty and (Trim(Editor.Text)<>'') and EndsParagraph(Editor.Text) then Parts.Blocks.Add('');
-    if not FReblockKeepEmpty and (Parts.Blocks.Count>1) and (Parts.Blocks[Parts.Blocks.Count-1]='') then
-      Parts.Blocks.Delete(Parts.Blocks.Count-1);
-    FReblockKeepEmpty:=False;
-    if (Parts.Preamble<>'') or (Parts.Ending<>'') or (Parts.Blocks.Count<2) then Exit;
-    Offset:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]);
-    Target:=0;
-    while (Target<Parts.Blocks.Count-1) and (Offset>=Length(Parts.Blocks[Target])) do
-    begin Dec(Offset,Length(Parts.Blocks[Target])); Inc(Target); end;
-    Index:=ActiveBlock;
+    Parts.Parse(Content);
+    if (Parts.Preamble<>'') or (Parts.Ending<>'') then Exit;
+    if HasBreak and not FReblockHadBreak and (Trim(Content)<>'') then Parts.Blocks.Add('');
+    if not JoinNext and (Parts.Blocks.Count<2) then Exit;
+    if SourceMode then Offset:=EditorCaretOffset(Editor)
+    else Offset:=FormulaEditor.SourceCaret;
+    Parts.LocateOffset(Offset,Target,Local);
+    SavedScroll:=Scroll.VertScrollBar.Position;
+    if JoinNext then Document.Blocks.Delete(Index+1);
     Document.Blocks[Index]:=Parts.Blocks[0];
     for I:=1 to Parts.Blocks.Count-1 do Document.Blocks.Insert(Index+I,Parts.Blocks[I]);
     BuildCards; EditBlock(Index+Target);
-    Editor.LogicalCaretXY:=BytePoint(Editor.Text,Offset);
+    if SourceMode then Editor.LogicalCaretXY:=SourceBytePoint(Document.Blocks[ActiveBlock],Local)
+    else begin
+      FormulaEditor.SetSourceCaret(Local);
+      SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedScroll);
+    end;
     QueuePreview;
   finally Parts.Free; end;
 end;
@@ -2324,13 +2389,13 @@ begin
     not Document.PreambleOnly and CompilableTeXDocument(FEffectivePreamble) and not BeamerSettings(FEffectivePreamble).Enabled;
 end;
 procedure TMainForm.QueuePreview(LocalEdit:Boolean; CompileNow:Boolean);
-var Body,NewPreamble,Directory:string; I,Anchor,Focus:Integer;
+var NewPreamble,Directory:string; Anchor,Focus,LeftGutter:Integer;
 begin
   if not SyncLinkedSource then Exit;
   FManualPreview:=CompileNow;
   if FSplitView<>nil then begin
     FDocumentRefreshDue:=0; Pending:=False;
-    if FFullSource.SourceEditor.Text<>Document.Source then begin
+    if FFullSource.SourceText<>Document.Source then begin
       FFullSource.Selection(Anchor,Focus); FFullSource.LoadSource(Document.Source,Anchor,Focus);
     end;
     FSplitView.Changed; Exit;
@@ -2341,8 +2406,7 @@ begin
     RefreshProjectContext; UpdatePreviewCards(1); LayoutCards(nil); Exit;
   end;
   if FPagedView<>nil then begin
-    FDocumentRefreshDue:=0; Body:=''; for I:=0 to Document.Blocks.Count-1 do Body:=Body+Document.Blocks[I];
-    NewPreamble:=SyncDocumentPackages(Body);
+    FDocumentRefreshDue:=0; NewPreamble:=SyncDocumentPackages;
     if NewPreamble<>Document.Preamble then begin Document.Preamble:=NewPreamble; Modified:=True; Inc(Revision); RefreshProjectContext; UpdateTitle; end;
     FPagedView.UpdatePreamble(Document.Preamble,Engine.Text); Exit;
   end;
@@ -2351,12 +2415,21 @@ begin
     Inc(Revision); Pending:=FPermanentAvailable; Due:=GetTickCount64+1200;
     FDocumentRefreshDue:=GetTickCount64+120;
     if Worker<>nil then Worker.Terminate;
-    if ActiveBlock>=0 then begin Cards[ActiveBlock].PreviewState:=Ord(FPermanentAvailable); FormulaEditor.PreviewFrame:=Cards[ActiveBlock].PreviewState; end;
-    LayoutCards(nil); SyncFullSource; Exit;
+    if ActiveBlock>=0 then begin
+      Cards[ActiveBlock].PreviewState:=Ord(FPermanentAvailable);
+      if FormulaBox.Visible then FormulaEditor.PreviewFrame:=Cards[ActiveBlock].PreviewState;
+    end;
+    { An ordinary keystroke rarely changes the card bounds. Keep the other
+      paragraphs and the scroll range intact while the editor still fits. }
+    LeftGutter:=FormulaEditor.MarginLeft;
+    if (ActiveBlock<0) or not FormulaBox.Visible or
+       (FormulaEditor.PreferredHeight<>FormulaBox.Height) or
+       (FormulaEditor.PreferredWidth<>FormulaBox.Width) or (LeftGutter<>FormulaEditor.MarginLeft) then
+      LayoutCards(nil);
+    SyncFullSource; Exit;
   end;
   FDocumentRefreshDue:=0;
-  Body:=''; for I:=0 to Document.Blocks.Count-1 do Body:=Body+Document.Blocks[I];
-  NewPreamble:=SyncDocumentPackages(Body);
+  NewPreamble:=SyncDocumentPackages;
   if NewPreamble<>Document.Preamble then begin
     Document.Preamble:=NewPreamble; Modified:=True; UpdateTitle;
     Directory:=DocumentDirectory;
@@ -2369,29 +2442,53 @@ begin
   Due := GetTickCount64 + 1200;
   if Assigned(Worker) then Worker.Terminate;
   NotifyProjectChanged; RefreshPreambleEditor; UpdateSourceFonts; UpdatePreviewCards(1); LayoutCards(nil);
-  if FPermanentAvailable then StatusText := 'Preview pending · click a paragraph to edit · Esc returns to preview'
-  else if BeamerSettings(FEffectivePreamble).Enabled then StatusText:='Presentation · continuous layout shows all overlays · page layout shows slides'
-  else if Document.PreambleOnly then StatusText:='Preamble source · edit this file in the gray box'
-  else if not FRealtimeCompile or not FCompilerAvailable then StatusText:='Native instant preview · background LaTeX compilation is off'
+  if FPermanentAvailable then StatusText := 'Preview pending'
+  else if BeamerSettings(FEffectivePreamble).Enabled then StatusText:='Presentation · all overlays'
+  else if Document.PreambleOnly then StatusText:='Preamble source'
+  else if not FRealtimeCompile or not FCompilerAvailable then StatusText:='Native instant preview'
   else StatusText:='Source fragment · instant preview';
   SyncFullSource;
 end;
 
-function TMainForm.DeferInput(Callback:TNotifyEvent; Sender:TObject):Boolean;
+procedure TMainForm.FinishInput;
+var Visual:TMathEditor;
 begin
-  if Assigned(FormulaEditor) then FormulaEditor.FinishCommand(False);
-  Result:=Assigned(FormulaEditor) and BodyEditing and FormulaEditor.InputPending;
-  if not Result then Exit;
-  FDeferredAction:=Callback; FDeferredSender:=Sender;
-  StatusText:='Finishing the typed edit before continuing...';
+  Visual:=CurrentVisualEditor;
+  if Visual<>nil then Visual.FinishCommand(False);
 end;
 
-procedure TMainForm.CloseAfterInput(Sender:TObject);
-begin Close; end;
+procedure TMainForm.RefreshMeasuredPreviews(Diagrams:Boolean);
+var Anchor:TPreviewAnchor; I:Integer;
+  procedure RefreshDraft(Target:TMathEditor);
+  begin
+    if Target=nil then Exit;
+    if Diagrams then begin
+      if not Target.HasDiagramPreview then Exit;
+    end else if not (HasPageReferences(Target.Formula) or GeneratedBlock(Target.Formula)) then Exit;
+    Target.RefreshPreview;
+  end;
+begin
+  Anchor:=CapturePreviewAnchor;
+  if FormulaBox.Visible then RefreshDraft(FormulaEditor);
+  for I:=0 to High(Cards) do RefreshDraft(Cards[I].Draft);
+  LayoutPreview(@Anchor);
+end;
+
+procedure TMainForm.MeasurePagesOnIdle(Sender:TObject; var Done:Boolean);
+var Context:TTeXContext;
+begin
+  if FLoading or FTickBusy or FLayoutBusy or FDocumentDragging or (FDocumentRefreshDue<>0) or
+     (FPagedView<>nil) or (FSplitView<>nil) or (FSessionIndex<0) or (FSessionIndex>=FSessions.Count) then Exit;
+  Context:=TOpenDocument(FSessions[FSessionIndex]).PreviewContext;
+  if (Context=nil) or (Context.NativePageJob=nil) or FormulaEditor.MouseSelecting then Exit;
+  if GetTickCount64<FMeasurePagesAfter then Exit;
+  if AdvanceNativePages(Context,GetTickCount64+8) then RefreshMeasuredPreviews(False)
+  else Done:=False;
+end;
 
 procedure TMainForm.Tick(Sender: TObject);
-var I: Integer; Directory: string; Callback:TNotifyEvent; ActionSender:TObject;
-var Anchor:TPreviewAnchor;
+var Directory: string;
+    Viewport:TScrollBox; ScrollPosition:TPoint;
 begin
   if FTickBusy or (csDestroying in ComponentState) then Exit;
   FTickBusy:=True;
@@ -2399,13 +2496,21 @@ begin
   FPreviewLayoutDeadline:=GetTickCount64+12;
   if (FPluginSourceDue<>0) and (GetTickCount64>=FPluginSourceDue) then RefreshPluginSource;
   if RefreshSystemAppearance then ApplyAppearance;
-  if (FDocumentRefreshDue<>0) and (GetTickCount64>=FDocumentRefreshDue) then QueuePreview;
-  TrimNativeTeXFaces; CompletePDF; UpdateStatusBar;
+  if (FDocumentRefreshDue<>0) and (GetTickCount64>=FDocumentRefreshDue) then begin
+    if (FPagedView<>nil) and Document.PreambleOnly and not PluginSourceActive then ContinuousViewClick(nil)
+    else QueuePreview;
+  end;
+  TrimTeXGlyphs; CompletePDF; UpdateStatusBar;
+  if FPagedView<>nil then Viewport:=FPagedView.ScrollBox else Viewport:=Scroll;
+  ScrollPosition:=Point(Viewport.HorzScrollBar.Position,Viewport.VertScrollBar.Position);
+  if ScrollPosition<>FLastPreviewScroll then FMeasurePagesAfter:=GetTickCount64+90;
+  MaintainTeXFileSearch((FSplitView=nil) and (ScrollPosition<>FLastPreviewScroll));
+  FLastPreviewScroll:=ScrollPosition;
   if (FNavigationRevision<>Revision) and FNavigation.Visible and
     ((FSplitView=nil) or not FSplitView.Busy) then begin RefreshNavigation; FNavigationRevision:=Revision; end;
   if FSplitView<>nil then Exit;
   TrimPreviewCaches;
-  if (GetTickCount64>=FMemoryTrimDue) and not FDocumentDragging and not FormulaEditor.InputPending then begin
+  if (GetTickCount64>=FMemoryTrimDue) and not FDocumentDragging then begin
     ReleaseUnusedNativeMemory; FMemoryTrimDue:=GetTickCount64+5000;
   end;
   if (FPreambleRefreshDue<>0) and (GetTickCount64>=FPreambleRefreshDue) then begin
@@ -2414,16 +2519,11 @@ begin
   end;
   PumpDiagramPreviews;
   if (FDiagramRevision<>DiagramPreviewRevision) and not FDocumentDragging and not FormulaEditor.MouseSelecting then begin
-    FDiagramRevision:=DiagramPreviewRevision; Anchor:=CapturePreviewAnchor;
-    if FormulaEditor.HasDiagramPreview then FormulaEditor.RefreshDiagramPreview;
-    for I:=0 to High(Cards) do if (Cards[I].Draft<>nil) and
-      Cards[I].Draft.HasDiagramPreview then Cards[I].Draft.RefreshDiagramPreview;
-    LayoutCards(nil); RestorePreviewAnchor(Anchor);
+    FDiagramRevision:=DiagramPreviewRevision; RefreshMeasuredPreviews(True);
   end;
   if Assigned(Worker) and Worker.Finished and not FDocumentDragging and not FormulaEditor.MouseSelecting then
     CompleteParagraphPreview;
-  if Pending and FPermanentAvailable and (Worker = nil) and (GetTickCount64 >= Due) and
-     (not FormulaBox.Visible or not FormulaEditor.Rendering) then
+  if Pending and FPermanentAvailable and (Worker = nil) and (GetTickCount64 >= Due) then
   begin
     Pending := False;
     Directory:=DocumentDirectory;
@@ -2431,12 +2531,6 @@ begin
     Worker.PageLayoutOnly:=VectorPDFSupported and not FPreviewRasterFallback;
     StatusText := 'Rendering with ' + Engine.Text + '…';
     Worker.Start;
-  end;
-  if Assigned(FDeferredAction) and not FormulaEditor.InputPending then
-  begin
-    Callback:=FDeferredAction; ActionSender:=FDeferredSender; FDeferredAction:=nil;
-    FReplayingAction:=True;
-    try Callback(ActionSender); finally FReplayingAction:=False; end;
   end;
   finally FPreviewLayoutDeadline:=0; FTickBusy:=False; end;
 end;
@@ -2462,16 +2556,22 @@ end;
 procedure TMainForm.NewClick(Sender: TObject);
 var Session:TOpenDocument;
 begin
-  if DeferInput(@NewClick,Sender) then Exit;
+  FinishInput;
   Session:=TOpenDocument.Create; Session.Document:=TTeXDocument.Create; Session.Document.Parse(Starter);
-  Session.Undo:=TObjectList.Create(True); Session.Redo:=TObjectList.Create(True); Session.EngineIndex:=Engine.ItemIndex;
+  Session.EngineIndex:=Engine.ItemIndex;
   Session.Parking:=TPanel.Create(Self); Session.Parking.Parent:=Self; Session.Parking.Visible:=False;
   FSessions.Add(Session); FileTabs.Tabs.Add('Untitled.tex'); SwitchDocument(FSessions.Count-1);
 end;
 
 procedure TMainForm.LoadDocument(const Path: string; Reload:Boolean);
-var Stream: TFileStream; Value,Directive,FullPath,RootSource:string; EngineIndex,I,P,K:Integer; Lines:TStringList;
+var Value,FullPath:string; EngineIndex,I:Integer;
     Session:TOpenDocument; ProjectFiles:TTeXProject; Reuse,WasPaged,WasSplit:Boolean;
+  procedure ReadEngine(const Source:string);
+  var Index:Integer;
+  begin
+    Index:=Engine.Items.IndexOf(LowerCase(TeXDirective(Source,'program')));
+    if Index>=0 then EngineIndex:=Index;
+  end;
 begin
   FManualPreview:=False;
   Value:=FindExtensionFormat(Path);
@@ -2484,40 +2584,25 @@ begin
   Session:=nil;
   try
     try
-      Stream := TFileStream.Create(FullPath, fmOpenRead or fmShareDenyWrite);
-      try
-        SetLength(Value, Stream.Size);
-        if Length(Value) > 0 then Stream.ReadBuffer(Value[1], Length(Value));
-      finally
-        Stream.Free;
-      end;
+      Value:=ReadTeXSourceFile(FullPath,0,fmShareDenyWrite);
       Session:=TOpenDocument.Create; Session.Document:=TTeXDocument.Create;
-      Session.Document.ParseFile(Value); Session.FileName:=FullPath; EngineIndex:=Engine.ItemIndex;
-      Session.Undo:=TObjectList.Create(True); Session.Redo:=TObjectList.Create(True);
+      Session.Document.ParseFile(Value); Session.DiskKey:=SourceFingerprint(Value); Session.FileName:=FullPath; EngineIndex:=Engine.ItemIndex;
       Session.Parking:=TPanel.Create(Self); Session.Parking.Parent:=Self; Session.Parking.Visible:=False;
-      ProjectFiles:=Project; RootSource:='';
+      Session.RootName:=TTeXProject.RootFile(Value,FullPath);
+      ProjectFiles:=nil;
       try
-        Session.RootName:=ProjectFiles.RootFile(Value,FullPath);
-        if (Session.RootName<>'') and (Session.RootName<>FullPath) then RootSource:=ProjectFiles.ReadSource(Session.RootName);
-        for I:=0 to FSessions.Count-1 do if OpenFileName(I)=Session.RootName then
-          if I<>FSessionIndex then EngineIndex:=TOpenDocument(FSessions[I]).EngineIndex;
-        Lines:=TStringList.Create;
-        try
-          for K:=0 to 1 do begin
-            if K=0 then Lines.Text:=RootSource else Lines.Text:=Value;
-            for I:=0 to Min(19,Lines.Count-1) do begin
-              Directive:=LowerCase(Trim(Lines[I]));
-              if (Pos('% !tex program',Directive)=1) or (Pos('% !tex ts-program',Directive)=1) then begin
-                P:=Pos('=',Directive); P:=Engine.Items.IndexOf(Trim(Copy(Directive,P+1,MaxInt)));
-                if P>=0 then EngineIndex:=P;
-              end;
-            end;
-          end;
-        finally Lines.Free; end;
-        ProjectFiles.Engine:=Engine.Items[EngineIndex];
-        if not Session.Document.PreambleOnly and
+        if (Session.RootName<>'') and (Session.RootName<>FullPath) then begin
+          ProjectFiles:=Project;
+          for I:=0 to FSessions.Count-1 do if (I<>FSessionIndex) and (OpenFileName(I)=Session.RootName) then
+            EngineIndex:=TOpenDocument(FSessions[I]).EngineIndex;
+          ReadEngine(ProjectFiles.ReadSource(Session.RootName));
+        end;
+        ReadEngine(Session.Document.Preamble);
+        if not Session.Document.PreambleOnly and MayHaveInputs(Value) and
           (Length(DocumentInputs(Copy(Value,Length(Session.Document.Preamble)+1,MaxInt),FullPath,Session.Document.Preamble,''))>0) then begin
-          Session.Linked:=TLinkedSource.Create; Session.Linked.Load(Value,FullPath,ProjectFiles);
+          if ProjectFiles=nil then ProjectFiles:=Project;
+          ProjectFiles.Engine:=Engine.Items[EngineIndex];
+          Session.Linked:=TLinkedSource.Create; Session.Linked.Load(Value,FullPath,ProjectFiles,True);
           Session.Document.ParseFile(Session.Linked.Text);
         end;
       finally ProjectFiles.Free; end;
@@ -2531,8 +2616,9 @@ begin
         FormulaEditor.InvalidateContext; FSelectionContext.Invalidate;
         FreeAndNil(TOpenDocument(FSessions[FSessionIndex]).Linked);
         TOpenDocument(FSessions[FSessionIndex]).Linked:=Session.Linked; Session.Linked:=nil;
-        Document.ParseFile(Session.Document.Source); FileName:=FullPath; Engine.ItemIndex:=EngineIndex; CheckPreviewTools; EquationMode:=True; FPreambleExpanded:=False;
-        FVisualUndo.Clear; FVisualRedo.Clear;
+        TOpenDocument(FSessions[FSessionIndex]).DiskKey:=Session.DiskKey;
+        Document.Assign(Session.Document); FileName:=FullPath; Engine.ItemIndex:=EngineIndex; CheckPreviewTools; EquationMode:=True; FPreambleExpanded:=False;
+        Document.History.Clear;
         TOpenDocument(FSessions[FSessionIndex]).RootName:=Session.RootName; FreeAndNil(Session);
         Modified:=False; RefreshProjectContext; BuildCards; UpdateTitle; QueuePreview;
         if WasSplit then SplitViewClick(nil)
@@ -2550,7 +2636,7 @@ end;
 procedure TMainForm.OpenClick(Sender: TObject);
 var D: TOpenDialog; Path:string;
 begin
-  if DeferInput(@OpenClick,Sender) then Exit;
+  FinishInput;
   D := TOpenDialog.Create(Self);
   try
     D.Filter := 'LaTeX files|*.tex;*.ltx;*.sty;*.cls|'+ExtensionSourceFilter('')+'All files|*';
@@ -2562,13 +2648,12 @@ begin
 end;
 
 function TMainForm.SaveDocument(ChooseName: Boolean): Boolean;
-var D: TSaveDialog; Path, Value, TemporaryPath: string; Stream: TFileStream; G: TGUID; Renamed:Boolean;
+var D:TSaveDialog; Path,Value,Key:string; Renamed:Boolean; I:Integer; Session:TOpenDocument;
 begin
   Result := False;
   if FPluginSourceDue<>0 then RefreshPluginSource;
   if FSplitView=nil then begin CurrentVisualEditor.FinishDefinitionEdit; CurrentVisualEditor.FinishVisualSource; end;
   if FDocumentRefreshDue<>0 then QueuePreview;
-  TemporaryPath := '';
   Path := FileName;
   if ChooseName or (Path = '') then
   begin
@@ -2587,35 +2672,34 @@ begin
       D.Free;
     end;
   end;
+  Session:=TOpenDocument(FSessions[FSessionIndex]); Renamed:=not SameFileName(FileName,Path);
   try
+    if Renamed then begin
+      Key:=DocumentFileID(Path);
+      for I:=0 to OpenFileCount-1 do if (I<>FSessionIndex) and (OpenFileName(I)<>'') and
+        (DocumentFileID(OpenFileName(I))=Key) then raise Exception.Create('This file is open in another tab. Choose a different name.');
+    end;
     if LinkedProject<>nil then begin
       if not SyncLinkedSource then Exit;
-      SaveLinkedProject(Path); Renamed:=FileName<>Path; FileName:=Path; Modified:=False; UpdateTitle;
-      if FSplitView=nil then QueuePreview
-      else if Renamed then FSplitView.LoadDocument(FileName,DocumentDirectory,Engine.Text);
-      Exit(True);
+      SaveLinkedProject(Path); Value:=LinkedProject.FileSource(Path);
+    end else begin
+      if PluginSourceActive then Value:=Editor.Text else Value:=Document.Source;
+      if not ChooseName and not Renamed and not MatchesSavedFile(Path,Session.DiskKey,Value) then
+        case QuestionDlg('File changed on disk',ExtractFileName(Path)+' changed outside PasTeX. Save your edits as a separate file?',
+          mtWarning,[mrYes,'Save As…',mrNo,'Replace file',mrCancel,'Cancel','IsDefault'],0) of
+          mrYes:Exit(SaveDocument(True));
+          mrNo:;
+          else Exit;
+        end;
+      SaveTextFile(Path,Value);
     end;
-    if PluginSourceActive then Value:=Editor.Text else Value := Document.Source;
-    CreateGUID(G);
-    TemporaryPath := Path + '.pastex-' + GUIDToString(G) + '.tmp';
-    Stream := TFileStream.Create(TemporaryPath, fmCreate);
-    try
-      if Length(Value) > 0 then Stream.WriteBuffer(Value[1], Length(Value));
-    finally
-      Stream.Free;
-    end;
-    if not ReplaceFileAtomically(TemporaryPath, Path) then
-      raise Exception.Create('Cannot replace the destination file. The original file was kept.');
-    Renamed:=FileName<>Path; FileName := Path;
-    Modified := False;
-    UpdateTitle;
+    Session.DiskKey:=SourceFingerprint(Value); FileName:=Path; Modified:=False; UpdateTitle;
     if FSplitView=nil then QueuePreview
     else if Renamed then FSplitView.LoadDocument(FileName,DocumentDirectory,Engine.Text);
-    Result := True;
+    Result:=True;
   except
     on E: Exception do
     begin
-      if TemporaryPath <> '' then DeleteFile(TemporaryPath);
       MessageDlg('Cannot save file', E.Message, mtError, [mbOK], 0);
     end;
   end;
@@ -2623,34 +2707,37 @@ end;
 
 procedure TMainForm.SaveClick(Sender: TObject);
 begin
-  if DeferInput(@SaveClick,Sender) then Exit;
+  FinishInput;
   SaveDocument(False);
 end;
 
 procedure TMainForm.SaveAsClick(Sender: TObject);
 begin
-  if DeferInput(@SaveAsClick,Sender) then Exit;
+  FinishInput;
   SaveDocument(True);
 end;
 
 procedure TMainForm.PreviewClick(Sender: TObject);
+var Manual:Boolean;
 begin
-  if DeferInput(@PreviewClick,Sender) then Exit;
+  FinishInput;
   if FSplitView<>nil then begin FSplitView.Changed; Exit; end;
-  if FPagedView<>nil then begin FPagedView.Recompile(Engine.Text); Exit; end;
   if PluginSourceActive then begin RefreshPluginSource; Exit; end;
+  Manual:=(Sender<>nil) and (Sender<>FormulaEditor);
+  if Manual then InvalidateProjectContext;
+  if FPagedView<>nil then begin FPagedView.Recompile(Engine.Text); Exit; end;
   FormulaEditor.FinishDefinitionEdit;
   EquationMode:=True; FPreviewOnly:=not Document.PreambleOnly; FPreambleEditing:=Document.PreambleOnly;
   Document.ParseFile(Document.Source);
   BuildCards;
-  QueuePreview(False,(Sender<>nil) and (Sender<>FormulaEditor));
+  QueuePreview(False,Manual);
   Due := 0;
 end;
 
 procedure TMainForm.AddClick(Sender: TObject);
 var N: Integer;
 begin
-  if DeferInput(@AddClick,Sender) then Exit;
+  FinishInput;
   if Document.PreambleOnly then begin EquationModeClick(nil); Exit; end;
   EquationMode:=True;
   N := Document.Blocks.Count - 1;
@@ -2669,7 +2756,7 @@ end;
 procedure TMainForm.PreambleClick(Sender: TObject);
 var D:TPreambleForm; P:string; Applied:Boolean;
 begin
-  if DeferInput(@PreambleClick,Sender) then Exit;
+  FinishInput;
   D := TPreambleForm.Create(Self); Applied:=False;
   try
     P := Document.Preamble;
@@ -2678,7 +2765,7 @@ begin
     if D.ShowModal = mrOK then
     begin
       P:=D.Source;
-      if HasTeXDocumentClass(P) and (Pos('\begin{document}',P)=0) then P:=TrimRight(P)+LineEnding+'\begin{document}';
+      if HasTeXDocumentClass(P) and (TeXHeaderLength(P)=0) then P:=TrimRight(P)+LineEnding+'\begin{document}';
       if P=Document.Preamble then Exit;
       RecordVisualEdit;
       Document.Preamble:=P; Document.ParseFile(Document.Source); BuildCards;
@@ -2691,7 +2778,9 @@ begin
     end;
   finally
     if D.PackageSourcesChanged and not Applied then begin
-      FormulaEditor.InvalidateContext; FSelectionContext.Invalidate; BuildCards; QueuePreview;
+      InvalidateProjectContext;
+      if FPagedView<>nil then FPagedView.Recompile(Engine.Text)
+      else begin BuildCards; QueuePreview; end;
     end;
     D.Free;
   end;
@@ -2729,7 +2818,7 @@ procedure TMainForm.EngineChanged(Sender: TObject);
 var Linked:TLinkedSource; P:TTeXProject; Path:string; SourcePos,Local,Index:Integer;
 begin
   if FLoading or FSwitchingDocument or FUpdatingRibbon then Exit;
-  if DeferInput(@EngineChanged,Sender) then Exit;
+  FinishInput;
   CheckPreviewTools; ClearDiagramPreviews;
   if FSplitView<>nil then begin FSplitView.LoadDocument(FileName,DocumentDirectory,Engine.Text); Exit; end;
   CurrentVisualEditor.FinishCommand;
@@ -2739,17 +2828,17 @@ begin
     if FPagedView<>nil then SourcePos:=FPagedView.SourceOffset
     else begin
       Local:=FormulaEditor.SourceCaret;
-      if Editor.Visible then Local:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]);
+      if Editor.Visible then Local:=EditorCaretOffset(Editor);
       SourcePos:=Document.SourceOffset(ActiveBlock,Local);
     end;
     Path:=Linked.FileAt(SourcePos,Local); P:=Project;
     try Linked.Refresh(P); finally P.Free; end;
     Document.ParseFile(Linked.Text); SourcePos:=Linked.ViewOffset(Path,Local);
     if SourcePos<0 then SourcePos:=Length(Document.Preamble);
-    FVisualUndo.Clear; FVisualRedo.Clear; FReblockQueued:=False; FPageHistoryStarted:=False;
+    Document.History.Clear; FReblockQueued:=False;
     RefreshProjectContext;
     if FPagedView<>nil then begin
-      FPagedView.Load(Document.Source,DocumentDirectory,Engine.Text);
+      FPagedView.Load(Document.Source,DocumentDirectory,Engine.Text,Document.History);
       FPagedView.SetSourceSelection(SourcePos,SourcePos); UpdateLinkedBoundaries;
     end else begin
       BuildCards; Document.LocateOffset(SourcePos,Index,Local);
@@ -2764,10 +2853,13 @@ procedure TMainForm.Closing(Sender: TObject; var CanClose: Boolean);
 var I,Index:Integer;
 begin
   if ToolJobBusy then begin FCloseAfterTool:=True; CancelToolJob; CanClose:=False; Exit; end;
-  if DeferInput(@CloseAfterInput,Sender) then begin CanClose:=False; Exit; end;
+  FinishInput;
   Index:=FSessionIndex; CanClose:=True;
   for I:=0 to FSessions.Count-1 do begin SwitchDocument(I); if not MayDiscard then begin CanClose:=False; Break; end; end;
   if not CanClose then SwitchDocument(Index);
 end;
 
+finalization
+  { Reap the TeX lookup process while the widget set still handles child signals. }
+  CloseTeXFileSearch;
 end.

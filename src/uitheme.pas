@@ -20,6 +20,7 @@ procedure RefreshTabTheme(Pages:TPageControl);
 procedure RetainTabPages(Pages:TPageControl);
 procedure CancelTabUpdates(Pages:TPageControl);
 procedure SetPageVisible(Page:TTabSheet; Visible:Boolean);
+procedure ClearListBox(List:TListBox);
 procedure SetAppearance(Mode:TAppearanceMode);
 function RefreshSystemAppearance:Boolean;
 implementation
@@ -31,6 +32,17 @@ uses Process, IniFiles, Math, LCLType, LCLIntf, SynEdit, SourceStyle
   {$IFDEF LCLgtk2}, Gtk2, Gdk2{$ENDIF}
   {$IFDEF LCLgtk3}, LazGtk3, LazGdk3, LazGObject2, LazGLib2, Gtk3Widgets{$ENDIF};
 var InitialSystemDark:Boolean; LastSystemPoll:QWord; CapturedSystemPalette:Boolean;
+procedure ClearListBox(List:TListBox);
+{$IFDEF LCLgtk3}var I:Integer;{$ENDIF}
+begin
+  {$IFDEF LCLgtk3}
+  { GTK3's Clear autosizes rows before invalidating its cached iterators. }
+  List.ItemIndex:=-1;
+  for I:=List.Count-1 downto 0 do List.Items.Delete(I);
+  {$ELSE}
+  List.Clear;
+  {$ENDIF}
+end;
 {$IFNDEF MSWINDOWS}
 var AppearanceProbe:TProcess; ProbeStarted:QWord; ProbeTheme,DesktopPreferenceKnown,DesktopPreference:Boolean;
 procedure StopAppearanceProbe;
@@ -183,8 +195,10 @@ begin
     gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),PGtkStyleProvider(ThemeProvider),800);
   end;
   S:='* { background-color:'+BG+'; color:'+FG+'; border-color:'+Border+'; } '+
+     'combobox button { background-image:none; box-shadow:none; } '+
+     'combobox button *,button label,menuitem label,menuitem cellview,notebook tab * { background-color:transparent; } '+
      'entry,textview,textview text { background-color:'+Base+'; color:'+FG+'; } '+
-     '*:selected,button:hover,notebook tab:checked { background-color:'+Selection+'; color:'+FG+'; } '+
+     '*:selected,button:hover,menuitem:hover,notebook tab:checked { background-color:'+Selection+'; color:'+FG+'; } '+
      'scrollbar slider { background-color:'+Border+'; min-width:10px; min-height:10px; } '+
      '*:disabled { color:'+Border+'; }';
   gtk_css_provider_load_from_data(ThemeProvider,PChar(S),Length(S),nil);

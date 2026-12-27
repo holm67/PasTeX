@@ -2,11 +2,12 @@ unit BeamerTheme;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, Graphics, BeamerModel;
+uses Classes, Graphics, BeamerModel, TeXColors;
 type
   TBeamerTheme=class
   private
-    FValues,FColors,FVisited,FCommands,FFlags:TStringList;
+    FValues,FVisited,FCommands,FFlags:TStringList;
+    FColors:TTeXPalette;
     FDirectory:string;
     FSettings:TBeamerSettings;
     FSteps,FExpansionSteps:Integer;
@@ -15,7 +16,7 @@ type
     function Expand(const Value:string; Depth:Integer=0):string;
     function ReadProperty(const Kind,Name,Key:string; out Value:string; Depth:Integer):Boolean;
     function PropertyValue(const Kind,Name,Key:string; Depth:Integer=0):string;
-    function ColorValue(const Value:string; Depth:Integer):TColor;
+    function ThemeColor(const Name:string):string;
   public
     constructor Create;
     destructor Destroy; override;
@@ -29,12 +30,12 @@ type
     property Settings:TBeamerSettings read FSettings;
   end;
 implementation
-uses SysUtils, Math, StrUtils, TeXMacros, TeXPackageSources, TikZModel, PlotColors, CommandDefinition;
+uses SysUtils, Math, StrUtils, TeXMacros, TeXPackageSources, TikZModel, CommandDefinition;
 constructor TBeamerTheme.Create;
 begin
-  FValues:=TStringList.Create; FColors:=TStringList.Create; FVisited:=TStringList.Create;
+  FValues:=TStringList.Create; FColors:=TTeXPalette.Create; FColors.Alias:=@ThemeColor; FVisited:=TStringList.Create;
   FCommands:=TStringList.Create; FFlags:=TStringList.Create;
-  FValues.CaseSensitive:=True; FColors.CaseSensitive:=True; FVisited.CaseSensitive:=True;
+  FValues.CaseSensitive:=True; FVisited.CaseSensitive:=True;
   FCommands.CaseSensitive:=True; FFlags.CaseSensitive:=True;
 end;
 destructor TBeamerTheme.Destroy;
@@ -61,7 +62,7 @@ begin
 end;
 procedure TBeamerTheme.Scan(const Source:string; Depth:Integer; const Options:string);
 var P,Q,I,Pause:Integer; Command,Name,Value,Arguments,Kind,Key,Model:string; Starred,Active:Boolean;
-    Entry:TDiagramOption; Names,RGB,Handlers,Defaults:TStringList; F:TFormatSettings; Scale:Double; C:array[0..2] of Integer;
+    Entry:TDiagramOption; Names,Handlers,Defaults:TStringList;
     Definition:TCommandDefinition; Selection:TBeamerOverlay;
   function Unwrap(const Value:string):string;
   var P:Integer; Group:string;
@@ -97,11 +98,7 @@ var P,Q,I,Pause:Integer; Command,Name,Value,Arguments,Kind,Key,Model:string; Sta
   var Cursor,Start,Finish,ElseStart,ElseAfter,Level,AtCommand:Integer; Name:string;
   begin
     Cursor:=P; Start:=P; Finish:=Length(Source)+1; ElseStart:=0; ElseAfter:=0; Level:=1;
-    while Cursor<=Length(Source) do begin
-      SkipTeXSpace(Source,Cursor); if Cursor>Length(Source) then Break;
-      if Source[Cursor]<>'\' then begin Inc(Cursor); Continue; end;
-      if ReadTeXDefinition(Source,Cursor) or SkipTeXLiteral(Source,Cursor) then Continue;
-      AtCommand:=Cursor; Name:=ReadTeXCommand(Source,Cursor);
+    while NextTeXCommand(Source,Cursor,Name,@AtCommand) do begin
       if Copy(Name,1,2)='if' then Inc(Level)
       else if Name='fi' then begin Dec(Level); if Level=0 then begin Finish:=AtCommand; Break; end; end
       else if (Name='else') and (Level=1) then begin ElseStart:=AtCommand; ElseAfter:=Cursor; end;
@@ -114,18 +111,18 @@ var P,Q,I,Pause:Integer; Command,Name,Value,Arguments,Kind,Key,Model:string; Sta
   end;
 begin
   if Depth>24 then Exit;
-  P:=1; Active:=True; Names:=TStringList.Create; RGB:=TStringList.Create;
+  P:=1; Active:=True; Names:=TStringList.Create;
   Handlers:=TStringList.Create; Defaults:=TStringList.Create;
   try
-    Names.StrictDelimiter:=True; Names.Delimiter:=','; RGB.StrictDelimiter:=True; RGB.Delimiter:=',';
-    F:=DefaultFormatSettings; F.DecimalSeparator:='.';
+    Names.StrictDelimiter:=True; Names.Delimiter:=',';
     while P<=Length(Source) do begin
       Inc(FSteps); if FSteps>50000 then Break;
       SkipTeXSpace(Source,P); if P>Length(Source) then Break;
       if Source[P]='{' then begin ReadTeXGroup(Source,P,'{','}'); Continue; end;
       if Source[P]<>'\' then begin Inc(P); Continue; end;
       Q:=P; I:=P; Command:=ReadTeXCommand(Source,I);
-      if (Command<>'let') and ReadTeXDefinition(Source,Q) then begin
+      { Theme switches and aliases update the live theme state below. }
+      if (Command<>'let') and (Command<>'newif') and ReadTeXDefinition(Source,Q) then begin
         if Active and ReadCommandDefinition(Copy(Source,P,Q-P),Definition) and (Length(Definition.Arguments)=0) then
           SetCommand(Definition.Name,Definition.Body);
         P:=Q; Continue;
@@ -190,19 +187,8 @@ begin
       end else if Command='setbeamersize' then begin
         Value:=ReadTeXGroup(Source,P,'{','}');
         for Entry in DiagramOptions(Value) do FValues.Values['dimension:'+Entry.Name]:=Unwrap(Entry.Value);
-      end else if (Command='definecolor') or (Command='providecolor') then begin
-        Name:=ReadTeXGroup(Source,P,'{','}'); Model:=ReadTeXGroup(Source,P,'{','}'); Value:=ReadTeXGroup(Source,P,'{','}');
-        if (Command='providecolor') and (FColors.IndexOfName(Name)>=0) then Continue;
-        if Model='HTML' then FColors.Values[Name]:='#'+Value
-        else if (Model='rgb') or (Model='RGB') or (Model='gray') then begin
-          RGB.DelimitedText:=Value; Scale:=255; if Model='RGB' then Scale:=1;
-          if Model='gray' then begin if RGB.Count<>1 then Continue; RGB.Add(RGB[0]); RGB.Add(RGB[0]); end;
-          if RGB.Count<>3 then Continue;
-          for I:=0 to 2 do C[I]:=EnsureRange(Round(StrToFloatDef(Trim(RGB[I]),0,F)*Scale),0,255);
-          FColors.Values[Name]:='#'+IntToHex(C[0],2)+IntToHex(C[1],2)+IntToHex(C[2],2);
-        end;
-      end else if Command='colorlet' then begin
-        Name:=ReadTeXGroup(Source,P,'{','}'); FColors.Values[Name]:=ReadTeXGroup(Source,P,'{','}');
+      end else if IsColorDeclaration(Command) then begin
+        FColors.ReadDeclaration(Command,Source,P);
       end else if (Command='title') or (Command='subtitle') or (Command='author') or (Command='institute') or (Command='date') or (Command='titlegraphic') then begin
         Arguments:=ReadTeXGroup(Source,P,'[',']'); Value:=ReadTeXGroup(Source,P,'{','}');
         FValues.Values['info:'+Command]:=Value;
@@ -212,11 +198,11 @@ begin
         if I>=0 then Scan(FCommands.ValueFromIndex[I],Depth+1);
       end;
     end;
-  finally Names.Free; RGB.Free; Handlers.Free; Defaults.Free; end;
+  finally Names.Free; Handlers.Free; Defaults.Free; end;
 end;
 procedure TBeamerTheme.Load(const Source,Directory:string);
 begin
-  FValues.Clear; FColors.Clear; FVisited.Clear; FCommands.Clear; FFlags.Clear;
+  FValues.Clear; FColors.Load(Source,True); FVisited.Clear; FCommands.Clear; FFlags.Clear;
   FSteps:=0; FExpansionSteps:=0;
   FDirectory:=Directory; FSettings:=BeamerSettings(Source);
   Import('color','default',0); Import('font','default',0);
@@ -240,34 +226,18 @@ begin
 end;
 function TBeamerTheme.PropertyValue(const Kind,Name,Key:string; Depth:Integer):string;
 begin ReadProperty(Kind,Name,Key,Result,Depth); end;
-function TBeamerTheme.ColorValue(const Value:string; Depth:Integer):TColor;
-var P:Integer; Name,Rest,Resolved,Part:string;
+function TBeamerTheme.ThemeColor(const Name:string):string;
+var P:Integer;
 begin
-  if Depth>16 then Exit(clBlack);
-  Name:=Trim(Value); P:=Pos('!',Name); Rest:='';
-  if P>0 then begin Rest:=Copy(Name,P,MaxInt); Name:=Copy(Name,1,P-1); end;
-  Resolved:=FColors.Values[Name];
+  Result:='';
   if (Name='bg') or (Name='fg') then begin
-    Resolved:=PropertyValue('color','normal text',Name);
-    if Resolved='' then if Name='bg' then Resolved:='white' else Resolved:='black';
+    Result:=PropertyValue('color','normal text',Name);
+    if Result='' then if Name='bg' then Result:='white' else Result:='black';
+    Exit;
   end;
-  if Resolved='' then begin
-    P:=RPos('.',Name);
-    if (P>0) and ((Copy(Name,P,MaxInt)='.fg') or (Copy(Name,P,MaxInt)='.bg')) then
-      Resolved:=PropertyValue('color',Copy(Name,1,P-1),Copy(Name,P+1,MaxInt));
-  end;
-  if Resolved<>'' then begin
-    Result:=ColorToRGB(ColorValue(Resolved,Depth+1));
-    Name:='#'+IntToHex(Result and 255,2)+IntToHex((Result shr 8) and 255,2)+IntToHex((Result shr 16) and 255,2);
-  end;
-  if Rest<>'' then begin
-    P:=PosEx('!',Rest,2);
-    if P>0 then begin
-      Part:=Copy(Rest,P+1,MaxInt); Result:=ColorToRGB(ColorValue(Part,Depth+1));
-      Rest:=Copy(Rest,1,P)+'#'+IntToHex(Result and 255,2)+IntToHex((Result shr 8) and 255,2)+IntToHex((Result shr 16) and 255,2);
-    end;
-  end;
-  Result:=NamedColor(Name+Rest);
+  P:=RPos('.',Name);
+  if (P>0) and ((Copy(Name,P,MaxInt)='.fg') or (Copy(Name,P,MaxInt)='.bg')) then
+    Result:=PropertyValue('color',Copy(Name,1,P-1),Copy(Name,P+1,MaxInt));
 end;
 function TBeamerTheme.Color(const Name:string; Background:Boolean):TColor;
 var Key,Value:string;
@@ -275,7 +245,7 @@ begin
   Key:='fg'; if Background then Key:='bg'; Value:=PropertyValue('color',Name,Key);
   if (Value='') and Background then Exit(clNone);
   if Value='' then Value:=PropertyValue('color','normal text','fg');
-  Result:=ColorValue(Value,0);
+  Result:=FColors.Color(Value);
 end;
 function TBeamerTheme.Font(const Name:string):string;
 var Key:string;
@@ -284,6 +254,8 @@ begin
   Result:=PropertyValue('font',Name,'size');
   for Key in TStringArray.Create('shape','series','family') do Result:=Result+PropertyValue('font',Name,Key);
   Result:=Expand(Result);
+  if (Pos('\fontshape',Result)>0) or (Pos('\fontseries',Result)>0) or (Pos('\fontfamily',Result)>0) then
+    Result:=Result+'\selectfont';
 end;
 function TBeamerTheme.Template(const Name:string):string;
 begin Result:=FValues.Values['template:'+Name]; end;

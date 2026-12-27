@@ -124,7 +124,7 @@ begin
   RawTab:=TTabSheet.Create(Self); RawTab.PageControl:=Pages; RawTab.Caption:='Complete preamble';
   FHighlighter:=TSynTeXSyn.Create(Self);
   FWrappedSource:=SourceEditor; FPlainSource:=SourceEditor; FPlainSource.Visible:=False;
-  FWrap:=TLazSynEditLineWrapPlugin.Create(FWrappedSource); RawSource:=FWrappedSource;
+  FWrap:=TWrappedSource.Create(FWrappedSource); RawSource:=FWrappedSource;
   ConfigureSource(DefaultSourceFont,12,True);
   Pages.OnChanging:=@PageChanging;
   DocumentClass.OnChange:=@ClassChanged; ClassChanged(nil);
@@ -156,18 +156,10 @@ begin
 end;
 procedure TPreambleForm.Load(const Preamble:string; const Directory:string);
 const Commands:array[0..2] of string=('title','author','date');
-var Items:TObjectList; Item:TPreambleCommand; I,P,A,Q:Integer; Value:TEdit; EnabledBox:TCheckBox; Header,Command:string;
+var Items:TObjectList; Item:TPreambleCommand; I,A:Integer; Value:TEdit; EnabledBox:TCheckBox; Header:string;
 begin
-  FDocumentStart:=''; Header:=Preamble; P:=1;
-  while P<=Length(Header) do begin
-    if Header[P]='%' then begin while (P<=Length(Header)) and (Header[P]<>#10) do Inc(P); Continue; end;
-    if Header[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Header,Q) then begin P:=Q; Continue; end;
-    A:=P; Command:=ReadTeXCommand(Header,P);
-    if (Command='begin') and (ReadTeXGroup(Header,P,'{','}')='document') then begin
-      FDocumentStart:=Copy(Header,A,MaxInt); Header:=Copy(Header,1,A-1); Break;
-    end;
-  end;
+  A:=PreambleInsertionPoint(Preamble);
+  FDocumentStart:=Copy(Preamble,A,MaxInt); Header:=Copy(Preamble,1,A-1);
   FDirectory:=Directory;
   SetSourceCompletionContext(FWrappedSource,'',Directory,'pdflatex');
   SetSourceCompletionContext(FPlainSource,'',Directory,'pdflatex');
@@ -198,7 +190,7 @@ var I:Integer; Package:TPackageOption;
 begin
   FUpdating:=True; PackageList.Items.BeginUpdate;
   try
-    PackageList.Items.Clear;
+    ClearListBox(PackageList);
     for I:=0 to FModel.Packages.Count-1 do begin Package:=TPackageOption(FModel.Packages[I]); PackageList.Items.Add(PackageCaption(Package.Name)); end;
     PackageList.ItemIndex:=Min(Index,PackageList.Items.Count-1);
   finally PackageList.Items.EndUpdate; FUpdating:=False; end;

@@ -3,7 +3,7 @@ unit DefinitionForm;
 {$mode objfpc}{$H+}
 interface
 uses Classes, SysUtils, Forms, Controls, StdCtrls, Grids, ExtCtrls, SynEdit,
-  SynEditWrappedView, CommandDefinition, UITheme;
+  CommandDefinition, UITheme;
 type TDefinitionForm=class(TForm)
   private
     FSource:string;
@@ -25,7 +25,7 @@ type TDefinitionForm=class(TForm)
     function Source:string;
   end;
 implementation
-uses Dialogs, Math, Types, Graphics, SynHighlighterTeX, SourceFonts, SourceStyle;
+uses Dialogs, Math, Graphics, SynHighlighterTeX, SourceFonts, SourceStyle, TeXMacros;
 constructor TDefinitionForm.Create(AOwner:TComponent);
 var L:TLabel; B:TButton; I:Integer; Header,Arguments,Body,Footer,Row,Buttons:TPanel; Split:TSplitter;
 const Actions:array[0..4] of string=('Add required','Add optional','Delete','Move up','Move down');
@@ -69,7 +69,7 @@ begin
   BodyEditor:=TSynEdit.Create(Self); BodyEditor.Parent:=Body; BodyEditor.Align:=alClient;
   BodyEditor.Highlighter:=TSynTeXSyn.Create(Self); BodyEditor.Font.Name:=DefaultSourceFont; BodyEditor.Font.Size:=12;
   UseNativeSourceFonts(BodyEditor); BodyEditor.SetDefaultKeystrokes; BodyEditor.ResetMouseActions;
-  TLazSynEditLineWrapPlugin.Create(BodyEditor); BodyEditor.OnChange:=@BodyChanged;
+  TWrappedSource.Create(BodyEditor); BodyEditor.OnChange:=@BodyChanged;
   Header.TabOrder:=0; Arguments.TabOrder:=1; Body.TabOrder:=2; Footer.TabOrder:=3;
   ApplyTheme(Self); ApplySourceStyle(BodyEditor);
 end;
@@ -82,14 +82,14 @@ begin
     ArgumentList.Cells[0,0]:='Argument'; ArgumentList.Cells[1,0]:='Type'; ArgumentList.Cells[2,0]:='Default';
     for I:=0 to High(FArguments) do begin
       ArgumentList.Cells[0,I+1]:='#'+IntToStr(I+1);
-      if FArguments[I].Kind in ['o','O'] then ArgumentList.Cells[1,I+1]:='Optional' else ArgumentList.Cells[1,I+1]:='Required';
+      if FArguments[I].Kind in OptionalParameters then ArgumentList.Cells[1,I+1]:='Optional' else ArgumentList.Cells[1,I+1]:='Required';
       ArgumentList.Cells[2,I+1]:=FArguments[I].DefaultValue;
     end;
     if Length(FArguments)=0 then for I:=0 to 2 do ArgumentList.Cells[I,1]:='';
     Index:=EnsureRange(Index,0,Max(0,Length(FArguments)-1)); ArgumentList.Row:=Index+1;
     ArgumentType.Enabled:=Length(FArguments)>0; DefaultValue.Enabled:=False; ArgumentType.ItemIndex:=-1; DefaultValue.Text:='';
     if Length(FArguments)>0 then begin
-      if FArguments[Index].Kind in ['o','O'] then ArgumentType.ItemIndex:=1 else ArgumentType.ItemIndex:=0;
+      if FArguments[Index].Kind in OptionalParameters then ArgumentType.ItemIndex:=1 else ArgumentType.ItemIndex:=0;
       DefaultValue.Enabled:=ArgumentType.ItemIndex=1; DefaultValue.Text:=FArguments[Index].DefaultValue;
     end;
   finally FUpdating:=False; end;
@@ -120,9 +120,8 @@ procedure TDefinitionForm.Changed(Sender:TObject);
 var I:Integer;
 begin
   I:=ArgumentList.Row-1; if FUpdating or (I<0) or (I>=Length(FArguments)) then Exit;
-  if ArgumentType.ItemIndex=1 then begin FArguments[I].Kind:='O'; FArguments[I].DefaultValue:=DefaultValue.Text; end
-  else begin FArguments[I].Kind:='m'; FArguments[I].DefaultValue:=''; end;
-  FArguments[I].Spec:=''; FSource:=DefinitionArgumentsSource(FSource,FArguments);
+  SetArgumentType(FArguments[I],ArgumentType.ItemIndex=1,DefaultValue.Text);
+  FSource:=DefinitionArgumentsSource(FSource,FArguments);
   if Sender=DefaultValue then ArgumentList.Cells[2,I+1]:=DefaultValue.Text else Refresh(I);
 end;
 procedure TDefinitionForm.Action(Sender:TObject);

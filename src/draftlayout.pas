@@ -2,13 +2,14 @@ unit DraftLayout;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}{$codepage utf8}{$modeswitch advancedrecords}
 interface
-uses Classes, SysUtils, Types, Math, Graphics, IntfGraphics, FPImage, Contnrs, LazUTF8, MathModel, TeXLayout, PreviewImage, GeneratedPreview, ParagraphModel, TeXMacros, TeXContext, TeXBibliography, UITheme, TeXFonts, TeXTextMetrics, TeXGlyphs, TeXFontData, TeXFontShapes, TeXLineBreak, TeXHyphenation, MathSpacing, TeXDocument, TeXTables, VectorPreview, TeXStyles, TeXTextStyle, TeXUnicode, DiagramArrows, NativePagination, TeXSectioning, TeXFontConfig, BeamerModel, BeamerOverlays, BeamerTheme;
+uses TeXDimensions, MathCommands, Classes, SysUtils, Types, Math, Graphics, IntfGraphics, FPImage, Contnrs, LazUTF8, MathModel, TeXLayout, PreviewImage, GeneratedPreview, ParagraphModel, TeXMacros, TeXContext, TeXBibliography, UITheme, TeXFonts, TeXTextMetrics, TeXGlyphs, TeXFontData, TeXFontShapes, TeXLineBreak, TeXHyphenation, MathSpacing, TeXTables, VectorPreview, TeXStyles, TeXTextStyle, TeXUnicode, DiagramArrows, NativePagination, NativeFloats, TeXSectioning, TeXFontConfig, BeamerModel, BeamerOverlays, BeamerTheme;
+const CircledNumberShape=26;
 type
   TDraftImage=class
     References,Width,Height:Integer;
     Picture:TPicture;
     Surface:TPreviewSurface;
-    constructor Create;
+    constructor Create(KeepColors:Boolean=True);
     destructor Destroy; override;
     procedure Retain;
     procedure Release;
@@ -16,8 +17,9 @@ type
   TDraftRegion = record
     ID, FirstChar, CharCount,Baseline,DefinitionArgument,DefinitionOffset,Slide:Integer;
     Bounds:TRect;
-    Stops:TCharStops;
     SourceMapped:Boolean;
+    Stops:TCharStops;
+    function CaretX(Position:Integer):Integer; inline;
   end;
   TDraftRegions = array of TDraftRegion;
   TDraftLink=record Bounds:TRect; Offset,ID:Integer; end;
@@ -28,97 +30,135 @@ type
     Formula,Expanded:Boolean;
   end;
   TDraftSourceToggles=array of TDraftSourceToggle;
-  TDraftChildren=record
-  private
-    FItems:TFPObjectList;
-    function GetCount:Integer;
-    function GetItem(Index:Integer):TObject;
-  public
-    function Add(Item:TObject):Integer;
-    procedure Insert(Index:Integer; Item:TObject);
-    function Extract(Item:TObject):TObject;
-    function IndexOf(Item:TObject):Integer; inline;
-    function Last:TObject; inline;
-    procedure Clear;
-    procedure Free; inline;
-    property Count:Integer read GetCount;
-    property Items[Index:Integer]:TObject read GetItem; default;
-  end;
-  TDraftBox = class
-    X,Y,W,H,Baseline,ID,FirstChar,Size,BreakPenalty,LinkOffset,DefinitionArgument,DefinitionOffset,Slide:Integer;
-    Text,GlyphText,FontName,TextFont,TextOutlineFont,TextFeatures:string;
-    TextRun:TTeXTextRun;
-    MarginAnchor:TDraftBox;
-    TextEm:Double;
-    GlueStretch,GlueShrink,HyphenWidth:Double;
-    StretchOrder,ShrinkOrder,Leader:Byte;
-    KeepGlue:Boolean;
-    BreakAfter,Hyphenated,Nonbreaking,InterCharacterGlue,MathGlue:Boolean;
-    FontStyle:TFontStyles;
-    Color,FillColor:TColor;
-    PixelHeight,CharCount,ImagePadding:Integer;
-    Stops:TCharStops;
-    Anchored,Cached,InlineFlow,SourceMapped,DiagramContent,TextMonospaced,NoHyphenation,ParagraphContent:Boolean;
-    CodeText,CodeComment,CodeBackground,ToggleFormula,OwnGenerated,Covered,ClipChildren:Boolean;
-    ToggleOffset:Integer;
+  { Most boxes contain text or glue. Allocate painting details only for
+    decorated boxes, generated content and anchored previews. }
+  TDraftArtwork = class
     Anchor,ImageBounds:TRect;
-    ImageWidth:Integer;
-    Row,Col:Integer;
-    Shape,RuleY,AccentWidth,AccentHeight,AccentVariant:Integer;
+    ImageWidth,LeftWidth,RightWidth,RuleY:Integer;
+    AccentWidth,AccentHeight,AccentVariant:Integer;
     BoxTitleHeight,BoxInnerArc:Integer;
     BoxTitleColor:TColor;
-    Glyph,LeftGlyph,RightGlyph,LeftWidth,RightWidth,InkAbove,InkBelow:Integer;
-    HasInkMetric:Boolean;
-    Lines:array of record A,B:TPoint; Width:Integer; end;
-    MathBreaks:array of record Offset,Penalty:Integer; end;
-    MathGlues:array of record Offset,Child:Integer; Stretch,Shrink:Double; end;
-    Picture:TPicture;
-    Surface:TPreviewSurface;
     Image:TDraftImage;
     Generated:TGeneratedPreview;
-    Children:TDraftChildren;
+    OwnGenerated:Boolean;
+    destructor Destroy; override;
+  end;
+  TDraftBox = class
+  private
+    FArtwork:TDraftArtwork;
+    FOutlines:array[0..2] of Integer;
+    function GetPicture:TPicture; inline;
+    function GetSurface:TPreviewSurface; inline;
+    function GetGlyph(Slot:Integer):Integer; inline;
+    procedure SetGlyph(Slot,Index:Integer);
+    procedure ReleaseRun;
+  public
+    X,Y,W,H,Baseline,ID,FirstChar,Size,BreakPenalty,BreakGap,LinkOffset,DefinitionArgument,DefinitionOffset,Slide:Integer;
+    PixelHeight,CharCount,ToggleOffset,Row,Col,Shape,InkAbove,InkBelow:Integer;
+    Color,FillColor:TColor;
+    ItalicKern:Single;
+    Text,GlyphText,FontName,TextFont,TextOutlineFont,TextFeatures:string;
+    {$IFDEF LCLwin32}MathGlyphs:TMathGlyphIndices;{$ENDIF}
+    TextRun:TTeXTextRun;
+    TextEm,GlueStretch,GlueShrink,HyphenWidth:Double;
+    Stops:TCharStops;
+    MarginAnchor:TDraftBox;
+    Children:TNodeChildren;
+    Lines:array of record A,B:TPoint; Width:Integer; end;
+    MathBreaks:array of record Offset,Child,Penalty:Integer; Glue:Boolean; end;
+    MathGlues:array of record Offset,Child:Integer; Stretch,Shrink:Double; end;
+    PagePenalty,PageAdjustment,WordFactor,WidthFraction,ShiftFraction:SmallInt;
+    FontStyle:TFontStyles;
+    StretchOrder,ShrinkOrder:TGlueOrder;
+    Leader:Byte;
+    HasInkMetric,ReusableWord,MiddleDelimiter,KeepGlue:Boolean;
+    BreakAfter,Hyphenated,Nonbreaking,InterCharacterGlue,MathGlue,LinePenalty,KeepWithNext:Boolean;
+    HasPageAdjustment,VerticalBoundary,VerticalAdjustment,ProtectedSkip,VerticalAnchor:Boolean;
+    Anchored,Cached,InlineFlow,SourceMapped,DiagramContent,TextMonospaced,NoHyphenation,ParagraphContent:Boolean;
+    CodeText,CodeComment,CodeBackground,ToggleFormula,Covered,ClipChildren:Boolean;
+    function Art:TDraftArtwork;
+    procedure SetFrame(Stroke:Integer);
     constructor Create;
     destructor Destroy; override;
+    procedure SetAtomicStops(Count:Integer);
+    procedure MeasureWidth(Value:Double); inline;
+    function NaturalWidth:Double; inline;
+    function LineAdvance:Double; inline;
+    procedure SetTextStops;
+    procedure OffsetChildren(DX,DY:Integer; First:Integer=0);
     procedure Scale(Factor:Double);
+    property Picture:TPicture read GetPicture;
+    property Surface:TPreviewSurface read GetSurface;
+    property Glyph:Integer index 0 read GetGlyph write SetGlyph;
+    property LeftGlyph:Integer index 1 read GetGlyph write SetGlyph;
+    property RightGlyph:Integer index 2 read GetGlyph write SetGlyph;
   end;
+  TTextShapeCache=array of record
+    Family,Series,Shape,Encoding,FileName:string;
+    Points,Effective:Double;
+  end;
+  PTextShapeCache=^TTextShapeCache;
+  TInlineRun=record
+    First:TDraftBox;
+    ID,Size,Count,ExpansionCost:Integer;
+    Natural:array of Integer;
+  end;
+  TNativeBoxMode=(nbParagraph,nbText,nbMath);
   TParagraphDraft = class
   private
-    FCanvas:TCanvas;
+    FCanvas,FLayoutCanvas:TCanvas;
     FPaintClip:TRect;
     FPaintOrigin:TPoint;
     FRoot:TDraftBox;
+    FInlineRuns:array of TInlineRun;
+    FReusableWords:Boolean;
+    FWordRegistryRevision:QWord;
     FLayout:TTeXLayout;
     FSource:string;
-    FScale,FEmFactor:Double;
+    FScale,FEmFactor,FPointPixels:Double;
     FNodes:TList;
     FFieldIndex:TMathFieldIndex;
-    FControlSourceBase:Integer;
-    FTextShapes:TStringList;
+    FRegions:TDraftRegions;
+    FLinks:TDraftLinks;
+    FSourceToggles:TDraftSourceToggles;
+    FSourceMapPending,FInheritedContext,FVerticalBox:Boolean;
+    FControlSourceBase,FRegionHint:Integer;
+    FTextShapes:TTextShapeCache;
     FMacroScopes:TList;
     FSurface:TPreviewSurface;
     FPicture:TPicture;
     FImages:TStringList;
     FDefaultFont,FMathStyle:string;
     FTextStyle:TTeXTextStyle;
-    FTextEncoding,FTextRoman,FTextSans,FTextMono:string;
     FTextStyleDepth:Integer;
-    FMatrixGap:Integer;
     FDefaultStyle:TFontStyles;
     FDefaultColor:TColor;
     FDefaultHeight:Integer;
-    FMathLeaf,FDisplayMath,FCodeLeaf:Boolean;
-    FEquationCounter,FMathWidth,FExpansionDepth,FExpansionBudget,FNoteDepth:Integer;
-    FMathLevel,FMathBaseSize:Integer;
-    FHeadingSize:Integer;
-    FHeadingPoints:Double;
-    FOpenTypeText:Boolean;
+    FMathLeaf,FDisplayMath,FCodeLeaf,FCramped:Boolean;
+    FEmptyMetrics:array of record
+      Name:string; Style:TFontStyles; Pixels,Height,Baseline:Integer;
+    end;
+    FEquationCounter,FMathWidth,FLineWidth,FExpansionDepth,FExpansionBudget,FNoteDepth:Integer;
+    FExpansionTemplate:TMathNode;
+    FExpansionSource:string;
+    FExpansionRevision:QWord;
+    FMathSize:TTeXMathSize;
+    FMathBaseSize:Integer;
+    FSymbolMetrics:array[5..10] of TTeXFontMetric;
+    FInHeading:Boolean;
     FStyles,FBaseStyles:TTeXStyles;
     FStyleContext,FStyleDirectory:string;
     FStyleRegistryRevision:QWord;
     FCounterContext:TTeXContext;
     FPageOrigins,FPageGroups:array of Integer;
+    FFirstMargin:Integer;
     FPageLines:TPageLines;
-    FBaseHeight,FPageFirst,FPageBody,FPageGap:Integer;
+    FPageSpaces:TPageLineSpaces;
+    FPageContributions:TPageLineContributions;
+    FTextEdges:TPageTextEdges;
+    FFirstTextBox,FLastTextBox,FLastTextBottom:Integer;
+    FTrailingPageSpace:TPageSpace;
+    FBaseHeight:Integer;
     FAppliedPageShifts:TPageShifts;
     FEditingSpaceID,FEditingSpaceHeight,FEditingSpaceLine,FEditingSpaceSlide:Integer;
     FEditingSpaceBounds:TRect;
@@ -132,32 +172,48 @@ type
     procedure InheritDraft(Child:TParagraphDraft);
     function DetachContent(Width:Integer):TDraftBox;
     function ExpandedMacro(Node:TMathNode; Size:Integer):TDraftBox;
-    function ExpandedProseMacro(Node:TMathNode):TMathNode;
+    function ExpandCommand(Node:TMathNode; MathMode:Boolean):TMathNode;
     function PackageBox(Node:TMathNode; Size:Integer):TDraftBox;
-    function NativeBox(Node:TMathNode; Size:Integer; MathMode:Boolean=False):TDraftBox;
+    function HorizontalBox(Field:TMathNode; ScriptSize:Boolean):TDraftBox;
+    function BarBox(Body:TDraftBox; ID:Integer; Overline,InText:Boolean):TDraftBox;
+    function NativeBox(Node:TMathNode; Size:Integer; Mode:TNativeBoxMode=nbParagraph):TDraftBox;
+    function DraftLengths(Em,LineWidth,PixelsPerPoint:Double):TLengthContext;
+    function DraftDimension(const Value:string; Em,LineWidth:Double; Fallback:Integer; PixelsPerPoint:Double):Integer;
     function BoxDimension(const Value:string; Box:TDraftBox; Size,LineWidth,Default:Integer; Vertical:Boolean=False):Integer;
     procedure PositionParagraphBox(Box,Body:TDraftBox; Size:Integer; const Position,Inner,HeightSpec:string);
     function DiagonalBox(Node:TMathNode; Size:Integer):TDraftBox;
     function AnchorFor(ID:Integer):Integer;
     function FieldByID(ID:Integer):TMathNode;
-    function TextFontShape(const Family,Series,Shape:string; Points:Double; const Encoding:string):string;
+    procedure UseTextFamily;
+    procedure TextAttributes(out Family,Series,Shape:string);
+    function TextFontShape(const Family,Series,Shape:string; Points:Double; const Encoding:string; Effective:PDouble=nil):string;
     function TextGlyph(Box:TDraftBox; Code:Integer; Literal:Boolean=False):Integer;
+    function RunGlyph(Box:TDraftBox; Index:Integer):Integer; inline;
+    function ShapeWord(Box:TDraftBox; const Text:string; Font:TTeXFontMetric=nil):TTeXTextRun;
     procedure ShapeTextBox(Box:TDraftBox);
+    function OutlinesReady(Box:TDraftBox):Boolean;
     function EditingCaption(const Name:string):TDraftBox;
     procedure FormulaEnvironmentCaptions(Box:TDraftBox; Node:TMathNode);
     function TextSymbolBox(Node:TMathNode; Size:Integer):TDraftBox;
-    function MathGlyphBox(Index,ID,Size,CharCount:Integer):TDraftBox;
+    function MathGlyphBox(Index,ID,Size,CharCount:Integer; OperatorGlyph:Boolean=False):TDraftBox;
     function PackageGlyphBox(Node:TMathNode; Size:Integer; MathMode:Boolean=False):TDraftBox;
+    function WidgetSymbolBox(Node:TMathNode; Size:Integer; const Symbol,Face:string):TDraftBox;
     function BraceBox(Node:TMathNode; Size:Integer):TDraftBox;
     function TextAccentBox(Node:TMathNode; Size:Integer):TDraftBox;
     procedure StyleBox(Box:TDraftBox; Index:Integer);
     function FormulaBox(Node:TMathNode; Size:Integer):TDraftBox;
     function SourcePreviewBox(Node:TMathNode; Preview,Code:TDraftBox; Inline:Boolean; Padding:Integer=4):TDraftBox;
     function ProseSourceBox(Node:TMathNode; Size,Width:Integer):TDraftBox;
-    function GridBox(Node:TMathNode; Size:Integer; Centered:Boolean; LeftAligned:Boolean=False; RowGap:Integer=0; const ColumnAlign:string=''; Small:Boolean=False):TDraftBox;
+    function GridBox(Node:TMathNode; Size:Integer; Kind:TMathGridKind; const Columns:string='';
+      Anchor:Char='c'; OuterLevel:Integer=0):TDraftBox;
+    function ArrayBox(Node:TMathNode; Size:Integer; Kind:TMathGridKind):TDraftBox;
+    procedure SelectBoxFont(Box:TDraftBox);
     function Leaf(const S:string; ID,Size,FirstChar:Integer):TDraftBox;
     function TextBox(Node:TMathNode; Size:Integer):TDraftBox;
     function TableBox(Node:TMathNode; Size:Integer):TDraftBox;
+    function ImageDocument(const Key,Path:string):IVectorDocument;
+    function CachedImage(const Key:string):TDraftImage;
+    procedure CacheImage(const Key:string; Image:TDraftImage);
     function FigureBox(Node:TMathNode; Size:Integer):TDraftBox;
     function PDFPagesBox(Node:TMathNode; Size:Integer):TDraftBox;
     function LogoBox(Node:TMathNode; Size:Integer):TDraftBox;
@@ -167,32 +223,53 @@ type
     procedure AddSourceControl(Box:TDraftBox; PreviewBottom,Offset:Integer; Expanded,Formula:Boolean);
     procedure ClearBoxIDs(Box:TDraftBox);
     function VerbatimBox(Node:TMathNode; Size:Integer):TDraftBox;
+    function InlineCodeBox(Node:TMathNode; Size:Integer):TDraftBox;
     function EnvironmentBox(Node:TMathNode; Size,Width:Integer):TDraftBox;
     function PresentationTheme:TBeamerTheme;
     function BeamerContent(Node:TMathNode; Width:Integer; const Style:string=''; Color:TColor=clNone; MeasureOnly:Boolean=False):TDraftBox;
     function BeamerBox(Node:TMathNode; Size,Width,Slide:Integer):TDraftBox;
-    function BeamerTitlePage(Node:TMathNode; Width:Integer):TDraftBox;
-    function VerticalSpaceBox(Node:TMathNode; Size:Integer):TDraftBox;
+    function BeamerTitlePage(Width:Integer):TDraftBox;
+    function VerticalSpaceBox(Node:TMathNode; Size,Pixels:Integer; const Dimension:TSpaceDimension):TDraftBox;
     function GeneratedBox(Node:TMathNode; Width:Integer):TDraftBox;
     function TitleBox(Node:TMathNode; Size,Width:Integer):TDraftBox;
     function MathBox(Node:TMathNode; Size:Integer):TDraftBox;
+    function HorizontalSpaceBox(Node:TMathNode; Size:Integer; const Space:THorizontalSpace; InMath:Boolean):TDraftBox;
     function MathBoxContent(Node:TMathNode; Size:Integer):TDraftBox;
     function ModularBox(Node:TMathNode; Size:Integer; const Command:string):TDraftBox;
-    function ScriptBox(Node:TMathNode; Size:Integer):TDraftBox;
+    function FractionBox(Node:TMathNode; First,Size:Integer):TDraftBox;
+    function StyledChild(Node:TMathNode; Level:Integer; Cramped:Boolean; Display:Boolean=False):TDraftBox;
+    function ScriptBox(Node:TMathNode):TDraftBox;
+    function MathSymbols(Level:Integer):TTeXFontMetric;
+    function MathPixels(Size:Integer):Double;
+    function MathExtent(Box:TDraftBox; Above:Boolean):Double;
+    procedure PositionScripts(Base,Upper,Lower:TDraftBox; Size:Integer; Character:Boolean);
     function MathFontPoints(Level:Integer):Integer;
     function MathFontSize(Level:Integer):Integer;
     function MathChoiceArgument(Node:TMathNode; Level:Integer; Display:Boolean):TMathNode;
+    procedure UseOperatorFont;
     function MathFontGlyph(const Token:string):Integer;
     function MathTextBox(Node:TMathNode; Size:Integer):TDraftBox;
     function MeasureEm(Size:Integer):Double;
-    function LimitSpacing(Size,Index:Integer; Default:Double):Integer;
+    function ExtensionEm:Double; inline;
+    function NullDelimiterPixels:Double;
+    function MathQuad(Size:Integer):Double;
+    function ExtensionParameter(Index:Integer; Default:Double):Double;
     function InkTop(Box:TDraftBox):Integer;
     function InkBottom(Box:TDraftBox):Integer;
-    function DelimitedBox(Body:TDraftBox; const Left,Right:string; Size,ID:Integer; Stretch:Boolean=True):TDraftBox;
+    function DelimitedBox(Body:TDraftBox; const Left,Right:string; Size,ID:Integer;
+      Stretch:Boolean=True; Minimum:Double=0; OmitNull:Boolean=False):TDraftBox;
     function DelimiterKind(const Token:string):string;
-    function SequenceBox(Node:TMathNode; First,Last,Size:Integer):TDraftBox;
-    procedure Collect(Box:TDraftBox; X,Y:Integer; Slide:Integer=0);
-    procedure MergeWordRegions;
+    function SingleDelimiter(Node:TMathNode; const Token:string; Size:Integer; Height:Double):TDraftBox;
+    function SequenceBox(Node:TMathNode; First,Last,Size:Integer; LeadingOrd:Boolean=False;
+      const SmashSides:string=''):TDraftBox;
+    procedure UpdateSourceMap;
+    procedure BuildSourceMap;
+    procedure CodeStops(Box:TDraftBox; var Stops:TCharStops);
+    function GetRegions:TDraftRegions;
+    function GetLinks:TDraftLinks;
+    function GetSourceToggles:TDraftSourceToggles;
+    procedure Collect(Box:TDraftBox; X,Y,Slide:Integer; var RegionCount,LinkCount,ToggleCount:Integer);
+    procedure MergeWordRegions(RegionCount:Integer);
     function PaintColor(Value:TColor):TColor;
     procedure DrawBox(Box:TDraftBox; X,Y:Integer);
   public
@@ -210,7 +287,8 @@ type
     ShowSourceControls,OverlaySourceControls:Boolean;
     PreserveColors:Boolean;
     HideEditingMarks,HideEnvironmentCaptions:Boolean;
-    PageLayout:Boolean;
+    ActiveGridTail:Integer;
+    PageLayout,MeasureOnly,DeferSourceMap:Boolean;
     SuppressParagraphIndent:Boolean;
     DiagramSitePrefix:string;
     Generated:TGeneratedPreview;
@@ -218,19 +296,22 @@ type
     StyleSeed:TTeXStyles;
     TextStyleSeed:TTeXTextStyle;
     TextColorSeed:TColor;
-    Regions:TDraftRegions;
-    Links:TDraftLinks;
-    SourceToggles:TDraftSourceToggles;
     SourceHover:TPoint;
     PinnedSourceOffset:Integer;
     Height:Integer;
     destructor Destroy; override;
     property RootBox:TDraftBox read FRoot;
+    property SourceText:string read FSource;
+    property Regions:TDraftRegions read GetRegions;
+    property FieldLookup:TMathFieldIndex read FFieldIndex;
+    property Links:TDraftLinks read GetLinks;
+    property SourceToggles:TDraftSourceToggles read GetSourceToggles;
     function DetachRootBox:TDraftBox;
     function ContentInkBounds:TRect;
     function MarginBounds:TRect;
     function PageLines:TPageLines;
-    procedure Paginate(FirstRoom,BodyHeight,Gap:Integer);
+    procedure MeasurePageInk(var Line:TPageLine; Box:TDraftBox; Y:Integer);
+    procedure MeasurePageBlock(var Block:TPageBlock);
     procedure PlacePageLines(const Shifts:TPageShifts; NewHeight:Integer);
     property NativeHeight:Integer read FBaseHeight;
     function SourceControlVisible(const Toggle:TDraftSourceToggle):Boolean;
@@ -240,50 +321,134 @@ type
     property EditingSpaceLine:Integer read FEditingSpaceLine;
     procedure PaintSourceControls(Canvas:TCanvas; OffsetX:Integer=0; OffsetY:Integer=0);
     property Styles:TTeXStyles read FStyles;
-    procedure Layout(Canvas:TCanvas; Node:TMathNode; Width:Integer; Paragraph:Boolean; FontSize:Integer=12; Previous:TTeXLayout=nil; const Source:string=''; Scale:Double=1; PixelsPerEm:Double=0);
+    procedure Layout(Canvas:TCanvas; Node:TMathNode; Width:Integer; Paragraph:Boolean; FontSize:Integer=12;
+      Previous:TTeXLayout=nil; const Source:string=''; Scale:Double=1; PixelsPerEm:Double=0;
+      PreparedStyles:TTeXStyles=nil; PreparedTextStyle:PTeXTextStyle=nil; PreparedShapes:PTextShapeCache=nil;
+      WordEdit:Boolean=False);
     procedure Paint(Canvas:TCanvas; Surface:TPreviewSurface=nil; Picture:TPicture=nil; OffsetX:Integer=0; OffsetY:Integer=0; DrawControls:Boolean=True);
   end;
+function FieldByteOffset(const Text:string; Position:Integer):Integer;
+function FieldCharOffset(const Text:string; Offset:Integer):Integer;
 implementation
-uses CommandDefinition, TeXPackagePreview, DiagramPreview, MathCommands, CommutativeDiagrams, SourceStyle, PlotColors, TikZModel, ListingCode, TeXPreambleCommands, PDFInclusion, TeXDocumentMetrics, OpenTypeShaping, LCLIntf, TeXColors, TeXLists;
-constructor TDraftImage.Create;
-begin inherited Create; References:=1; Picture:=TPicture.Create; Surface:=TPreviewSurface.Create; Surface.PreserveColors:=True; end;
+uses FPReadJPEG, TeXInputs, NativeTeXGlyphs, CommandDefinition, TeXPackagePreview, DiagramPreview, CommutativeDiagrams, SourceStyle, TikZModel, ListingCode, TeXPreambleCommands, PDFInclusion, TeXDocumentMetrics, OpenTypeShaping, LCLIntf, TeXColors, TeXLists, SourceBuffers;
+function FieldByteOffset(const Text:string; Position:Integer):Integer;
+begin
+  if Position<=0 then Exit(0);
+  if Position>=Length(Text) then Exit(Length(Text));
+  Result:=UTF8CodepointToByteIndex(PChar(Text),Length(Text),Position);
+  if Result<0 then Result:=Length(Text);
+end;
+function FieldCharOffset(const Text:string; Offset:Integer):Integer;
+begin Result:=UTF8Length(PChar(Text),EnsureRange(Offset,0,Length(Text))); end;
+function TDraftRegion.CaretX(Position:Integer):Integer;
+begin
+  Position:=EnsureRange(Position,0,CharCount);
+  if Position<Length(Stops) then Result:=Bounds.Left+Stops[Position]
+  else Result:=Bounds.Left+Round(Double(Bounds.Width)*Position/Max(1,CharCount));
+end;
+constructor TDraftImage.Create(KeepColors:Boolean);
+begin
+  inherited Create; References:=1; Picture:=TPicture.Create;
+  Surface:=TPreviewSurface.Create; Surface.PreserveColors:=KeepColors;
+end;
 destructor TDraftImage.Destroy;
 begin Surface.Free; Picture.Free; inherited Destroy; end;
 procedure TDraftImage.Retain;
 begin Inc(References); end;
 procedure TDraftImage.Release;
 begin Dec(References); if References=0 then Free; end;
-function TDraftChildren.GetCount:Integer;
-begin if FItems=nil then Result:=0 else Result:=FItems.Count; end;
-function TDraftChildren.GetItem(Index:Integer):TObject;
+destructor TDraftArtwork.Destroy;
 begin
-  if FItems=nil then raise EListError.CreateFmt('Invalid child index %d',[Index]);
-  Result:=FItems[Index];
+  if Image<>nil then Image.Release;
+  if OwnGenerated then Generated.Free;
+  inherited Destroy;
 end;
-function TDraftChildren.Add(Item:TObject):Integer;
+function TDraftBox.Art:TDraftArtwork;
 begin
-  if FItems=nil then FItems:=TFPObjectList.Create(True);
-  Result:=FItems.Add(Item);
+  if FArtwork=nil then begin
+    FArtwork:=TDraftArtwork.Create;
+    FArtwork.BoxTitleColor:=clNone;
+  end;
+  Result:=FArtwork;
 end;
-procedure TDraftChildren.Insert(Index:Integer; Item:TObject);
+procedure TDraftBox.SetFrame(Stroke:Integer);
+var I:Integer;
 begin
-  if FItems=nil then FItems:=TFPObjectList.Create(True);
-  FItems.Insert(Index,Item);
+  Shape:=9; Lines:=nil;
+  if Stroke<=0 then Exit;
+  Art.AccentHeight:=Stroke;
+  SetLength(Lines,4);
+  Lines[0].A:=Point(0,0); Lines[1].A:=Point(W,0);
+  Lines[2].A:=Point(W,H); Lines[3].A:=Point(0,H);
+  for I:=0 to 3 do Lines[I].B:=Lines[(I+1) mod 4].A;
 end;
-function TDraftChildren.Extract(Item:TObject):TObject;
-begin if FItems=nil then Result:=nil else Result:=FItems.Extract(Item); end;
-function TDraftChildren.IndexOf(Item:TObject):Integer;
-begin if FItems=nil then Result:=-1 else Result:=FItems.IndexOf(Item); end;
-function TDraftChildren.Last:TObject;
-begin if FItems=nil then Result:=nil else Result:=FItems.Last; end;
-procedure TDraftChildren.Clear;
-begin FreeAndNil(FItems); end;
-procedure TDraftChildren.Free;
-begin Clear; end;
+function TDraftBox.GetPicture:TPicture;
+begin if (FArtwork=nil) or (FArtwork.Image=nil) then Exit(nil); Result:=FArtwork.Image.Picture; end;
+function TDraftBox.GetSurface:TPreviewSurface;
+begin if (FArtwork=nil) or (FArtwork.Image=nil) then Exit(nil); Result:=FArtwork.Image.Surface; end;
 constructor TDraftBox.Create;
-begin inherited Create; FillColor:=clNone; BoxTitleColor:=clNone; ToggleOffset:=-1; DefinitionArgument:=-1; Glyph:=-1; LinkOffset:=-1; LeftGlyph:=-1; RightGlyph:=-1; ID:=-1; CharCount:=-1; end;
+begin
+  inherited Create;
+  FillChar(FOutlines,SizeOf(FOutlines),$FF);
+  FillColor:=clNone; ToggleOffset:=-1;
+  DefinitionArgument:=-1; LinkOffset:=-1; ID:=-1; CharCount:=-1;
+end;
+function TDraftBox.GetGlyph(Slot:Integer):Integer;
+begin Result:=FOutlines[Slot]; end;
+procedure TDraftBox.SetGlyph(Slot,Index:Integer);
+begin
+  ReleaseTeXGlyph(FOutlines[Slot]); FOutlines[Slot]:=Index; RetainTeXGlyph(Index);
+end;
+procedure TDraftBox.ReleaseRun;
+var I:Integer;
+begin
+  for I:=0 to High(TextRun.Glyphs) do ReleaseTeXGlyph(TextRun.Glyphs[I].Outline-1);
+  TextRun.Glyphs:=nil; TextRun.Prepared:=False; TextRun.WidgetFallback:=False;
+end;
 destructor TDraftBox.Destroy;
-begin if Image<>nil then Image.Release else begin Surface.Free; Picture.Free; end; if OwnGenerated then Generated.Free; Children.Free; inherited Destroy; end;
+var I:Integer;
+begin
+  ReleaseRun;
+  for I:=0 to High(FOutlines) do ReleaseTeXGlyph(FOutlines[I]);
+  FArtwork.Free; Children.Clear; inherited Destroy;
+end;
+{ Accumulate subpixel advances through nested lists. Raster bounds and caret
+  stops stay integral, including after justification. }
+procedure TDraftBox.MeasureWidth(Value:Double);
+begin
+  W:=Round(Value); WidthFraction:=Round((Value-W)*32768);
+end;
+function TDraftBox.NaturalWidth:Double;
+begin Result:=W+WidthFraction/32768; end;
+function TDraftBox.LineAdvance:Double;
+begin
+  Result:=NaturalWidth;
+  if TextRun.Valid and not Cached and (W=Round(TextRun.Width*TextEm)) then
+    Result:=TextRun.Width*TextEm;
+end;
+procedure TDraftBox.SetAtomicStops(Count:Integer);
+var I:Integer;
+begin
+  CharCount:=Count;
+  if Count<=0 then begin Stops:=nil; Exit; end;
+  SetLength(Stops,Count+1); Stops[0]:=0;
+  for I:=1 to Count do Stops[I]:=W;
+end;
+procedure TDraftBox.SetTextStops;
+var I:Integer;
+begin
+  SetLength(Stops,Length(TextRun.Stops));
+  for I:=0 to High(Stops) do Stops[I]:=Round(TextRun.Stops[I]*TextEm);
+  TextRun.Stops:=nil;
+end;
+procedure TDraftBox.OffsetChildren(DX,DY:Integer; First:Integer);
+var I:Integer; Child:TDraftBox;
+begin
+  if (DX=0) and (DY=0) then Exit;
+  for I:=First to Children.Count-1 do begin
+    Child:=TDraftBox(Children[I]); Inc(Child.X,DX); Inc(Child.Y,DY);
+  end;
+end;
 procedure TDraftBox.Scale(Factor:Double);
 var I:Integer;
   procedure Pixel(var Value:Integer);
@@ -292,11 +457,15 @@ var I:Integer;
   begin Pixel(Value.Left); Pixel(Value.Top); Pixel(Value.Right); Pixel(Value.Bottom); end;
 begin
   if Factor=1 then Exit;
-  Pixel(X); Pixel(Y); Pixel(W); Pixel(H); Pixel(Baseline); Pixel(Size); Pixel(PixelHeight);
-  Pixel(ImagePadding); Pixel(ImageWidth); Pixel(RuleY); Pixel(AccentWidth); Pixel(AccentHeight);
-  Pixel(BoxTitleHeight); Pixel(BoxInnerArc); Pixel(LeftWidth); Pixel(RightWidth); Pixel(InkAbove); Pixel(InkBelow);
-  TextEm:=TextEm*Factor; GlueStretch:=GlueStretch*Factor; GlueShrink:=GlueShrink*Factor; HyphenWidth:=HyphenWidth*Factor;
-  Bounds(Anchor);
+  Pixel(X); Pixel(Y); MeasureWidth(NaturalWidth*Factor); Pixel(H); Pixel(Baseline); Pixel(Size); Pixel(PixelHeight);
+  Pixel(InkAbove); Pixel(InkBelow);
+  if FArtwork<>nil then with FArtwork do begin
+    Bounds(Anchor); Pixel(ImageWidth); Pixel(RuleY); Pixel(AccentWidth); Pixel(AccentHeight);
+    Pixel(BoxTitleHeight); Pixel(BoxInnerArc); Pixel(LeftWidth); Pixel(RightWidth);
+  end;
+  TextEm:=TextEm*Factor; HyphenWidth:=HyphenWidth*Factor; ItalicKern:=ItalicKern*Factor;
+  if StretchOrder=goNormal then GlueStretch:=GlueStretch*Factor;
+  if ShrinkOrder=goNormal then GlueShrink:=GlueShrink*Factor;
   for I:=0 to High(Stops) do Pixel(Stops[I]);
   for I:=0 to High(Lines) do begin Pixel(Lines[I].A.X); Pixel(Lines[I].A.Y); Pixel(Lines[I].B.X); Pixel(Lines[I].B.Y); Pixel(Lines[I].Width); end;
   for I:=0 to High(MathBreaks) do Pixel(MathBreaks[I].Offset);
@@ -309,7 +478,7 @@ destructor TParagraphDraft.Destroy;
 var I:Integer;
 begin
   if FBeamerThemeOwner then FBeamerTheme.Free;
-  FCounterContext.Free; FStyles.Free; FBaseStyles.Free; FFieldIndex.Free; FNodes.Free; FTextShapes.Free; FRoot.Free;
+  FExpansionTemplate.Free; FCounterContext.Free; FStyles.Free; FBaseStyles.Free; FFieldIndex.Free; FNodes.Free; FRoot.Free;
   if FImages<>nil then begin for I:=0 to FImages.Count-1 do TDraftImage(FImages.Objects[I]).Release; FImages.Free; end;
   inherited Destroy;
 end;
@@ -318,38 +487,75 @@ begin Result:=FRoot; FRoot:=nil; end;
 procedure TParagraphDraft.InheritDraft(Child:TParagraphDraft);
 begin
   Child.Macros:=Macros; Child.Directory:=Directory; Child.TeXEngine:=TeXEngine;
-  Child.Context:=Context; Child.ContextOffset:=ContextOffset; Child.HeadingContext:=HeadingContext;
+  Child.Context:=Context; Child.ContextOffset:=ContextOffset; Child.HeadingContext:=HeadingContext; Child.FInheritedContext:=True;
   Child.StyleSeed:=FStyles; Child.TextStyleSeed:=FTextStyle; Child.TextColorSeed:=FDefaultColor;
   Child.SourceFontName:=SourceFontName; Child.SourceFontPixels:=SourceFontPixels;
   Child.HideEditingMarks:=HideEditingMarks; Child.ShowSourceControls:=ShowSourceControls;
   Child.HideEnvironmentCaptions:=HideEnvironmentCaptions; Child.OverlaySourceControls:=OverlaySourceControls;
-  Child.FControlSourceBase:=FControlSourceBase;
+  Child.FControlSourceBase:=FControlSourceBase; Child.FLineWidth:=FLineWidth;
   Child.DocumentFontSize:=DocumentFontSize; Child.PreserveColors:=PreserveColors;
   Child.FBeamerTheme:=FBeamerTheme; Child.FBeamerProjection:=FBeamerProjection;
   Child.SuppressParagraphIndent:=True;
+  { The enclosing draft builds source regions after positioning the child. }
+  Child.MeasureOnly:=True;
+end;
+type
+  TRunningRule=class(TDraftBox)
+    AutoWidth,AutoHeight,AutoDepth:Boolean;
+  end;
+
+function HasLineBaseline(B:TDraftBox):Boolean;
+begin
+  { A discarded leading or trailing space still carries caret metrics. }
+  Result:=(B.H>0) and ((B.Children.Count>0) or (B.Shape<>0) or
+    ((B.W>0) and (Trim(B.Text)<>'')) or
+    (B.HasInkMetric and ((B.InkAbove>0) or (B.InkBelow>0))));
 end;
 function TParagraphDraft.DetachContent(Width:Integer):TDraftBox;
-var I:Integer; B:TDraftBox; HaveBaseline:Boolean;
+var I,NextX:Integer; B,Ink:TDraftBox; HaveBaseline:Boolean; Advance:Double;
 begin
-  Result:=DetachRootBox; Result.ParagraphContent:=True; Result.W:=0; Result.H:=Max(0,Height-20); HaveBaseline:=False;
+  Advance:=0; NextX:=0;
+  Result:=DetachRootBox; Result.ParagraphContent:=True; Result.H:=Max(0,Height-20); HaveBaseline:=False;
   for I:=0 to Result.Children.Count-1 do begin
     B:=TDraftBox(Result.Children[I]); Dec(B.X,10); Dec(B.Y,10);
-    Result.W:=Max(Result.W,B.X+B.W);
-    if not HaveBaseline and (B.H>0) and ((B.W>0) or B.HasInkMetric) and
-      ((Trim(B.Text)<>'') or (B.Children.Count>0) or (B.Shape<>0) or B.HasInkMetric) then begin
+    if HboxLayout and (Width<0) then begin
+      if B.X<>NextX then Advance:=B.X;
+      NextX:=B.X+B.W; B.X:=Round(Advance);
+      Advance+=B.LineAdvance;
+    end else if not FVerticalBox then Result.W:=Max(Result.W,B.X+B.W);
+    if FVerticalBox and not B.VerticalAnchor then begin
+      if (B is TRunningRule) and TRunningRule(B).AutoWidth then begin
+        B.W:=Result.W; TDraftBox(B.Children[0]).W:=B.W;
+      end;
+      if B.VerticalAdjustment then begin
+        HaveBaseline:=True; Result.InkBelow:=0;
+      end else if HasLineBaseline(B) or B.HasInkMetric then begin
+        Result.InkBelow:=Result.H-B.Y-B.Baseline;
+        if not HaveBaseline then begin Result.Baseline:=B.Y+B.Baseline; HaveBaseline:=True; end;
+      end;
+    end else if not HaveBaseline and HasLineBaseline(B) then begin
       Result.Baseline:=B.Y+B.Baseline; HaveBaseline:=True;
     end;
   end;
-  if Width>=0 then Result.W:=Width;
+  if Width>=0 then Result.W:=Width
+  else if HboxLayout then Result.MeasureWidth(Advance);
+  if HboxLayout then for I:=0 to Result.Children.Count-1 do begin
+    B:=TDraftBox(Result.Children[I]);
+    if not (B is TRunningRule) then Continue;
+    Ink:=TDraftBox(B.Children[0]);
+    if TRunningRule(B).AutoHeight then begin Inc(B.H,B.Y); B.Baseline:=Result.Baseline; B.Y:=0; end;
+    if TRunningRule(B).AutoDepth then B.H:=Result.H-B.Y;
+    Ink.H:=B.H;
+  end;
 end;
 function TParagraphDraft.PageLines:TPageLines;
-var I,J:Integer; Box:TDraftBox;
+var I,J,Index:Integer; Box:TDraftBox; Adjusted,AfterSkip:Boolean;
   function FirstSource(Part:TDraftBox):Integer;
   var Node:TMathNode; K:Integer;
   begin
     Result:=MaxInt; Node:=FieldByID(Part.ID);
     if Node<>nil then begin
-      Result:=MathSourceOffset(Node)+Length(UTF8Copy(Node.Text,1,Part.FirstChar));
+      Result:=MathSourceOffset(Node)+FieldByteOffset(Node.Text,Part.FirstChar);
       Node:=Node.Parent;
       while Node<>nil do begin
         if Node.Kind in [mkFormula,mkDiagram] then Result:=MathSourceOffset(Node)-Length(Node.Prefix);
@@ -362,41 +568,88 @@ begin
   if (Generated<>nil) and Generated.IsNative and GeneratedBlock(FSource) then Exit(Generated.PageLines);
   if (Length(FPageOrigins)=0) and (FRoot<>nil) then begin
     SetLength(FPageOrigins,FRoot.Children.Count); SetLength(FPageGroups,FRoot.Children.Count);
+    Adjusted:=False; AfterSkip:=False;
     for I:=0 to FRoot.Children.Count-1 do begin
       Box:=TDraftBox(FRoot.Children[I]); FPageOrigins[I]:=Box.Y;
+      if Box.VerticalAdjustment and not Box.InlineFlow then begin
+        Index:=0;
+        if Box.ProtectedSkip and (Box.ID>=0) then begin
+          Index:=FirstSource(Box); if Index=MaxInt then Index:=0;
+        end;
+        FTrailingPageSpace.Append(Box.BreakGap,Box.ProtectedSkip,Index);
+        AfterSkip:=True; FPageGroups[I]:=High(FPageLines); Continue;
+      end;
+      if Box.VerticalAnchor then begin FPageGroups[I]:=High(FPageLines); Continue; end;
       if Box.MarginAnchor<>nil then begin FPageGroups[I]:=-1; Continue; end;
       J:=High(FPageLines);
-      if (J<0) or (Box.Y>=FPageLines[J].Bottom) then begin
+      if (J<0) or (not Box.VerticalBoundary and (AfterSkip or FPageLines[J].BoundaryOnly or
+         (Box.Y>FPageLines[J].Bottom) or ((Box.Y=FPageLines[J].Bottom) and
+          not (Box.HasInkMetric and (Box.H=0) and (Box.W=0))))) then begin
         Inc(J); SetLength(FPageLines,J+1); FPageLines[J].Top:=Box.Y; FPageLines[J].SourceOffset:=MaxInt;
+        FPageLines[J].BoundaryOnly:=Box.VerticalBoundary; FPageLines[J].Bottom:=Box.Y; Adjusted:=False;
+        if AfterSkip then begin
+          Index:=Length(FPageSpaces); SetLength(FPageSpaces,Index+1);
+          FPageSpaces[Index].Index:=J; FPageSpaces[Index].Space:=FTrailingPageSpace;
+          FTrailingPageSpace:=Default(TPageSpace); AfterSkip:=False;
+        end;
       end;
-      FPageLines[J].Bottom:=Max(FPageLines[J].Bottom,Box.Y+Max(1,Box.H));
+      if Box.VerticalBoundary and (Box.PageAdjustment<=PageEjectPenalty) and not FPageLines[J].BoundaryOnly then begin
+        FTrailingPageSpace:=Default(TPageSpace); AfterSkip:=False;
+      end;
+      if not Box.VerticalBoundary then begin
+        FPageLines[J].Bottom:=Max(FPageLines[J].Bottom,Box.Y+Max(1,Box.H));
+        MeasurePageInk(FPageLines[J],Box,Box.Y);
+      end;
       FPageLines[J].SourceOffset:=Min(FPageLines[J].SourceOffset,FirstSource(Box));
       FPageLines[J].Slide:=Box.Slide;
-      FPageLines[J].ForceAfter:=FPageLines[J].ForceAfter or (Box.BreakPenalty=-10000); FPageGroups[I]:=J;
+      FPageLines[J].KeepWithNext:=FPageLines[J].KeepWithNext or Box.KeepWithNext;
+      if Box.HasPageAdjustment then begin
+        if Adjusted or (FPageLines[J].BreakPenalty<=PageEjectPenalty) then
+          FPageLines[J].BreakPenalty:=Min(FPageLines[J].BreakPenalty,Box.PageAdjustment)
+        else FPageLines[J].BreakPenalty:=Box.PageAdjustment;
+        Adjusted:=True;
+      end;
+      if Box.PagePenalty<=PageEjectPenalty then FPageLines[J].BreakPenalty:=Min(FPageLines[J].BreakPenalty,Box.PagePenalty)
+      else if not Adjusted and (Box.PagePenalty<>0) then FPageLines[J].BreakPenalty:=Box.PagePenalty;
+      FPageGroups[I]:=J;
     end;
     for I:=0 to High(FPageLines) do if FPageLines[I].SourceOffset=MaxInt then begin
       if I=0 then FPageLines[I].SourceOffset:=0 else FPageLines[I].SourceOffset:=FPageLines[I-1].SourceOffset;
     end;
     for I:=0 to High(FPageGroups) do if FPageGroups[I]<0 then begin
-      J:=FRoot.Children.IndexOf(TDraftBox(FRoot.Children[I]).MarginAnchor);
-      if J>=0 then FPageGroups[I]:=FPageGroups[J];
+      Box:=TDraftBox(FRoot.Children[I]);
+      if (Box.VerticalAdjustment or Box.VerticalAnchor) and (Length(FPageLines)>0) then FPageGroups[I]:=0
+      else begin
+        J:=FRoot.Children.IndexOf(Box.MarginAnchor);
+        if J>=0 then FPageGroups[I]:=FPageGroups[J];
+      end;
+    end;
+    for I:=0 to High(FPageContributions) do with FPageContributions[I] do begin
+      First:=FPageGroups[First]; After:=FPageGroups[After-1]+1;
     end;
   end;
   Result:=FPageLines;
 end;
-procedure TParagraphDraft.Paginate(FirstRoom,BodyHeight,Gap:Integer);
-var Shifts:TPageShifts; NewHeight:Integer;
+procedure TParagraphDraft.MeasurePageInk(var Line:TPageLine; Box:TDraftBox; Y:Integer);
 begin
-  if (FPageFirst=FirstRoom) and (FPageBody=BodyHeight) and (FPageGap=Gap) then Exit;
-  if (Generated<>nil) and Generated.IsNative and GeneratedBlock(FSource) then begin
-    Generated.Paginate(FirstRoom,BodyHeight,Gap); Height:=Generated.Height;
-    if (FRoot<>nil) and (FRoot.Children.Count>0) then TDraftBox(FRoot.Children[0]).H:=Height;
-    Regions:=nil; Links:=nil; SourceToggles:=nil; Collect(FRoot,0,0);
-    FPageFirst:=FirstRoom; FPageBody:=BodyHeight; FPageGap:=Gap; Exit;
+  if Box.H>0 then Line.MeasureInk(Y+InkTop(Box),Y+Box.Baseline);
+end;
+procedure TParagraphDraft.MeasurePageBlock(var Block:TPageBlock);
+begin
+  { Pagination owns the shifts. The measured geometry stays read-only until
+    the next layout replaces the arrays. }
+  Block.Lines:=PageLines; Block.NativeHeight:=FBaseHeight;
+  Block.Spaces:=FPageSpaces; Block.TrailingSpace:=FTrailingPageSpace;
+  Block.Contributions:=FPageContributions;
+  Block.TextEdges:=FTextEdges;
+  if Block.TextEdges.StartsText then
+    Block.TextEdges.StartsText:=(Length(Block.Lines)>0) and
+      (FPageGroups[FFirstTextBox]=Ord(Block.Lines[0].BoundaryOnly));
+  if Block.TextEdges.EndsText then begin
+    Block.TextEdges.EndsText:=FPageGroups[FLastTextBox]=High(Block.Lines);
+    if Block.TextEdges.EndsText then
+      Block.TextEdges.EndOffset:=FLastTextBottom-Max(Block.NativeHeight,Block.Lines[High(Block.Lines)].Bottom);
   end;
-  NewHeight:=PaginateLines(PageLines,FBaseHeight,FirstRoom,BodyHeight,Gap,Shifts);
-  PlacePageLines(Shifts,NewHeight);
-  FPageFirst:=FirstRoom; FPageBody:=BodyHeight; FPageGap:=Gap;
 end;
 procedure TParagraphDraft.PlacePageLines(const Shifts:TPageShifts; NewHeight:Integer);
 var I:Integer;
@@ -406,8 +659,8 @@ begin
     Generated.PlacePageLines(Shifts,NewHeight); Height:=Generated.Height;
     if (FRoot<>nil) and (FRoot.Children.Count>0) then TDraftBox(FRoot.Children[0]).H:=Height;
     FAppliedPageShifts:=Copy(Shifts);
-    Regions:=nil; Links:=nil; SourceToggles:=nil; Collect(FRoot,0,0);
-    FPageBody:=-1; Exit;
+    UpdateSourceMap;
+    Exit;
   end;
   PageLines;
   if Length(Shifts)<>Length(FPageLines) then Exit;
@@ -416,8 +669,7 @@ begin
   Height:=NewHeight; FAppliedPageShifts:=Copy(Shifts);
   for I:=0 to High(FPageOrigins) do if FPageGroups[I]>=0 then
     TDraftBox(FRoot.Children[I]).Y:=FPageOrigins[I]+Shifts[FPageGroups[I]];
-  Regions:=nil; Links:=nil; SourceToggles:=nil; Collect(FRoot,0,0); MergeWordRegions;
-  FPageBody:=-1;
+  UpdateSourceMap;
 end;
 {$I drafteditspace.inc}
 function TParagraphDraft.ContentInkBounds:TRect;
@@ -435,7 +687,7 @@ function TParagraphDraft.MarginBounds:TRect;
 var I:Integer; Box:TDraftBox;
 begin
   Result:=Rect(0,0,0,0); if FRoot=nil then Exit;
-  for I:=0 to FRoot.Children.Count-1 do begin
+  for I:=FFirstMargin to FRoot.Children.Count-1 do begin
     Box:=TDraftBox(FRoot.Children[I]); if Box.MarginAnchor=nil then Continue;
     if Result.IsEmpty then Result:=Rect(Box.X,Box.Y,Box.X+Box.W,Box.Y+Box.H)
     else Result:=Rect(Min(Result.Left,Box.X),Min(Result.Top,Box.Y),Max(Result.Right,Box.X+Box.W),Max(Result.Bottom,Box.Y+Box.H));
@@ -469,7 +721,7 @@ begin
     finally if not Owned then Preview.Free; end;
   end;
   if Preview.Width<1 then begin if Owned then Preview.Free; Exit; end;
-  Result:=TDraftBox.Create; Result.ID:=Node.ID; Result.Shape:=16; Result.Generated:=Preview; Result.OwnGenerated:=Owned;
+  Result:=TDraftBox.Create; Result.ID:=Node.ID; Result.Shape:=16; Result.Art.Generated:=Preview; Result.Art.OwnGenerated:=Owned;
   if Preview.IsNative then begin Result.W:=Preview.Width; Result.H:=Preview.NativeHeight; end
   else begin Result.W:=Min(Width,Round(Preview.Width*FScale)); Result.H:=Round(Preview.Height*Result.W/Preview.Width); end;
   Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
@@ -497,24 +749,21 @@ begin
     end;
     Text:=Text+'\end{center}'; Tree:=ParseParagraph(Text,Macros);
     D.Macros:=Macros; D.HeadingContext:=HeadingContext; D.Directory:=Directory; D.TeXEngine:=TeXEngine;
-    D.HideEditingMarks:=True; D.DocumentFontSize:=DocumentFontSize; D.PreserveColors:=PreserveColors;
+    D.HideEditingMarks:=True; D.MeasureOnly:=True; D.DocumentFontSize:=DocumentFontSize; D.PreserveColors:=PreserveColors;
     D.Layout(FCanvas,Tree,Width,True,Size,nil,Text,FScale,MeasureEm(Size));
     Result:=D.DetachRootBox; ClearBoxIDs(Result); Result.ID:=Node.ID;
     Result.W:=Width; Result.H:=D.Height; Result.CharCount:=UTF8Length(Node.Text);
   finally Tree.Free; D.Free; Items.Free; end;
 end;
-function TParagraphDraft.VerticalSpaceBox(Node:TMathNode; Size:Integer):TDraftBox;
-var Value:Double; Units,LabelText:string; Format:TFormatSettings; Caption:TDraftBox;
+function TParagraphDraft.VerticalSpaceBox(Node:TMathNode; Size,Pixels:Integer; const Dimension:TSpaceDimension):TDraftBox;
+var LabelText:string; Format:TFormatSettings; Caption:TDraftBox;
 begin
-  Format:=DefaultFormatSettings; Format.DecimalSeparator:='.'; LabelText:=Node.Text;
+  Format:=DefaultFormatSettings; Format.DecimalSeparator:='.';
+  LabelText:=FloatToStr(Dimension.Value,Format)+' '+Dimension.Units;
   Result:=TDraftBox.Create; Result.ID:=Node.ID; Result.Shape:=17; Result.Color:=clGray;
   Result.CharCount:=UTF8Length(Node.Text);
-  if ReadVerticalSpace(Node.Text,Value,Units) then begin
-    LabelText:=FloatToStr(Value,Format)+' '+Units;
-    Result.H:=Round(Abs(TeXStyleDimension(FloatToStr(Value,Format)+Units,MathFontPoints(0)))*MeasureEm(Size)/MathFontPoints(0));
-  end;
   Caption:=Leaf(LabelText,-1,Max(7,Round(Size*0.8)),0); Caption.Color:=clGray; Caption.X:=20;
-  Result.H:=Max(Caption.H+4,Result.H); Caption.Y:=(Result.H-Caption.H) div 2;
+  Result.H:=Max(Caption.H+4,Abs(Pixels)); Caption.Y:=(Result.H-Caption.H) div 2;
   Result.Children.Add(Caption); Result.W:=Caption.W+24; Result.Baseline:=Caption.Y+Caption.Baseline;
 end;
 procedure TParagraphDraft.ClearBoxIDs(Box:TDraftBox);
@@ -527,7 +776,7 @@ procedure TParagraphDraft.AddSourceControl(Box:TDraftBox; PreviewBottom,Offset:I
 var Header,Part:TDraftBox; I,Gap:Integer;
 begin
   Header:=TDraftBox.Create; Header.Shape:=20; Header.ToggleOffset:=Offset+FControlSourceBase; Header.ToggleFormula:=Formula;
-  Header.AccentVariant:=Ord(Expanded);
+  Header.Art.AccentVariant:=Ord(Expanded);
   Box.W:=Max(58,Box.W);
   Header.W:=Box.W-8; Header.H:=28; Header.Baseline:=14;
   Header.X:=4; Header.Y:=PreviewBottom+2; Gap:=Header.H+4;
@@ -538,8 +787,8 @@ begin
   if not OverlaySourceControls or Expanded then Box.H:=Max(Box.H+Gap,Header.Y+Header.H+4);
   Box.W:=Max(Box.W,Header.W+8);
   { Source controls share a frame and theme for native diagrams and formulas.
-    Header.Anchor records the preview frame relative to the header. }
-  Header.Anchor:=Rect(-Header.X,-Header.Y,Box.W-Header.X,1);
+    Header.Art.Anchor records the preview frame relative to the header. }
+  Header.Art.Anchor:=Rect(-Header.X,-Header.Y,Box.W-Header.X,1);
   Box.Shape:=24; Box.Children.Add(Header);
 end;
 function TParagraphDraft.SourceControlVisible(const Toggle:TDraftSourceToggle):Boolean;
@@ -550,9 +799,10 @@ end;
 function TParagraphDraft.SourcePreviewAt(const Position:TPoint):TMathNode;
 var I,Distance,Best:Integer; Node:TMathNode;
 begin
+  BuildSourceMap;
   Result:=nil;
-  for I:=High(Regions) downto 0 do if PtInRect(Regions[I].Bounds,Position) then begin
-    Node:=FieldByID(Regions[I].ID);
+  for I:=High(FRegions) downto 0 do if PtInRect(FRegions[I].Bounds,Position) then begin
+    Node:=FieldByID(FRegions[I].ID);
     while Node<>nil do begin
       if (Node.Kind=mkDiagram) or ((Node.Kind=mkUnknownCommand) and IsDiagramSource(Node.TeX)) then begin Result:=nil; Break; end;
       if (Node.Kind=mkFormula) or ((Result=nil) and IsSourcePreviewNode(Node)) then Result:=Node;
@@ -565,22 +815,22 @@ begin
   { Text owns its inline command control. The left gutter exposes the
     enclosing environment, including lists without a printed heading. }
   Best:=33;
-  for I:=0 to High(Regions) do if (Position.Y>=Regions[I].Bounds.Top) and
-    (Position.Y<Regions[I].Bounds.Bottom) then begin
-    Distance:=Regions[I].Bounds.Left-Position.X;
+  for I:=0 to High(FRegions) do if (Position.Y>=FRegions[I].Bounds.Top) and
+    (Position.Y<FRegions[I].Bounds.Bottom) then begin
+    Distance:=FRegions[I].Bounds.Left-Position.X;
     if (Distance<0) or (Distance>=Best) then Continue;
-    Node:=FieldByID(Regions[I].ID);
+    Node:=FieldByID(FRegions[I].ID);
     while (Node<>nil) and (Node.Kind<>mkEnvironment) do Node:=Node.Parent;
     if (Node<>nil) and IsSourcePreviewNode(Node) then begin Result:=Node; Best:=Distance; end;
   end;
 end;
 function TParagraphDraft.SourcePreviewBox(Node:TMathNode; Preview,Code:TDraftBox; Inline:Boolean; Padding:Integer):TDraftBox;
-var I,Width:Integer; Background:TDraftBox;
+var Width:Integer; Background:TDraftBox;
 begin
   ClearBoxIDs(Preview); Result:=Code;
   Width:=Max(Code.W,Preview.W)+2*Padding;
   Preview.X:=(Width-Preview.W) div 2; Preview.Y:=Padding;
-  for I:=0 to Code.Children.Count-1 do Inc(TDraftBox(Code.Children[I]).Y,Preview.H+Padding+2);
+  Code.OffsetChildren(0,Preview.H+Padding+2);
   Background:=TDraftBox.Create; Background.CodeBackground:=True; Background.X:=1;
   Background.Y:=Preview.H+Padding+2; Background.H:=Code.H+4;
   Code.Children.Insert(0,Background); Code.Children.Add(Preview);
@@ -608,7 +858,8 @@ end;
 function TParagraphDraft.DefinitionBox(Node:TMathNode; Size,Width:Integer):TDraftBox;
 var Field:TMathNode; Line,OldFont,S:string; Part:TDraftBox;
     P,A,First,Chars,Count,MaxChars,CommentStart,OldHeight,I,J,Bytes,BodyX,BodyY:Integer; NameBox,BodyBox,ArgumentBox:TDraftBox; BodyTree:TMathNode; BodyDraft:TParagraphDraft; OldStyle:TFontStyles; OldColor:TColor; OldMathLeaf,OldCodeLeaf:Boolean;
-    Definition:TCommandDefinition; OwnTree,Pending:Boolean; Content:TRect; Region:TDraftRegion;
+    Definition:TCommandDefinition; OwnTree,Pending,FixedPitch:Boolean; Content:TRect; Region:TDraftRegion;
+    LowChar,HighChar,Middle,RunWidth:Integer;
     PDF:IVectorDocument; Diagram,CodeBackground:TDraftBox; PW,PH:Double; DiagramContext:string; Info:TMacroInfo;
   procedure ClearIDs(Box:TDraftBox);
   var J:Integer;
@@ -648,14 +899,18 @@ begin
       for I:=1 to Count do begin
         ArgumentBox:=TDraftBox.Create; ArgumentBox.DefinitionArgument:=I-1;
         ArgumentBox.DefinitionOffset:=MathSourceOffset(Node)-Length(Node.Prefix);
-        if (I<=Length(Definition.Arguments)) and (Definition.Arguments[I-1].Kind in ['o','O']) then begin
-          ArgumentPart('[#'+IntToStr(I)+'=',-1);
+        if (I<=Length(Definition.Arguments)) and (Definition.Arguments[I-1].Kind in OptionalParameters-['e']) then begin
+          ArgumentPart(Definition.Arguments[I-1].Opening+'#'+IntToStr(I)+'=',-1);
           Field:=TMathNode(Node.Children[0]);
           for J:=0 to Field.Children.Count-1 do if TMathNode(Field.Children[J]).DefinitionArgument=I-1 then begin
             Field:=TMathNode(Field.Children[J]); ArgumentPart(Field.Text,Field.ID,True); Break;
           end;
-          ArgumentPart(']',-1);
-        end else begin
+          ArgumentPart(Definition.Arguments[I-1].Closing,-1);
+        end else if (I<=Length(Definition.Arguments)) and
+          ((Definition.Arguments[I-1].Opening<>'') or (Definition.Arguments[I-1].Closing<>'')) and
+          not (Definition.Arguments[I-1].Kind in FlagParameters) then
+          ArgumentPart(Definition.Arguments[I-1].Opening+'#'+IntToStr(I)+Definition.Arguments[I-1].Closing,-1)
+        else begin
           ArgumentPart('{#'+IntToStr(I)+'}',-1);
           if I>Length(Definition.Arguments) then TDraftBox(ArgumentBox.Children[0]).Color:=clGray;
         end;
@@ -678,6 +933,7 @@ begin
       BodyDraft:=TParagraphDraft.Create;
       try
         InheritDraft(BodyDraft);
+        BodyDraft.MeasureOnly:=False; { The inner ink bounds size the definition box. }
         BodyDraft.SourceBase:=MathSourceOffset(BodyTree);
         BodyDraft.Layout(FCanvas,BodyTree,Max(60,Width-BodyX-4)+20,True,Size,nil,Definition.Body,FScale,MeasureEm(Size));
         BodyBox:=BodyDraft.DetachRootBox; Content:=Rect(10,10,10,10);
@@ -691,9 +947,7 @@ begin
           and nested scripts can extend outside a child's logical box. }
         for Region in BodyDraft.Regions do Content:=Rect(Min(Content.Left,Region.Bounds.Left),
           Min(Content.Top,Region.Bounds.Top),Max(Content.Right,Region.Bounds.Right),Max(Content.Bottom,Region.Bounds.Bottom));
-        for I:=0 to BodyBox.Children.Count-1 do begin
-          NameBox:=TDraftBox(BodyBox.Children[I]); Inc(NameBox.X,4-Content.Left); Inc(NameBox.Y,4-Content.Top);
-        end;
+        BodyBox.OffsetChildren(4-Content.Left,4-Content.Top);
         Inc(BodyBox.Baseline,4-Content.Top);
         BodyBox.W:=Content.Width+8; BodyBox.H:=Content.Height+8;
       finally BodyDraft.Free; if OwnTree then BodyTree.Free; end;
@@ -727,18 +981,28 @@ begin
   try
     { Measure a run: a rounded single-glyph advance overestimates the number
       of characters that fit, especially with fractional Qt font metrics. }
-    Part:=Leaf(StringOfChar('M',32),-1,Size,0); MaxChars:=Max(1,Floor((Width-8)*32/Max(1,Part.W))); Part.Free;
+    Part:=Leaf(StringOfChar('M',64),-1,Size,0); RunWidth:=Max(1,Part.W); Part.Free;
+    MaxChars:=Max(1,Floor((Width-8)*64/RunWidth));
+    FixedPitch:=TeXTextWidth(FCanvas,StringOfChar('i',64))=RunWidth;
     P:=1; First:=0; Result.H:=4; CommentStart:=SourceCommentStart(S,P);
     repeat
       A:=P; Chars:=0;
       while (P<=Length(S)) and not (S[P] in [#10,#13]) and (Chars<MaxChars) do begin
-        Bytes:=UTF8CharacterLength(PChar(S)+P-1); Inc(P,Max(1,Bytes)); Inc(Chars);
+        Bytes:=UTF8CodepointSize(PChar(S)+P-1); Inc(P,Max(1,Bytes)); Inc(Chars);
       end;
       Line:=Copy(S,A,P-A); Part:=Leaf(Line,Field.ID,Size,First);
-      while (Part.W>Width-8) and (Chars>1) do begin
-        Dec(Chars); Line:=UTF8Copy(Line,1,Chars); P:=A+Length(Line);
+      if (Part.W>Width-8) and (Chars>1) then begin
+        LowChar:=1; HighChar:=Chars;
+        while HighChar-LowChar>1 do begin
+          Middle:=(HighChar+LowChar) div 2;
+          if TeXTextWidth(FCanvas,UTF8Copy(Line,1,Middle))<=Width-8 then LowChar:=Middle
+          else HighChar:=Middle;
+        end;
+        Chars:=LowChar; Line:=UTF8Copy(Line,1,Chars); P:=A+Length(Line);
         Part.Free; Part:=Leaf(Line,Field.ID,Size,First);
       end;
+      Part.TextMonospaced:=FixedPitch and (Length(Line)=Chars) and (Pos(#9,Line)=0) and
+        (Abs(Part.W-Chars*Double(RunWidth)/64)<=1);
       Count:=Chars;
       if (P<=Length(S)) and (S[P] in [#10,#13]) then begin
         if (S[P]=#13) and (Copy(S,P+1,1)=#10) then begin Inc(P); Inc(Count); end;
@@ -748,12 +1012,7 @@ begin
       Part.CodeText:=True;
       Part.CodeComment:=(CommentStart>0) and (A>CommentStart);
       if Count>Chars then CommentStart:=SourceCommentStart(S,P);
-      if Length(Part.Stops)=0 then begin
-        SetLength(Part.Stops,Chars+1);
-        for I:=1 to Chars do Part.Stops[I]:=TeXTextWidth(FCanvas,UTF8Copy(Line,1,I));
-      end;
-      SetLength(Part.Stops,Count+1);
-      for I:=Chars+1 to Count do Part.Stops[I]:=Part.W;
+      if not DeferSourceMap and not (PageLayout and MeasureOnly) then CodeStops(Part,Part.Stops);
       Part.X:=4; Part.Y:=Result.H;
       if Result.Children.Count=0 then Result.Baseline:=Part.Y+Part.Baseline;
       Inc(Result.H,Part.H+2); Result.W:=Max(Result.W,Part.W+8); Result.Children.Add(Part);
@@ -763,18 +1022,18 @@ begin
   finally FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; FDefaultColor:=OldColor; FMathLeaf:=OldMathLeaf; FCodeLeaf:=OldCodeLeaf; end;
   if (Node.Kind=mkUnknownCommand) and not Node.SourceEditing and IsDiagramSource(S) and DiagramPreviewEnabled then begin
     Result.DiagramContent:=True;
-    Diagram:=TDraftBox.Create; Diagram.Picture:=TPicture.Create;
-    DiagramContext:=HeadingContext+LineEnding+TeXContextDeclarations(Copy(FSource,1,MathSourceOffset(Node)));
+    Diagram:=TDraftBox.Create; Diagram.Art.Image:=TDraftImage.Create(False);
+    DiagramContext:=HeadingContext+LineEnding+TeXContextDeclarations(Copy(FSource,1,MathSourceOffset(Node)),True);
     if RequestDiagramPreview(DiagramContext,S,Directory,TeXEngine,
       DiagramSitePrefix+':'+IntToStr(ContextOffset+MathSourceOffset(Node)),PDF,Diagram.Picture,Pending) then begin
-      Diagram.Shape:=10; Diagram.Surface:=TPreviewSurface.Create; Diagram.Surface.SetSourceGraphics(S);
+      Diagram.Shape:=10; Diagram.Surface.SetSourceGraphics(S);
       PW:=Diagram.Picture.Width*72/120; PH:=Diagram.Picture.Height*72/120;
       if PDF<>nil then begin PDF.PageSize(1,PW,PH); Diagram.Surface.SetVector(PDF,1); end;
       Diagram.W:=Min(Width-8,Max(1,Round(PW*120*FScale/72))); Diagram.H:=Max(1,Round(PH*Diagram.W/Max(1,PW)));
       Diagram.X:=4; Diagram.Y:=4; Diagram.Baseline:=Diagram.H;
       if ShowSourceControls and not Node.SourceCollapsed then Node.SourceExpanded:=True;
       if ShowDiagramSource or Node.SourceExpanded or Node.SourceEditing then begin
-        for I:=0 to Result.Children.Count-1 do Inc(TDraftBox(Result.Children[I]).Y,Diagram.H+6);
+        Result.OffsetChildren(0,Diagram.H+6);
         CodeBackground:=TDraftBox.Create; CodeBackground.CodeBackground:=True;
         CodeBackground.X:=1; CodeBackground.Y:=Diagram.H+6; CodeBackground.W:=Result.W-2; CodeBackground.H:=Result.H-1;
         Result.Children.Insert(0,CodeBackground);
@@ -792,17 +1051,49 @@ begin
   end;
 end;
 {$I commutativelayout.inc}
-function TParagraphDraft.TextFontShape(const Family,Series,Shape:string; Points:Double; const Encoding:string):string;
-var Key:string; I:Integer;
+procedure TParagraphDraft.UseTextFamily;
 begin
-  Key:=Encoding+#1+Family+#1+Series+#1+Shape+#1+FloatToStr(Points);
-  I:=FTextShapes.IndexOfName(Key); if I>=0 then Exit(FTextShapes.ValueFromIndex[I]);
+  FDefaultHeight:=0;
+  if FTextStyle.Family=FTextStyle.Sans then FDefaultFont:='Latin Modern Sans'
+  else if FTextStyle.Family=FTextStyle.Mono then FDefaultFont:='Latin Modern Mono'
+  else FDefaultFont:='Latin Modern Roman';
+end;
+procedure TParagraphDraft.TextAttributes(out Family,Series,Shape:string);
+begin
+  Family:=FTextStyle.Family; Series:=FTextStyle.Series; Shape:=FTextStyle.Shape;
+  if FDefaultFont='Latin Modern Sans' then Family:=FTextStyle.Sans
+  else if FDefaultFont='Latin Modern Mono' then Family:=FTextStyle.Mono;
+  if (fsBold in FDefaultStyle) and (Series='m') then Series:='bx';
+  if (fsItalic in FDefaultStyle) and (Shape='n') then Shape:='it';
+end;
+function TParagraphDraft.TextFontShape(const Family,Series,Shape:string; Points:Double; const Encoding:string; Effective:PDouble):string;
+var I:Integer; Selected:Double;
+begin
+  for I:=0 to High(FTextShapes) do
+    if (FTextShapes[I].Points=Points) and (FTextShapes[I].Family=Family) and
+      (FTextShapes[I].Series=Series) and (FTextShapes[I].Shape=Shape) and
+      (FTextShapes[I].Encoding=Encoding) then begin
+      if Effective<>nil then Effective^:=FTextShapes[I].Effective;
+      Exit(FTextShapes[I].FileName);
+    end;
+  Selected:=Points;
   if Encoding='TU' then Result:=UnicodeFontShape(Family,Series,Shape,Points,Directory)
-  else Result:=MetricFontShape(Family,Series,Shape,Points,Directory,Encoding);
-  if FTextShapes.Count<128 then FTextShapes.Add(Key+#2+Result);
+  else Result:=MetricFontShape(Family,Series,Shape,Points,Directory,Encoding,@Selected);
+  if Effective<>nil then Effective^:=Selected;
+  I:=Length(FTextShapes); if I>=128 then Exit;
+  SetLength(FTextShapes,I+1);
+  FTextShapes[I].Family:=Family; FTextShapes[I].Series:=Series; FTextShapes[I].Shape:=Shape;
+  FTextShapes[I].Points:=Points; FTextShapes[I].Effective:=Selected;
+  FTextShapes[I].Encoding:=Encoding; FTextShapes[I].FileName:=Result;
+end;
+procedure TParagraphDraft.SelectBoxFont(Box:TDraftBox);
+begin
+  FCanvas.Font.Name:=WidgetTeXFace(Box.FontName,Box.Size);
+  FCanvas.Font.Style:=Box.FontStyle;
+  if Box.PixelHeight>0 then FCanvas.Font.Height:=-Box.PixelHeight else FCanvas.Font.Size:=Box.Size;
 end;
 function TParagraphDraft.Leaf(const S:string; ID,Size,FirstChar:Integer):TDraftBox;
-var Metrics:TLCLTextMetric; Above,Depth,Em,ExactPoints,RunWidth:Double; Style,Family,FontFile,Series,Shape,Encoding,Character,Previous:string; Font:TTeXFontMetric; I,J,Points,Code,P,Bytes:Integer; Child,SpaceBox:TDraftBox; Face:TFontFace;
+var Metrics:TLCLTextMetric; Extent:TSize; Above,Depth,Em,ExactPoints,RunWidth:Double; Style,Family,FontFile,Series,Shape,Encoding,Character,Previous:string; Font:TTeXFontMetric; I,J,Code,P,Bytes:Integer; Child,SpaceBox:TDraftBox; Face:TFontFace;
     CharacterCJK,PreviousCJK,HasCJK:Boolean;
 begin
   HasCJK:=ContainsCJK(S);
@@ -810,17 +1101,22 @@ begin
   Result.Size:=Size; Result.FirstChar:=FirstChar;
   Result.FontName:=FDefaultFont; Result.FontStyle:=FDefaultStyle;
   Result.TextEm:=MeasureEm(Size);
-  if not FMathLeaf then Result.TextEm:=MeasureEm(FMathBaseSize)*FTextStyle.Points/MathFontPoints(0);
-  if not FMathLeaf and (FHeadingSize>0) then Result.TextEm:=FHeadingPoints*Size/FHeadingSize*MeasureEm(FMathBaseSize)/MathFontPoints(0);
+  if not FMathLeaf then Result.TextEm:=FPointPixels*FTextStyle.Points;
   Result.PixelHeight:=FDefaultHeight; if Result.PixelHeight=0 then Result.PixelHeight:=Max(1,Round(Result.TextEm));
   Result.Color:=FDefaultColor;
+  { Empty insertion slots share the font of adjacent formula fields. }
+  if FMathLeaf and (S='') then
+    for I:=0 to High(FEmptyMetrics) do with FEmptyMetrics[I] do
+      if (Pixels=Result.PixelHeight) and (Style=Result.FontStyle) and (Name=Result.FontName) then begin
+        Result.H:=Height; Result.Baseline:=Baseline; Exit;
+      end;
   if not FMathLeaf then StyleBox(Result,AnchorFor(ID));
   if not FMathLeaf and HasCJK and (UTF8Length(S)>1) then begin
     SetLength(Result.Stops,UTF8Length(S)+1);
     P:=1; Character:=''; CharacterCJK:=False;
     for I:=1 to High(Result.Stops) do begin
       Previous:=Character; PreviousCJK:=CharacterCJK;
-      Bytes:=Min(Max(1,UTF8CharacterLength(PChar(S)+P-1)),Length(S)-P+1);
+      Bytes:=Min(Max(1,UTF8CodepointSize(PChar(S)+P-1)),Length(S)-P+1);
       Character:=Copy(S,P,Bytes); Inc(P,Bytes); CharacterCJK:=ContainsCJK(Character);
       if (I>1) and CharacterCJK and PreviousCJK then
         Inc(Result.W,Round(FTextStyle.CJKSpacing*Result.TextEm));
@@ -843,14 +1139,12 @@ begin
   end;
   Face:=Default(TFontFace);
   if not FCodeLeaf and (not FMathLeaf or HasCJK) then begin
-    Style:='rm'; if FTextStyle.Family=FTextStyle.Sans then Style:='sf' else if FTextStyle.Family=FTextStyle.Mono then Style:='tt';
-    if FDefaultFont='Latin Modern Sans' then Style:='sf' else if FDefaultFont='Latin Modern Mono' then Style:='tt';
-    if HasCJK and (FTextStyle.CJKFamily<>'') then Style:=FTextStyle.CJKFamily;
-    if not HasCJK and (FTextStyle.Family<>FTextStyle.Roman) and
-      (FTextStyle.Family<>FTextStyle.Sans) and (FTextStyle.Family<>FTextStyle.Mono) then Style:=FTextStyle.Family;
-    Series:=FTextStyle.Series; Shape:=FTextStyle.Shape;
-    if fsBold in FDefaultStyle then Series:='bx';
-    if (fsItalic in FDefaultStyle) and (Shape='n') then Shape:='it';
+    TextAttributes(Family,Series,Shape);
+    if HasCJK and (FTextStyle.CJKFamily<>'') then Style:=FTextStyle.CJKFamily
+    else if Family=FTextStyle.Sans then Style:='sf'
+    else if Family=FTextStyle.Mono then Style:='tt'
+    else if HasCJK or (Family=FTextStyle.Roman) then Style:='rm'
+    else Style:=Family;
     Face:=DocumentTextFace(HeadingContext,Style,Series,Shape,Directory,HasCJK,TeXEngine);
     if Face.Name<>'' then begin
       Result.FontName:=Face.Name; Result.FontStyle:=[];
@@ -869,7 +1163,7 @@ begin
     if (FontFile<>'') and (Face.Features<>'') then begin
       Result.TextOutlineFont:=FontFile; Result.TextFeatures:=Face.Features; ShapeTextBox(Result);
     end;
-    if Result.TextRun.Valid then Result.Glyph:=TextGlyph(Result,Result.TextRun.Glyphs[0].Code)
+    if Result.TextRun.Valid then Result.Glyph:=RunGlyph(Result,0)
     else if FontFile<>'' then Result.Glyph:=ChooseTeXGlyph('unicode-'+FontFile+'-'+IntToStr(Code));
     if (Result.Glyph>=0) or Result.TextRun.Valid then begin
       Em:=Result.TextEm;
@@ -877,7 +1171,7 @@ begin
         Result.Shape:=11; Result.W:=Round(TeXGlyphMetrics[Result.Glyph].Advance*Em);
         Result.HasInkMetric:=True;
         Result.InkAbove:=Ceil(TeXGlyphMetrics[Result.Glyph].Above*Em);
-        Result.InkBelow:=Ceil((TeXGlyphMetrics[Result.Glyph].H-TeXGlyphMetrics[Result.Glyph].Above)*Em);
+        Result.InkBelow:=Ceil((TeXGlyphMetrics[Result.Glyph].Height-TeXGlyphMetrics[Result.Glyph].Above)*Em);
       end;
       Result.Baseline:=Max(Result.InkAbove,Round(0.7*1.2*Em));
       Result.H:=Result.Baseline+Max(Result.InkBelow,Round(0.3*1.2*Em));
@@ -885,60 +1179,68 @@ begin
     end;
   end;
   if not FCodeLeaf and not FMathLeaf and not HasCJK and (Face.Name='') then begin
-    Family:=FTextStyle.Family; Series:=FTextStyle.Series; Shape:=FTextStyle.Shape;
-    if fsBold in FDefaultStyle then Series:='bx';
-    if (fsItalic in FDefaultStyle) and (Shape='n') then Shape:='it';
-    if FDefaultFont='Latin Modern Sans' then Family:=FTextSans
-    else if FDefaultFont='Latin Modern Mono' then Family:=FTextMono;
     ExactPoints:=FTextStyle.Points;
-    if FHeadingSize>0 then ExactPoints:=FHeadingPoints*Size/FHeadingSize;
-    Encoding:=FTextEncoding; if Encoding='TU' then Encoding:='OT1';
-    Points:=Max(5,Round(Size*MathFontPoints(0)/Max(1,FMathBaseSize)));
-    if (FLayout<>nil) and (Result.FontName=ResolveTeXFont('CMR12')) then Points:=Max(12,Points);
-    Result.TextFont:=TextFontShape(Family,Series,Shape,ExactPoints,Encoding);
-    Result.TextMonospaced:=Family=FTextMono;
+    Encoding:=FTextStyle.Encoding; if Encoding='TU' then Encoding:='OT1';
+    Result.TextFont:=TextFontShape(Family,Series,Shape,ExactPoints,Encoding,@ExactPoints);
+    if FTextStyle.Encoding='TU' then ExactPoints:=FTextStyle.Points;
+    Result.TextMonospaced:=Family=FTextStyle.Mono;
     if Result.TextFont='' then Result.TextFont:='cmr10';
     Font:=TeXFontMetric(Result.TextFont);
-    Result.TextRun:=Font.ShapeText(S);
+    if Font.Measured or (FTextStyle.Encoding='TU') or (Copy(Result.TextFont,1,5)='rm-lm') or (Copy(Result.TextFont,1,5)='ec-lm') or
+      (Font.T1 and not HasNativeTeXFace(Result.TextFont)) then begin
+      { The NFSS family, not the widget fallback font name, chooses the
+        outline. Beamer and inherited font switches can select sans while
+        FontName still contains the default Roman fallback. }
+      Family:=LatinModernFamily(Family);
+      if Font.T1 and (Pos('sc',Shape)=1) then Series:='m';
+      Result.TextOutlineFont:=TextFontShape(Family,Series,Shape,ExactPoints,'TU');
+    end;
+    Result.TextRun:=ShapeWord(Result,S,Font);
+    if not Result.TextRun.Valid and (Result.TextOutlineFont='') and (Length(S)<>UTF8Length(S)) then
+      Result.TextOutlineFont:=TextFontShape(LatinModernFamily(Family),Series,Shape,ExactPoints,'TU');
+    if not Result.TextRun.Valid and (Result.TextOutlineFont<>'') then begin
+      if not Result.TextMonospaced then Result.TextFeatures:='tlig=1';
+      Result.TextRun:=ShapeOpenType(Result.TextOutlineFont,S,Result.TextFeatures);
+      if Result.TextRun.Valid then Result.TextFont:='';
+    end;
     if Result.TextRun.Valid then begin
-      Em:=MeasureEm(FMathBaseSize)*ExactPoints/MathFontPoints(0);
+      Em:=FPointPixels*ExactPoints;
       Result.TextEm:=Em;
-      if FOpenTypeText then begin
-        { The NFSS family, not the widget fallback font name, chooses the
-          outline. Beamer and inherited font switches can select sans while
-          FontName still contains the default Roman fallback. }
-        if Family='cmr' then Family:='lmr'
-        else if Family='cmss' then Family:='lmss'
-        else if Family='cmtt' then Family:='lmtt';
-        Result.TextOutlineFont:=TextFontShape(Family,Series,Shape,ExactPoints,'TU');
+      if (Result.TextOutlineFont<>'') and (Result.TextFont<>'') and not Result.TextRun.T1 then begin
         { TU uses Unicode input. OT1 supplies ligatures and kerning here, but
           its punctuation slots are not the Unicode characters at those codes. }
-        RunWidth:=0;
+        RunWidth:=-1;
         for I:=0 to High(Result.TextRun.Glyphs) do with Result.TextRun.Glyphs[I] do begin
           if (Count=1) and (Code in [60,62,92,94,95,123..126]) then begin
             J:=ChooseTeXGlyph('unicode-'+Result.TextOutlineFont+'-'+IntToStr(Code));
             if J>=0 then begin
+              if RunWidth<0 then RunWidth:=X;
+              Outline:=J+1; RetainTeXGlyph(J);
               Result.TextRun.Glyphs[I].Advance:=TeXGlyphMetrics[J].Advance; Kern:=0;
               Result.TextRun.Height:=Max(Result.TextRun.Height,TeXGlyphMetrics[J].Above);
-              Result.TextRun.Depth:=Max(Result.TextRun.Depth,TeXGlyphMetrics[J].H-TeXGlyphMetrics[J].Above);
+              Result.TextRun.Depth:=Max(Result.TextRun.Depth,TeXGlyphMetrics[J].Height-TeXGlyphMetrics[J].Above);
             end;
           end;
+          if RunWidth<0 then Continue;
           X:=RunWidth;
-          for J:=1 to Count do Result.TextRun.Stops[First+J]:=X+Result.TextRun.Glyphs[I].Advance*J/Count;
+          for J:=1 to Count-1 do Result.TextRun.Stops[First+J]:=X+Result.TextRun.Glyphs[I].Advance*J/Count;
           RunWidth:=X+Result.TextRun.Glyphs[I].Advance+Kern;
           Result.TextRun.Stops[First+Count]:=RunWidth;
         end;
-        Result.TextRun.Width:=RunWidth;
+        if RunWidth>=0 then Result.TextRun.Width:=RunWidth;
       end;
       Result.W:=Round(Result.TextRun.Width*Em);
       Result.HasInkMetric:=True; Result.InkAbove:=Round(Result.TextRun.Height*Em); Result.InkBelow:=Round(Result.TextRun.Depth*Em);
       Result.Baseline:=Max(Round(Result.TextRun.Height*Em),Round(0.7*1.2*Em));
       Result.H:=Result.Baseline+Max(Round(Result.TextRun.Depth*Em),Round(0.3*1.2*Em));
-      SetLength(Result.Stops,Length(Result.TextRun.Stops));
-      for I:=0 to High(Result.Stops) do Result.Stops[I]:=Round(Result.TextRun.Stops[I]*Em);
+      Result.SetTextStops;
       if S=' ' then begin
-        if Length(Font.Parameters)>2 then Result.GlueStretch:=Font.Parameters[2]*Em;
-        if Length(Font.Parameters)>3 then Result.GlueShrink:=Font.Parameters[3]*Em;
+        if (FTextStyle.Encoding='TU') and not Result.TextMonospaced then begin
+          Result.GlueStretch:=Result.TextRun.Width*Em/2; Result.GlueShrink:=Result.TextRun.Width*Em/3;
+        end else begin
+          if Length(Font.Parameters)>2 then Result.GlueStretch:=Font.Parameters[2]*Em;
+          if Length(Font.Parameters)>3 then Result.GlueShrink:=Font.Parameters[3]*Em;
+        end;
       end;
     end;
   end;
@@ -953,7 +1255,6 @@ begin
         Em:=Result.TextRun.Width*Result.TextEm;
         Result.GlueStretch:=Em/2*Face.SpaceStretch; Result.GlueShrink:=Em/3*Face.SpaceShrink;
         Result.TextRun.Width:=Result.TextRun.Width*Face.WordSpace;
-        Result.TextRun.Stops[1]:=Result.TextRun.Width;
         Result.W:=Round(Result.TextRun.Width*Result.TextEm); Result.Stops[1]:=Result.W;
       end;
     end;
@@ -961,12 +1262,41 @@ begin
   { TeX metrics already give all advances and baselines. Selecting and measuring
     the same run in the widget font system adds work and cannot improve them. }
   if not Result.TextRun.Valid and (Result.Shape<>11) then begin
-    FCanvas.Font.Name:=Result.FontName; FCanvas.Font.Style:=Result.FontStyle;
-    if Result.PixelHeight>0 then FCanvas.Font.Height:=-Result.PixelHeight else FCanvas.Font.Size:=Size;
-    Result.W:=TeXTextWidth(FCanvas,S);
-    Result.H:=Max(1,Max(FCanvas.TextHeight('Mg'),FCanvas.TextHeight(S))); Result.Baseline:=Result.H*4 div 5;
+    SelectBoxFont(Result);
+    {$IFDEF LCLwin32}
+    if FMathLeaf and not FCodeLeaf and (Result.FontName=MathFallbackFont) then begin
+      { The font-wide Windows ascent covers the tallest extensible delimiter.
+        Only the glyphs in this run contribute to the formula's height. }
+      SetLength(Result.Stops,UTF8Length(S)+1);
+      if MeasureMathRun(FCanvas,S,Result.MathGlyphs,Result.Stops,Result.W,Result.H,Result.Baseline) then begin
+        Result.HasInkMetric:=True; Result.InkAbove:=Result.Baseline;
+        Result.InkBelow:=Result.H-Result.Baseline; Exit;
+      end;
+      Result.Stops:=nil;
+    end;
+    {$ENDIF}
+    Extent:=TeXTextExtent(FCanvas,S); Result.W:=Extent.cx;
+    {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
+    { Qt's extent reports the font height for every nonempty run. }
+    if Extent.cy=0 then Extent.cy:=FCanvas.TextHeight('Mg');
+    {$ELSE}
+    Extent.cy:=Max(Extent.cy,FCanvas.TextHeight('Mg'));
+    {$ENDIF}
+    Result.H:=Max(1,Extent.cy); Result.Baseline:=Result.H*4 div 5;
     if FCanvas.GetTextMetrics(Metrics) then
     begin Result.H:=Max(Result.H,Metrics.Height); Result.Baseline:=Metrics.Ascender; end;
+    {$IFDEF LCLwin32}
+    if FMathLeaf and not FCodeLeaf and (Result.FontName=MathFallbackFont) then begin
+      Result.H:=Result.PixelHeight; Result.Baseline:=Round(Result.H*0.8);
+    end;
+    {$ENDIF}
+    if FMathLeaf and (S='') and (Length(FEmptyMetrics)<12) then begin
+      I:=Length(FEmptyMetrics); SetLength(FEmptyMetrics,I+1);
+      with FEmptyMetrics[I] do begin
+        Pixels:=Result.PixelHeight; Style:=Result.FontStyle; Name:=Result.FontName;
+        Height:=Result.H; Baseline:=Result.Baseline;
+      end;
+    end;
     if not FCodeLeaf and not FMathLeaf and (Face.FileName<>'') then begin
       { Font ascenders describe the whole face, not the height of this TeX
         hbox. Use glyph ink for vertical packing, retaining native shaping. }
@@ -975,7 +1305,7 @@ begin
         Code:=NextUTF8CodePoint(S,P); J:=ChooseTeXGlyph('unicode-'+Face.FileName+'-'+IntToStr(Code));
         if J<0 then Continue;
         Above:=Max(Above,TeXGlyphMetrics[J].Above);
-        Depth:=Max(Depth,TeXGlyphMetrics[J].H-TeXGlyphMetrics[J].Above);
+        Depth:=Max(Depth,TeXGlyphMetrics[J].Height-TeXGlyphMetrics[J].Above);
       end;
       Result.HasInkMetric:=True; Result.InkAbove:=Round(Above*Result.TextEm); Result.InkBelow:=Round(Depth*Result.TextEm);
     end;
@@ -1008,7 +1338,7 @@ var Names:string; Caption:TDraftBox;
   var I:Integer; Name:string;
   begin
     Name:=MathEnvironmentName(N);
-    if Name<>'' then begin if Names<>'' then Names:=Names+' · '; Names:=Names+Name; end;
+    if Name<>'' then begin if Names<>'' then Names:=Names+string(' · '); Names:=Names+Name; end;
     for I:=0 to N.Children.Count-1 do Find(TMathNode(N.Children[I]));
   end;
 begin
@@ -1025,51 +1355,101 @@ begin
   if Code<0 then Exit(ChooseTeXGlyph('glyph-'+Box.TextOutlineFont+'-'+IntToStr(-Code-1)));
   if Box.TextOutlineFont<>'' then begin
     NativeCode:=Code;
-    if not Box.TextMonospaced and not (Literal and (Code in [60,62,92,94,95,123..126])) then NativeCode:=OT1Unicode(Code);
+    if Box.TextRun.T1 then NativeCode:=T1Unicode(Code)
+    else if not Box.TextMonospaced and not (Literal and (Code in [60,62,92,94,95,123..126])) then NativeCode:=OT1Unicode(Code);
     Result:=ChooseTeXGlyph('unicode-'+Box.TextOutlineFont+'-'+IntToStr(NativeCode));
   end;
   if Result<0 then Result:=ChooseTeXGlyph('text-'+Box.TextFont+'-'+IntToStr(Code));
 end;
-procedure TParagraphDraft.ShapeTextBox(Box:TDraftBox);
+function TParagraphDraft.RunGlyph(Box:TDraftBox; Index:Integer):Integer;
+begin
+  { Stable outline indices are shared by hit testing and painting. }
+  with Box.TextRun.Glyphs[Index] do begin
+    if Outline=0 then begin
+      Outline:=TextGlyph(Box,Code,Count=1)+1; RetainTeXGlyph(Outline-1);
+    end;
+    Result:=Outline-1;
+  end;
+end;
+function TParagraphDraft.OutlinesReady(Box:TDraftBox):Boolean;
 var I:Integer;
 begin
-  if Box.TextFont='' then Box.TextRun:=ShapeOpenType(Box.TextOutlineFont,Box.Text,Box.TextFeatures)
-  else Box.TextRun:=TeXFontMetric(Box.TextFont).ShapeText(Box.Text);
+  with Box.TextRun do begin
+    if not Prepared then begin
+      Prepared:=True;
+      for I:=0 to High(Glyphs) do
+        if (Glyphs[I].Code<>32) and (RunGlyph(Box,I)<0) then begin WidgetFallback:=True; Break; end;
+    end;
+    Result:=not WidgetFallback;
+  end;
+end;
+function GlyphWidthScale(Box:TDraftBox; const Glyph:TTeXTextGlyph; Index:Integer):Double; inline;
+begin
+  Result:=1;
+  if Box.TextRun.T1 and (Box.TextOutlineFont<>'') and (Glyph.Advance>0) and (Index>=0) and
+    (TeXGlyphMetrics[Index].Advance>0) then Result:=Glyph.Advance/TeXGlyphMetrics[Index].Advance;
+end;
+function TParagraphDraft.ShapeWord(Box:TDraftBox; const Text:string; Font:TTeXFontMetric):TTeXTextRun;
+var Advances:PTextAdvances; SizeSP:Integer;
+begin
+  if Box.TextFont='' then Exit(ShapeOpenType(Box.TextOutlineFont,Text,Box.TextFeatures));
+  if Font=nil then Font:=TeXFontMetric(Box.TextFont);
+  Advances:=nil; SizeSP:=0;
+  if FTextStyle.Encoding='TU' then begin
+    Advances:=NativeTextAdvances(Box.TextOutlineFont);
+    if (TeXEngine='lualatex') and (FPointPixels>0) then SizeSP:=Min(MaxInt,Round(65536*Box.TextEm/FPointPixels));
+  end;
+  Result:=Font.ShapeText(Text,Advances,SizeSP);
+end;
+procedure TParagraphDraft.ShapeTextBox(Box:TDraftBox);
+begin
+  Box.ReleaseRun;
+  Box.TextRun:=ShapeWord(Box,Box.Text);
   if not Box.TextRun.Valid then Exit;
   Box.W:=Round(Box.TextRun.Width*Box.TextEm); Box.HasInkMetric:=True;
   Box.InkAbove:=Ceil(Box.TextRun.Height*Box.TextEm); Box.InkBelow:=Ceil(Box.TextRun.Depth*Box.TextEm);
-  SetLength(Box.Stops,Length(Box.TextRun.Stops));
-  for I:=0 to High(Box.Stops) do Box.Stops[I]:=Round(Box.TextRun.Stops[I]*Box.TextEm);
+  Box.SetTextStops;
 end;
-function TParagraphDraft.MathGlyphBox(Index,ID,Size,CharCount:Integer):TDraftBox;
-var I:Integer; Em:Double;
+function TParagraphDraft.MathGlyphBox(Index,ID,Size,CharCount:Integer; OperatorGlyph:Boolean):TDraftBox;
+var Em:Double;
 begin
-  Em:=MeasureEm(Size);
+  if OperatorGlyph then Em:=ExtensionEm else Em:=MathPixels(Size);
   Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.Shape:=8;
-  Result.Glyph:=Index; Result.ID:=ID; Result.Size:=Size; Result.CharCount:=CharCount;
-  Result.W:=Max(1,Round(TeXGlyphMetrics[Index].Advance*Em));
+  Result.TextEm:=Em;
+  Result.Glyph:=Index; Result.ID:=ID; Result.Size:=Size;
+  Result.MeasureWidth(Max(1.0,TeXGlyphMetrics[Index].Advance*Em));
   { Keep layout distances stable; painting includes the rounded ink overhang. }
-  Result.H:=Max(1,Round(TeXGlyphMetrics[Index].H*Em));
+  Result.H:=Max(1,Round(TeXGlyphMetrics[Index].Height*Em));
   Result.Baseline:=Round(TeXGlyphMetrics[Index].Above*Em);
+  if OperatorGlyph then Inc(Result.Baseline,Round((MathPixels(Size)-Em)*0.25));
   Result.HasInkMetric:=True; Result.InkAbove:=Result.Baseline; Result.InkBelow:=Result.H-Result.Baseline;
-  if CharCount>0 then begin
-    SetLength(Result.Stops,CharCount+1);
-    for I:=1 to CharCount do Result.Stops[I]:=Result.W;
-  end;
+  Result.SetAtomicStops(CharCount);
+end;
+function TParagraphDraft.WidgetSymbolBox(Node:TMathNode; Size:Integer; const Symbol,Face:string):TDraftBox;
+begin
+  if (Symbol='') or (Face='') then Exit(nil);
+  Result:=TDraftBox.Create; Result.ID:=Node.ID; Result.GlyphText:=Symbol;
+  Result.FontName:=Face; Result.Color:=FDefaultColor; Result.Size:=Size;
+  Result.PixelHeight:=Max(1,Round(MeasureEm(Size))); SelectBoxFont(Result);
+  Result.W:=Max(1,TeXTextWidth(FCanvas,Symbol)); Result.Baseline:=Round(Result.PixelHeight*0.85);
+  Result.H:=Result.Baseline+Round(Result.PixelHeight*0.25);
+  Result.SetAtomicStops(UTF8Length(Node.Text));
 end;
 function TParagraphDraft.PackageGlyphBox(Node:TMathNode; Size:Integer; MathMode:Boolean):TDraftBox;
 var Info:TMacroInfo; I,P:Integer; Em:Double; Metric:TTeXCharMetric; Plan:string;
 begin
   Result:=nil; if (Macros=nil) or (Node.Kind<>mkCommand) then Exit;
   Info:=Macros.Find(Copy(Node.Text,2,MaxInt));
-  if (Info<>nil) and (Info.GlyphPlan<>'') then begin
+  { Expand wrappers such as \Square before choosing a font for their contents. }
+  if (Info=nil) or ((Info.GlyphPlan='') and (Info.GlyphFont='')) then Exit;
+  if Info.GlyphPlan<>'' then begin
     Plan:=Info.GlyphPlan; if MathMode and (Info.MathGlyphPlan<>'') then Plan:=Info.MathGlyphPlan;
     I:=ChooseTeXGlyph('symbol-run-'+Plan);
     if I>=0 then begin
       Result:=MathGlyphBox(I,Node.ID,Size,UTF8Length(Node.Text)); Exit;
     end;
   end;
-  if (Info<>nil) and (Info.GlyphFont<>'') then begin
+  if Info.GlyphFont<>'' then begin
     P:=Info.GlyphCode; Metric:=TeXFontMetric(Info.GlyphFont).Chars[P];
     if FDisplayMath and (Info.SymbolClass='\mathop') and (Metric.Tag=2) then begin
       P:=Metric.Remainder; Metric:=TeXFontMetric(Info.GlyphFont).Chars[P];
@@ -1084,14 +1464,16 @@ begin
       Em:=MeasureEm(Size);
       Result.W:=Max(1,Round(Metric.Width*Em)); Result.InkAbove:=Ceil(Metric.Height*Em); Result.InkBelow:=Ceil(Metric.Depth*Em);
       Result.HasInkMetric:=True; Result.Baseline:=Result.InkAbove; Result.H:=Max(1,Result.Baseline+Result.InkBelow);
-      Result.Color:=FDefaultColor; Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-      for P:=1 to Result.CharCount do Result.Stops[P]:=Result.W;
+      Result.SetAtomicStops(UTF8Length(Node.Text));
       Exit;
     end;
   end;
+  { Widget fallback for the Type 1 face, including overlaid WASY symbols. }
+  if ExtractFileName(Info.PackageSource)='wasysym.sty' then
+    Result:=WidgetSymbolBox(Node,Size,TeXSymbolText('wasy/'+Info.Name),ResolveTeXFont('pastex-symbols.otf'));
 end;
 function TParagraphDraft.TextSymbolBox(Node:TMathNode; Size:Integer):TDraftBox;
-var Family,Series,Font,Command,Visible,SymbolEncoding:string; Points,I,P,Code:Integer; Em:Double;
+var Family,Series,Font,Command,Visible,SymbolEncoding:string; Points,P,Code:Integer; Em:Double;
 begin
   Result:=nil; P:=1; Command:=ReadTeXCommand(Node.Text,P); SymbolEncoding:=''; Code:=-1;
   case Command of
@@ -1109,22 +1491,21 @@ begin
   end;
   Result:=Leaf(Visible,Node.ID,Size,0);
   if Code<0 then begin
-    Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-    for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W;
+    Result.SetAtomicStops(UTF8Length(Node.Text));
     Exit;
   end;
   Result.TextRun.Valid:=False;
-  Family:=FTextRoman; if FDefaultFont='Latin Modern Sans' then Family:=FTextSans
-  else if FDefaultFont='Latin Modern Mono' then Family:=FTextMono;
+  Family:=FTextStyle.Roman; if FDefaultFont='Latin Modern Sans' then Family:=FTextStyle.Sans
+  else if FDefaultFont='Latin Modern Mono' then Family:=FTextStyle.Mono;
   Series:='m'; if fsBold in FDefaultStyle then Series:='bx';
   Points:=Max(5,Round(Size*MathFontPoints(0)/Max(1,FMathBaseSize)));
   Font:=Result.TextFont;
-  if (SymbolEncoding<>'') and (FTextEncoding='OT1') then Font:=TextFontShape(Family,Series,'n',Points,SymbolEncoding)
+  if (SymbolEncoding<>'') and (FTextStyle.Encoding='OT1') then Font:=TextFontShape(Family,Series,'n',Points,SymbolEncoding)
   else Code:=Ord(Visible[1]);
   Result.Glyph:=ChooseTeXGlyph('text-'+Font+'-'+IntToStr(Code));
-  if FOpenTypeText and (Result.TextOutlineFont<>'') then
+  if (FTextStyle.Encoding='TU') and (Result.TextOutlineFont<>'') then
     Result.Glyph:=ChooseTeXGlyph('unicode-'+Result.TextOutlineFont+'-'+IntToStr(Ord(Visible[1])));
-  if (Visible='_') and (FTextEncoding='OT1') and not FOpenTypeText then begin
+  if (Visible='_') and (FTextStyle.Encoding='OT1') then begin
     Result.Shape:=14; Result.Glyph:=-1; Result.W:=Max(4,Round(Result.TextEm*0.36));
   end
   else
@@ -1132,23 +1513,24 @@ begin
     Em:=Result.TextEm; Result.Shape:=11;
     Result.W:=Round(TeXGlyphMetrics[Result.Glyph].Advance*Em);
     Result.InkAbove:=Ceil(TeXGlyphMetrics[Result.Glyph].Above*Em);
-    Result.InkBelow:=Ceil((TeXGlyphMetrics[Result.Glyph].H-TeXGlyphMetrics[Result.Glyph].Above)*Em);
+    Result.InkBelow:=Ceil((TeXGlyphMetrics[Result.Glyph].Height-TeXGlyphMetrics[Result.Glyph].Above)*Em);
     Result.HasInkMetric:=True; Result.Baseline:=Max(Result.Baseline,Result.InkAbove);
     Result.H:=Max(Result.H,Result.Baseline+Result.InkBelow);
   end;
-  Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-  for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W;
+  Result.SetAtomicStops(UTF8Length(Node.Text));
 end;
 function TParagraphDraft.TextAccentBox(Node:TMathNode; Size:Integer):TDraftBox;
 var Base,Accent:TDraftBox; Font:TTeXFontMetric; Code,P,Top,Shift:Integer;
     Command,Encoding,FontName:string; Em,XHeight,Slant:Double;
 begin
-  Result:=nil; P:=1; Command:=ReadTeXCommand(Node.Text,P);
-  Encoding:=FTextEncoding; if Encoding='TU' then Encoding:='OT1';
+  Result:=nil;
+  if (Node.Children.Count=0) or (Node.Text='') or (Node.Text[1]<>'\') then Exit;
+  P:=1; Command:=ReadTeXCommand(Node.Text,P);
+  Encoding:=FTextStyle.Encoding; if Encoding='TU' then Encoding:='OT1';
   Code:=TeXTextAccent(Command,Encoding);
-  if (Code<0) or (Node.Children.Count=0) then Exit;
+  if Code<0 then Exit;
   Base:=TextBox(TMathNode(Node.Children[0]),Size); Em:=Base.TextEm;
-  if Em<=0 then Em:=MeasureEm(FMathBaseSize)*FTextStyle.Points/MathFontPoints(0);
+  if Em<=0 then Em:=FPointPixels*FTextStyle.Points;
   FontName:=TextFontShape(FTextStyle.Family,FTextStyle.Series,FTextStyle.Shape,FTextStyle.Points,Encoding);
   Font:=TeXFontMetric(FontName);
   Accent:=TDraftBox.Create; Accent.Shape:=11; Accent.Size:=Size; Accent.TextEm:=Em; Accent.Color:=FDefaultColor;
@@ -1156,7 +1538,7 @@ begin
   if Accent.Glyph<0 then begin Accent.Free; Base.Free; Exit; end;
   Accent.W:=Round(Font.Chars[Code].Width*Em);
   Accent.Baseline:=Ceil(TeXGlyphMetrics[Accent.Glyph].Above*Em);
-  Accent.H:=Ceil(TeXGlyphMetrics[Accent.Glyph].H*Em);
+  Accent.H:=Ceil(TeXGlyphMetrics[Accent.Glyph].Height*Em);
   XHeight:=0.430556; Slant:=0;
   if Length(Font.Parameters)>4 then XHeight:=Font.Parameters[4];
   if Length(Font.Parameters)>0 then Slant:=Font.Parameters[0];
@@ -1198,12 +1580,11 @@ begin
     Box.FontName:=A.FontName; Box.FontStyle:=A.Style+FDefaultStyle; Box.Color:=A.Color;
     Box.PixelHeight:=Max(1,Round(A.FontHeight*FScale));
   end;
-  Box.Anchor:=Rect(Round(A.Bounds.Left*FScale),Round(A.Bounds.Top*FScale),
+  Box.Art.Anchor:=Rect(Round(A.Bounds.Left*FScale),Round(A.Bounds.Top*FScale),
     Round(A.Bounds.Right*FScale),Round(A.Bounds.Bottom*FScale));
-  FCanvas.Font.Name:=Box.FontName; FCanvas.Font.Style:=Box.FontStyle;
-  if Box.PixelHeight>0 then FCanvas.Font.Height:=-Box.PixelHeight else FCanvas.Font.Size:=Box.Size;
+  SelectBoxFont(Box);
   Box.W:=TeXTextWidth(FCanvas,Box.Text);
-  Box.H:=Max(1,Box.Anchor.Bottom-Box.Anchor.Top); Box.Baseline:=Box.H*4 div 5;
+  Box.H:=Max(1,Box.Art.Anchor.Bottom-Box.Art.Anchor.Top); Box.Baseline:=Box.H*4 div 5;
   Box.Anchored:=Box.FirstChar=A.FirstChar;
 end;
 procedure EquationLabels(Node:TMathNode; var Counter:Integer; Labels:TStrings);
@@ -1257,9 +1638,9 @@ begin
   if HasContent or (Labels.Count=0) then FinishRow;
 end;
 function TParagraphDraft.FormulaBox(Node:TMathNode; Size:Integer):TDraftBox;
-var I,Index,Start,Stop,MaxSize,Base,Distance,Closest,Container,TrimTop,TrimBottom,OldBase,OldLevel,FieldBaseline:Integer; N,Body:TMathNode;
+var I,Index,Start,Stop,MaxSize,Base,Distance,Closest,Container,TrimTop,TrimBottom,OldBase,FieldBaseline:Integer; N,Body:TMathNode;
     R:TRect; Have,OldDisplay,HaveTags:Boolean; A:TTeXAnchor; Labels:TStringList; B,CodeBox:TDraftBox; TagWidth,BodyWidth,Shift,RowBase,J:Integer; OldFont:string; OldStyle:TFontStyles; OldHeight:Integer; Mark:TContextMark;
-    OuterMacros,LocalMacros:TMacroRegistry;
+    OuterMacros,LocalMacros:TMacroRegistry; OldMath:TTeXMathSize;
   function BoxBaseline(Box:TDraftBox; ID,Y:Integer; out Position:Integer):Boolean;
   var K:Integer;
   begin
@@ -1341,23 +1722,21 @@ begin
       begin Closest:=Distance; Base:=A.Bounds.Top+A.Baseline; end;
     end;
   end;
-  OldDisplay:=FDisplayMath; OldBase:=FMathBaseSize; OldLevel:=FMathLevel;
-  FMathBaseSize:=Size; FMathLevel:=0;
+  OldDisplay:=FDisplayMath; OldBase:=FMathBaseSize; OldMath:=FMathSize;
+  if (FTextStyle.Points>0) and (Abs(FTextStyle.Points-FMathSize.Base)>0.0001) then
+    SetMathSizes(FMathSize,FTextStyle.Points,Directory,Macros);
+  FMathSize.SingleSizeDelimiter:=TeXEngine='lualatex';
+  FMathSize.Level:=0; Size:=MathFontSize(0); FMathBaseSize:=Size;
   FDisplayMath:=not IsInlineFormula(Node);
   OuterMacros:=Macros; LocalMacros:=nil;
   if HasMacroDefinitions(Node) and (Macros<>nil) then begin
     LocalMacros:=Macros.Clone; Macros:=LocalMacros; FMacroScopes.Add(Macros);
   end;
   try
-    if Node.SourcePreview<>nil then begin
-      if (Pos('gather',Node.Prefix)>0) or (Pos('align',Node.Prefix)>0) then
-        Result:=GridBox(Body,Size,Pos('gather',Node.Prefix)>0,False,Round(MeasureEm(Size)*0.3))
-      else Result:=MathBox(Body,Size);
-      CodeBox:=MathBox(TMathNode(Node.Children[0]),Size);
-    end else if TMathNode(Node.Children[0]).Kind=mkUnknownCommand then Result:=MathBox(TMathNode(Node.Children[0]),Size)
-    else if (Pos('gather',Node.Prefix)>0) or (Pos('matrix',Node.Prefix)>0) then
-      Result:=GridBox(TMathNode(Node.Children[0]),Size,True,False,Round(MeasureEm(Size)*0.3))
-    else Result:=MathBox(TMathNode(Node.Children[0]),Size);
+    if (Body.Kind=mkRow) and (Pos('gather',Node.Prefix)>0) then Result:=GridBox(Body,Size,mgGather)
+    else if (Body.Kind=mkRow) and (Pos('align',Node.Prefix)>0) then Result:=GridBox(Body,Size,mgAlign)
+    else Result:=MathBox(Body,Size);
+    if Node.SourcePreview<>nil then CodeBox:=MathBox(TMathNode(Node.Children[0]),Size);
   finally
     if LocalMacros<>nil then begin FMacroScopes.Delete(FMacroScopes.Count-1); Macros:=OuterMacros; LocalMacros.Free; end;
   end;
@@ -1366,12 +1745,12 @@ begin
       not: retaining it pushes the entire text line down around accents. }
     TrimTop:=InkTop(Result); TrimBottom:=InkBottom(Result);
     if TrimBottom>TrimTop then begin
-      for I:=0 to Result.Children.Count-1 do Dec(TDraftBox(Result.Children[I]).Y,TrimTop);
+      Result.OffsetChildren(0,-TrimTop);
       Dec(Result.Baseline,TrimTop); Result.H:=TrimBottom-TrimTop;
     end;
   end;
   Result.InlineFlow:=not FDisplayMath;
-  FDisplayMath:=OldDisplay; FMathBaseSize:=OldBase; FMathLevel:=OldLevel; Result.ID:=Node.ID;
+  FDisplayMath:=OldDisplay; FMathBaseSize:=OldBase; FMathSize:=OldMath; Result.ID:=Node.ID;
   Labels:=TStringList.Create;
   try
     EquationLabels(Node,FEquationCounter,Labels);
@@ -1399,7 +1778,7 @@ begin
       begin B:=AnnotationBox(I,Labels[I]); TagWidth:=Max(TagWidth,B.W); B.Free; end;
       BodyWidth:=Result.W; Result.W:=Max(FMathWidth,BodyWidth+2*(TagWidth+12));
       Shift:=(Result.W-BodyWidth) div 2;
-      for I:=0 to Result.Children.Count-1 do Inc(TDraftBox(Result.Children[I]).X,Shift);
+      Result.OffsetChildren(Shift,0);
       for I:=0 to Labels.Count-1 do
       begin
         if Labels[I]='' then Continue;
@@ -1422,8 +1801,8 @@ begin
   begin
     Result.Anchored:=True;
     if IsInlineFormula(Node) then
-      Result.Anchor:=Rect(Round(R.Left*FScale),Round(Base*FScale)-Result.Baseline,0,0)
-    else Result.Anchor:=Rect(Round(R.Left*FScale),Round(R.Top*FScale),0,0);
+      Result.Art.Anchor:=Rect(Round(R.Left*FScale),Round(Base*FScale)-Result.Baseline,0,0)
+    else Result.Art.Anchor:=Rect(Round(R.Left*FScale),Round(R.Top*FScale),0,0);
     if not Result.InlineFlow then
       for I:=0 to FNodes.Count-1 do begin
         N:=TMathNode(FNodes[I]);
@@ -1432,81 +1811,251 @@ begin
         Index:=AnchorFor(N.ID); if Index<0 then Continue;
         if not BoxBaseline(Result,N.ID,0,FieldBaseline) then Continue;
         A:=FLayout.Anchors[Index];
-        Result.Anchor.Top:=Round((A.Bounds.Top+A.Baseline)*FScale)-FieldBaseline;
+        Result.Art.Anchor.Top:=Round((A.Bounds.Top+A.Baseline)*FScale)-FieldBaseline;
         Break;
       end;
   end;
 end;
-function TParagraphDraft.GridBox(Node:TMathNode; Size:Integer; Centered:Boolean; LeftAligned:Boolean; RowGap:Integer; const ColumnAlign:string; Small:Boolean):TDraftBox;
-var Cell,B:TDraftBox; I,J,Row,Col,X,Y,Above,Below,First,StrutAbove,StrutBelow,Gap:Integer; N:TMathNode; Em,LineHeight,Ex:Double;
-    Widths,Heights,Bases:array of Integer;
-  procedure FinishCell;
-  var K:Integer; C:TDraftBox;
-  begin
-    Above:=0; Below:=0;
-    for K:=0 to Cell.Children.Count-1 do
-    begin C:=TDraftBox(Cell.Children[K]); Above:=Max(Above,-C.Y); Below:=Max(Below,C.Y+C.H); end;
-    Above:=Max(Above,StrutAbove); Below:=Max(Below,StrutBelow);
-    Cell.Baseline:=Above; Cell.H:=Max(1,Above+Below);
-    for K:=0 to Cell.Children.Count-1 do begin C:=TDraftBox(Cell.Children[K]); Inc(C.Y,Above); end;
-    Cell.Row:=Row; Cell.Col:=Col; Result.Children.Add(Cell);
-    if Length(Widths)<=Col then SetLength(Widths,Col+1);
-    if Length(Heights)<=Row then begin SetLength(Heights,Row+1); SetLength(Bases,Row+1); end;
-    Widths[Col]:=Max(Widths[Col],Cell.W); Bases[Row]:=Max(Bases[Row],Above);
-    Heights[Row]:=Max(Heights[Row],Below);
-    Cell:=TDraftBox.Create;
-  end;
+function TParagraphDraft.ArrayBox(Node:TMathNode; Size:Integer; Kind:TMathGridKind):TDraftBox;
+var Body:TMathNode; OldLevel,P:Integer; OldDisplay,OldCramped:Boolean; Anchor:Char;
+    L,R,Columns,Option:string; Content:TDraftBox;
 begin
-  Result:=TDraftBox.Create; Cell:=TDraftBox.Create; Row:=0; Col:=0; First:=0;
-  Widths:=nil; Heights:=nil; Bases:=nil;
-  Em:=MeasureEm(Size);
-  LineHeight:=1.2;
-  if DocumentFontSize=11 then LineHeight:=13.6/11
-  else if DocumentFontSize=12 then LineHeight:=14.5/12;
-  if LeftAligned then LineHeight:=LineHeight*1.2;
-  StrutAbove:=Round(Em*LineHeight*0.7); StrutBelow:=Round(Em*LineHeight*0.3);
-  Ex:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
-  if Small then begin StrutAbove:=0; StrutBelow:=0; end;
-  for I:=0 to Node.Children.Count-1 do
-  begin
-    N:=TMathNode(Node.Children[I]);
-    if (N.Kind=mkRaw) and ((N.Text='&') or (Copy(N.Text,1,2)='\\')) then
-    begin
-      Cell.Free; Cell:=SequenceBox(Node,First,I-1,Size);
-      for J:=0 to Cell.Children.Count-1 do Dec(TDraftBox(Cell.Children[J]).Y,Cell.Baseline);
-      FinishCell; First:=I+1;
-      if N.Text='&' then Inc(Col) else begin Inc(Row); Col:=0; end;
-      Continue;
+  Body:=TMathNode(Node.Children[0]); Columns:=''; Anchor:='c'; L:=''; R:='';
+  if Node.Kind=mkCommand then begin
+    if (Body.Kind<>mkGroup) or (Body.Children.Count<>1) then Exit(StyledChild(Body,1,False));
+    Body:=TMathNode(Body.Children[0]);
+  end else begin
+    P:=1; ReadTeXCommand(Node.Prefix,P); ReadTeXGroup(Node.Prefix,P,'{','}');
+    Option:=ReadTeXGroup(Node.Prefix,P,'[',']');
+    if Kind in [mgArray,mgSubarray] then Columns:=ReadTeXGroup(Node.Prefix,P,'{','}');
+    if Kind in [mgMatrix,mgSmallMatrix] then begin
+      Columns:=Option;
+      case Node.Text[1] of
+        'p':begin L:='('; R:=')'; end;
+        'b':begin L:='['; R:=']'; end;
+        'B':begin L:='\{'; R:='\}'; end;
+        'v':begin L:='|'; R:='|'; end;
+        'V':begin L:='\|'; R:='\|'; end;
+      end;
+    end else if (Option='b') or (Option='t') then Anchor:=Option[1];
+    if Kind=mgCases then begin
+      if Pos('rcases',Node.Text)>0 then begin L:='.'; R:='\}'; end
+      else begin L:='\{'; R:='.'; end;
     end;
   end;
-  Cell.Free; Cell:=SequenceBox(Node,First,Node.Children.Count-1,Size);
-  for J:=0 to Cell.Children.Count-1 do Dec(TDraftBox(Cell.Children[J]).Y,Cell.Baseline);
-  FinishCell; Cell.Free;
-  for I:=0 to Result.Children.Count-1 do
+  OldLevel:=FMathSize.Level; OldDisplay:=FDisplayMath; OldCramped:=FCramped;
+  try
+    FMathSize.Level:=Ord(Kind in [mgSmallMatrix,mgSubarray]);
+    FDisplayMath:=(Kind in [mgAlign,mgGather]) or ((Kind=mgCases) and (Node.Text[1]='d'));
+    FCramped:=(Kind=mgSubarray) and ((Node.Text='crampedsubarray') or (Node.Text='\crampedsubstack'));
+    Content:=GridBox(Body,MathFontSize(FMathSize.Level),Kind,Columns,Anchor,OldLevel);
+  finally FMathSize.Level:=OldLevel; FDisplayMath:=OldDisplay; FCramped:=OldCramped; end;
+  if L='' then Exit(Content);
+  Result:=DelimitedBox(Content,L,R,Size,Node.ID);
+end;
+type TMeasuredMathBox=class(TDraftBox)
+  { Delimiter and limit selection precedes pixel rounding. }
+  Ascent,Descent:Double;
+  procedure MeasureVertical(Above,Below:Double);
+end;
+{ Scripts after a mathchoice attach to a fresh, empty nucleus. }
+TMathChoiceBox=class(TMeasuredMathBox);
+procedure TMeasuredMathBox.MeasureVertical(Above,Below:Double);
+begin
+  HasInkMetric:=True; Ascent:=Above; Descent:=Below;
+  InkAbove:=Round(Above); InkBelow:=Round(Below);
+end;
+function TParagraphDraft.GridBox(Node:TMathNode; Size:Integer; Kind:TMathGridKind;
+  const Columns:string; Anchor:Char; OuterLevel:Integer):TDraftBox;
+type TGridRow=record Above,Below,Extra,Y:Double; end;
+     TGridColumn=record X,Width:Double; Align:Char; end;
+var B:TDraftBox; I,Row,Col,First,Top,Bottom:Integer; N:TMathNode;
+    Em,Scale,Line,Axis,StrutAbove,StrutBelow,ColumnGap,LineGap,Side,X,Y,Width,TotalHeight,Base:Double;
+    Grid:array of TGridColumn; Rows:array of TGridRow; Font:TTeXFontMetric;
+    Spread,AlignedAt:Boolean;
+  procedure FinishCell(Last:Integer);
+  var Cell:TDraftBox;
   begin
-    B:=TDraftBox(Result.Children[I]); X:=0; Y:=0;
-    for J:=0 to B.Col-1 do
-      if Centered then Inc(X,Widths[J]+FMatrixGap)
-      else if LeftAligned then Inc(X,Widths[J]+Round(Em))
-      else Inc(X,Widths[J]+IfThen(Odd(J),24,4));
-    for J:=0 to B.Row-1 do
-      if Small then begin
-        Gap:=Round(6*Ex)-Heights[J]-Bases[J+1];
-        if Gap<Round(1.5*Ex) then Gap:=Round(1.5*Ex);
-        Inc(Y,Bases[J]+Heights[J]+Gap);
-      end
-      else if Centered or LeftAligned then Inc(Y,Bases[J]+Heights[J]+RowGap)
-      else Inc(Y,Bases[J]+Heights[J]+Round(Em*0.3));
-    if Centered then begin
-      if Copy(ColumnAlign,B.Col+1,1)='r' then Inc(X,Widths[B.Col]-B.W)
-      else if Copy(ColumnAlign,B.Col+1,1)<>'l' then Inc(X,(Widths[B.Col]-B.W) div 2);
-    end
-    else if not LeftAligned and not Odd(B.Col) then Inc(X,Widths[B.Col]-B.W);
-    B.X:=X; B.Y:=Y+Bases[B.Row]-B.Baseline;
-    Result.W:=Max(Result.W,B.X+B.W); Result.H:=Max(Result.H,B.Y+B.H);
+    Cell:=SequenceBox(Node,First,Last,Size,(Kind=mgAlign) and Odd(Col));
+    Cell.Row:=Row; Cell.Col:=Col; Result.Children.Add(Cell);
+    if Length(Grid)<=Col then SetLength(Grid,Col+1);
+    if Length(Rows)<=Row then SetLength(Rows,Row+1);
+    Grid[Col].Width:=Max(Grid[Col].Width,Cell.NaturalWidth);
+    with Rows[Row] do begin
+      Above:=Max(Above,Max(StrutAbove,MathExtent(Cell,True)));
+      Below:=Max(Below,Max(StrutBelow,MathExtent(Cell,False)));
+    end;
   end;
-  if Small then Em:=MeasureEm(FMathBaseSize);
-  Result.Baseline:=Result.H div 2+Round(Em*0.25);
+  procedure RowSkip(const Code:string);
+  var P:Integer; Amount:string; Skip:Double;
+  begin
+    P:=Pos('[',Code); if P=0 then Exit;
+    Amount:=ReadTeXGroup(Code,P,'[',']');
+    Skip:=EnsureRange(TeXLength(Amount,DraftLengths(Em,0,Scale),0,[loExpression])*Scale,-10000,10000);
+    with Rows[Row] do
+      if (Skip>0) and not Spread and (Kind in [mgArray,mgCases,mgMatrix]) then Below:=Max(Below,StrutBelow+Skip)
+      else Extra:=Skip;
+  end;
+  function LastCellEmpty:Boolean;
+  var J:Integer; Child:TMathNode;
+  begin
+    for J:=First to Node.Children.Count-1 do begin
+      Child:=TMathNode(Node.Children[J]); if (Child.Kind<>mkText) or (Trim(Child.Text)<>'') then Exit(False);
+    end;
+    Result:=True;
+  end;
+  procedure PlaceColumns;
+  var J:Integer; Align:Char; Gap:Double;
+  begin
+    Width:=Side; Gap:=ColumnGap; Align:='c';
+    if Kind=mgCases then Align:='l'
+    else if Columns<>'' then Align:=Columns[1];
+    for J:=0 to High(Grid) do begin
+      if Kind=mgAlign then begin
+        if Odd(J) then Align:='l' else Align:='r';
+        if Odd(J) and not AlignedAt then Gap:=10*Scale else Gap:=0;
+      end;
+      Grid[J].Align:=Align; Grid[J].X:=Width;
+      Width:=Width+Grid[J].Width;
+      if J<High(Grid) then Width:=Width+Gap;
+    end;
+    Width:=Width+Side;
+  end;
+  procedure PlaceArrayColumns;
+  var Spec:TTeXTable; J,K,Count:Integer; ReplacePad,RuleAddsWidth:Boolean;
+      Material,Alignment:string; RuleWidth,RuleGap:Double; Rule:TDraftBox;
+    procedure InsertMaterial;
+    var Tree:TMathNode; Error:string; R:Integer; Part:TDraftBox;
+    begin
+      if (FExpansionDepth>=16) or (Int64(Length(Rows))*Length(Material)>1048576) then Exit;
+      if not ParseMath(Material,Tree,Error,Macros,True,@ParseParagraph) then Exit;
+      Inc(FExpansionDepth);
+      try
+        for R:=0 to High(Rows) do begin
+          Part:=MathBox(Tree,Size); Result.Children.Add(Part); ClearBoxIDs(Part);
+          Part.Row:=R; Part.Col:=-1; Part.X:=Round(Width);
+          Rows[R].Above:=Max(Rows[R].Above,MathExtent(Part,True));
+          Rows[R].Below:=Max(Rows[R].Below,MathExtent(Part,False));
+          if R=High(Rows) then Width:=Width+Part.NaturalWidth;
+        end;
+      finally Dec(FExpansionDepth); Tree.Free; end;
+    end;
+  begin
+    Spec:=TTeXTable.Create;
+    try
+      if not Spec.ReadColumns(Columns) then begin PlaceColumns; Exit; end;
+      RuleWidth:=Max(0,FStyles.BoxPoints(lmArrayRuleWidth,Macros)*Scale);
+      RuleGap:=FStyles.BoxPoints(lmDoubleRuleSep,Macros)*Scale;
+      RuleAddsWidth:=(Macros<>nil) and Macros.HasImport('array.sty');
+      Width:=0;
+      for J:=0 to Length(Grid) do begin
+        Material:=Spec.BoundaryMaterial(J,ReplacePad);
+        if (J>0) and not ReplacePad then Width:=Width+Side;
+        if Material<>'' then InsertMaterial;
+        if J<Length(Spec.Vertical) then begin
+          Count:=Min(64,Spec.Vertical[J]);
+          for K:=1 to Count do begin
+            if K>1 then Width:=Width+RuleGap;
+            if RuleWidth=0 then Continue;
+            Rule:=TDraftBox.Create; Result.Children.Add(Rule);
+            Rule.Shape:=22; Rule.Row:=-1; Rule.Color:=FDefaultColor;
+            Rule.W:=Max(1,Round(RuleWidth)); Rule.X:=Round(Width);
+            if RuleAddsWidth then Width:=Width+RuleWidth else Dec(Rule.X,Rule.W div 2);
+          end;
+        end;
+        if J=Length(Grid) then Break;
+        if not ReplacePad then Width:=Width+Side;
+        Alignment:='c';
+        if J<Spec.Columns.Count then Alignment:=Spec.ColumnAlignment(J);
+        Grid[J].Align:=Alignment[1]; Grid[J].X:=Width; Width:=Width+Grid[J].Width;
+      end;
+    finally Spec.Free; end;
+  end;
+begin
+  Result:=TMeasuredMathBox.Create; Row:=0; Col:=0; First:=0;
+  Spread:=(Kind in [mgAlign,mgGather]) or ((Kind=mgCases) and (Node.Parent<>nil) and (Node.Parent.Text<>'cases'));
+  AlignedAt:=(Kind=mgAlign) and (Node.Parent<>nil) and
+    ((Node.Parent.Text='alignedat') or (Pos('alignat',Node.Parent.Prefix)>0));
+  Grid:=nil; Rows:=nil; Side:=0; LineGap:=0; Line:=0;
+  Em:=MathPixels(Size); Scale:=FPointPixels;
+  Axis:=MathSymbols(OuterLevel).Dimension(22,0.25)*FMathSize.ExactPoints(OuterLevel)*Scale;
+  ColumnGap:=2*FStyles.BoxPoints(lmArrayColSep,Macros)*Scale;
+  StrutAbove:=0; StrutBelow:=0;
+  try
+    case Kind of
+      mgSmallMatrix:begin
+        { amsgen scales the small-matrix skips in half-point steps. }
+        X:=MathFontPoints(0);
+        if X>20 then X:=1.5
+        else X:=1+Sign(X-10)*(1-Power(0.97,Max(0,Ceil(2*Abs(X-10)-0.15259))));
+        Line:=6*X*Scale; LineGap:=1.5*X*Scale;
+        ColumnGap:=MeasureEm(FMathBaseSize)*5/18;
+        Side:=MathSkip(RegistryLengths(Macros),3).Value*FMathSize.ExactPoints(OuterLevel)*
+          MathSymbols(OuterLevel).Dimension(6,1)*Scale/(18*ScaledPointsPerPoint);
+      end;
+      mgSubarray:begin
+        Font:=MathSymbols(1);
+        Line:=(Font.Dimension(10,0.443731)+Font.Dimension(12,0.344841))*Em;
+        LineGap:=3*ExtensionParameter(8,0.04);
+      end;
+    else
+      X:=ClassBaseline(DocumentFontSize)*Scale;
+      if Kind=mgCases then ColumnGap:=Em;
+      if Spread then begin Line:=X; LineGap:=FStyles.BoxPoints(lmJot,Macros)*Scale; end
+      else if Kind=mgCases then X:=X*1.2
+      else X:=X*FStyles.ArrayStretch(Macros);
+      if Kind=mgArray then Side:=ColumnGap/2;
+      StrutAbove:=X*0.7; StrutBelow:=X*0.3;
+      if not Spread then StrutAbove:=StrutAbove+FStyles.BoxPoints(lmExtraRowHeight,Macros)*Scale;
+    end;
+    for I:=0 to Node.Children.Count-1 do begin
+      N:=TMathNode(Node.Children[I]);
+      if (N.Kind<>mkRaw) or ((N.Text<>'&') and (Copy(N.Text,1,2)<>'\\')) then Continue;
+      FinishCell(I-1); First:=I+1;
+      if N.Text='&' then Inc(Col)
+      else begin
+        RowSkip(N.Text); Inc(Row); Col:=0;
+      end;
+    end;
+    { A final row break ends the previous row in TeX. Give the new row
+      space only while the editor's caret is in that empty cell. }
+    if (Row=0) or (Col>0) or ((ActiveGridTail>0) and (ActiveGridTail=Node.ID+1)) or not LastCellEmpty then
+      FinishCell(Node.Children.Count-1);
+    if Kind=mgArray then PlaceArrayColumns else PlaceColumns;
+    Y:=0;
+    for I:=0 to High(Rows) do begin
+      if I=0 then Y:=Rows[I].Above
+      else begin
+        X:=Rows[I-1].Below+Rows[I].Above;
+        if Spread and (X>Line+0.0001) then X:=X+Scale;
+        Y:=Y+Rows[I-1].Extra+Max(Line,X+LineGap);
+      end;
+      Rows[I].Y:=Y;
+    end;
+    TotalHeight:=Y+Rows[High(Rows)].Below+Rows[High(Rows)].Extra;
+    case Anchor of
+      't':Base:=Rows[0].Y;
+      'b':Base:=Y;
+      else Base:=TotalHeight/2+Axis;
+    end;
+    Top:=Round(Base); Bottom:=Round(TotalHeight-Base);
+    for I:=0 to Result.Children.Count-1 do begin
+      B:=TDraftBox(Result.Children[I]);
+      if B.Row<0 then begin B.Y:=-Round(Base); B.H:=Max(1,Round(TotalHeight)); Continue; end;
+      if B.Col>=0 then with Grid[B.Col] do begin
+        Y:=Width-B.NaturalWidth;
+        case Align of
+          'r':B.X:=Round(X+Y);
+          'l':B.X:=Round(X);
+          else B.X:=Round(X+Y/2);
+        end;
+      end;
+      B.Y:=Round(Rows[B.Row].Y-Base)-B.Baseline;
+      Top:=Max(Top,-B.Y); Bottom:=Max(Bottom,B.Y+B.H);
+    end;
+    Result.OffsetChildren(0,Top); Result.Baseline:=Top; Result.H:=Max(1,Top+Bottom);
+    Result.MeasureWidth(Width); TMeasuredMathBox(Result).MeasureVertical(Base,TotalHeight-Base);
+  except Result.Free; raise; end;
 end;
 function TParagraphDraft.InkTop(Box:TDraftBox):Integer;
 var I,Top:Integer; Child:TDraftBox;
@@ -1571,56 +2120,182 @@ begin
     else if (Trim(Token)<>'') and (Trim(Token)<>'.') then Result:='delimiter-'+Trim(Token);
   end;
 end;
-function TParagraphDraft.DelimitedBox(Body:TDraftBox; const Left,Right:string; Size,ID:Integer; Stretch:Boolean):TDraftBox;
-var Em,Needed:Double; Top,Bottom,GlyphHeight,Shift:Integer;
-  function SideWidth(Index:Integer; const Token:string):Integer;
+procedure SizeSingleDelimiter(Box:TDraftBox; Index:Integer; Em,Height:Double);
+begin
+  Box.TextEm:=Em;
+  if Index>=0 then begin
+    Box.MeasureWidth(TeXGlyphMetrics[Index].Advance*Em);
+    Box.H:=Ceil(TeXGlyphMetrics[Index].Height*Em);
+  end else begin
+    Box.W:=Max(6,Round(Em*EnsureRange(0.26+0.13*Height,0.39,0.76)));
+    Box.H:=Max(8,Round(Em*Height));
+  end;
+  if Box.Text[1]='.' then begin
+    Box.RightGlyph:=Index; Box.Art.RightWidth:=Box.W;
+  end else begin
+    Box.LeftGlyph:=Index; Box.Art.LeftWidth:=Box.W;
+  end;
+  Box.Baseline:=Round(Box.H/2+Em*0.25); Box.HasInkMetric:=True;
+  Box.InkAbove:=Box.Baseline; Box.InkBelow:=Box.H-Box.Baseline;
+  Box.SetAtomicStops(Box.CharCount);
+end;
+
+function TParagraphDraft.SingleDelimiter(Node:TMathNode; const Token:string; Size:Integer; Height:Double):TDraftBox;
+var Index:Integer; Em:Double; Closing:Boolean;
+begin
+  Em:=MathPixels(Size);
+  if Token='.' then begin
+    Result:=TDraftBox.Create; Result.ID:=Node.ID;
+    if Pos('\middle',Node.Text)=1 then Result.MeasureWidth(NullDelimiterPixels)
+    else Result.H:=Round(Em*Height);
+    Result.Baseline:=Round(Result.H/2+Em*0.25);
+    Result.SetAtomicStops(UTF8Length(Node.Text)); Exit;
+  end;
+  Index:=ChooseTeXGlyph(DelimiterKind(Token),Height,@FMathSize);
+  Closing:=False;
+  if Index<0 then case Token of
+    ')',']','\rbrack','\rbrace','\}','\rangle','>','\rfloor','\rceil',
+    '\rrbracket','\rrfloor','\rrceil','\rvert','\rVert':Closing:=True;
+    '(','[','\lbrack','\lbrace','\{','\langle','<','\lfloor','\lceil',
+    '\llbracket','\llfloor','\llceil','\lvert','\lVert','\vert','\Vert','|','\|':;
+    else Exit(nil);
+  end;
+  Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.Shape:=5;
+  Result.Size:=Size; Result.ID:=Node.ID;
+  Result.MiddleDelimiter:=Pos('\middle',Node.Text)=1;
+  Result.CharCount:=UTF8Length(Node.Text);
+  if Closing then Result.Text:='.'+#1+Token else Result.Text:=Token+#1+'.';
+  SizeSingleDelimiter(Result,Index,Em,Height);
+end;
+function TParagraphDraft.MathSymbols(Level:Integer):TTeXFontMetric;
+var Optical:Integer;
+begin
+  Optical:=EnsureRange(MathFontPoints(Level),5,10);
+  Result:=FSymbolMetrics[Optical];
+  if Result=nil then begin
+    Result:=TeXFontMetric(TeXOpticalFont('cmsy',Optical));
+    FSymbolMetrics[Optical]:=Result;
+  end;
+end;
+function TParagraphDraft.MathPixels(Size:Integer):Double;
+begin
+  Result:=MeasureEm(Size);
+  if Size=MathFontSize(FMathSize.Level) then
+    Result:=FPointPixels*FMathSize.ExactPoints(FMathSize.Level);
+end;
+function TParagraphDraft.MathQuad(Size:Integer):Double;
+begin
+  Result:=MathPixels(Size)*MathSymbols(FMathSize.Level).Dimension(6,1);
+end;
+function TParagraphDraft.NullDelimiterPixels:Double;
+begin
+  Result:=1.2;
+  if (Macros<>nil) and (lmNullDelimiter in Macros.Lengths.Known) then
+    Result:=Macros.Lengths.Values[lmNullDelimiter]/ScaledPointsPerPoint;
+  Result:=Result*FPointPixels;
+end;
+function TParagraphDraft.DelimitedBox(Body:TDraftBox; const Left,Right:string; Size,ID:Integer;
+  Stretch:Boolean; Minimum:Double; OmitNull:Boolean):TDraftBox;
+var Em,Needed,LeftAdvance,RightAdvance,Above,Below,HalfSpan:Double; Top,Bottom,GlyphHeight,Shift,I,Extra,OldWidth:Integer;
+    Child:TDraftBox; Token:string;
+  procedure MeasureSide(Index:Integer);
   begin
-    if Trim(Token)='.' then Exit(Max(1,Round(Em*0.12)));
-    if Index<0 then Exit(Max(4,Round(Em*0.35)));
-    if Stretch then Result:=Max(2,Round(TeXDelimiterAdvance(Index)*Em))
-    else Result:=Max(2,Round(TeXGlyphMetrics[Index].Advance*Em));
+    if Index>=0 then with TeXGlyphMetrics[Index] do begin
+      GlyphHeight:=Max(GlyphHeight,Round(Height*Em));
+      HalfSpan:=Max(HalfSpan,(TeXHeight+TeXDepth)*Em/2);
+    end;
+  end;
+  function SideWidth(Index:Integer; const Token:string):Double;
+  begin
+    if Trim(Token)='.' then begin
+      if OmitNull then Exit(0);
+      Exit(NullDelimiterPixels);
+    end;
+    if Index<0 then begin
+      if Stretch then Exit(Max(5,Round(Em*EnsureRange(0.26+0.13*Needed,0.39,0.76))));
+      Exit(Max(5,Round(Em*0.39)));
+    end;
+    Result:=Max(2.0,TeXGlyphMetrics[Index].Advance*Em);
   end;
 begin
-  Em:=MeasureEm(Size);
-  Needed:=2*Max(Body.Baseline-InkTop(Body)-Em*0.25,
-               InkBottom(Body)-Body.Baseline+Em*0.25)*0.901/Max(1,Em);
+  Em:=MathPixels(Size);
+  Above:=MathExtent(Body,True); Below:=MathExtent(Body,False);
+  Needed:=Minimum;
+  if Needed<=0 then begin
+    Needed:=2*Max(Above-Em*0.25,Below+Em*0.25)/Max(1,Em);
+    Needed:=Max(Needed*0.901,Needed-5/FMathSize.ExactPoints(FMathSize.Level));
+  end;
   Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.Shape:=5; Result.Text:=Left+#1+Right; Result.ID:=ID; Result.Size:=Size;
   if Stretch then begin
-    Result.LeftGlyph:=ChooseTeXGlyph(DelimiterKind(Left),Needed);
-    Result.RightGlyph:=ChooseTeXGlyph(DelimiterKind(Right),Needed);
+    Result.LeftGlyph:=ChooseTeXGlyph(DelimiterKind(Left),Needed,@FMathSize);
+    Result.RightGlyph:=ChooseTeXGlyph(DelimiterKind(Right),Needed,@FMathSize);
   end else begin
-    Result.LeftGlyph:=ChooseTeXGlyph('fixed-'+DelimiterKind(Left));
-    Result.RightGlyph:=ChooseTeXGlyph('fixed-'+DelimiterKind(Right));
+    Result.LeftGlyph:=ChooseTeXGlyph('fixed-'+DelimiterKind(Left),0,@FMathSize);
+    Result.RightGlyph:=ChooseTeXGlyph('fixed-'+DelimiterKind(Right),0,@FMathSize);
   end;
-  Result.LeftWidth:=SideWidth(Result.LeftGlyph,Left); Result.RightWidth:=SideWidth(Result.RightGlyph,Right);
-  GlyphHeight:=0;
-  if Result.LeftGlyph>=0 then GlyphHeight:=Round(TeXGlyphMetrics[Result.LeftGlyph].H*Em);
-  if Result.RightGlyph>=0 then GlyphHeight:=Max(GlyphHeight,Round(TeXGlyphMetrics[Result.RightGlyph].H*Em));
+  Result.TextEm:=Em;
+  LeftAdvance:=SideWidth(Result.LeftGlyph,Left); RightAdvance:=SideWidth(Result.RightGlyph,Right);
+  Result.Art.LeftWidth:=Round(LeftAdvance); Result.Art.RightWidth:=Round(RightAdvance);
+  GlyphHeight:=0; HalfSpan:=0;
+  MeasureSide(Result.LeftGlyph); MeasureSide(Result.RightGlyph);
+  { Resolve \middle against the same measured list as \left and \right.
+    Its new advance shifts only the following atoms. }
+  if Stretch then begin
+    Extra:=0;
+    for I:=0 to Body.Children.Count-1 do begin
+      Child:=TDraftBox(Body.Children[I]); Inc(Child.X,Extra);
+      if not Child.MiddleDelimiter then Continue;
+      if Child.Text[1]='.' then Token:=Copy(Child.Text,3,MaxInt)
+      else Token:=Copy(Child.Text,1,Length(Child.Text)-2);
+      OldWidth:=Child.W;
+      SizeSingleDelimiter(Child,ChooseTeXGlyph(DelimiterKind(Token),Needed,@FMathSize),Em,Needed);
+      Child.Y:=Body.Baseline-Child.Baseline;
+      Inc(Extra,Child.W-OldWidth); MeasureSide(Child.LeftGlyph); MeasureSide(Child.RightGlyph);
+    end;
+    Inc(Body.W,Extra);
+  end;
   Top:=Min(0,Body.Baseline-Round(Em*0.25)-GlyphHeight div 2);
   Bottom:=Max(Body.H,Body.Baseline-Round(Em*0.25)+(GlyphHeight+1) div 2); Shift:=-Top;
-  Body.X:=Result.LeftWidth; Body.Y:=Shift; Result.Children.Add(Body);
-  Result.W:=Body.W+Result.LeftWidth+Result.RightWidth; Result.H:=Bottom+Shift;
+  Body.X:=Result.Art.LeftWidth; Body.Y:=Shift; Result.Children.Add(Body);
+  Result.MeasureWidth(Body.NaturalWidth+LeftAdvance+RightAdvance); Result.H:=Bottom+Shift;
   Result.Baseline:=Body.Baseline+Shift;
   Result.HasInkMetric:=True;
-  Result.InkAbove:=Max(Body.Baseline-InkTop(Body),Round(Em*0.25)+GlyphHeight div 2);
-  Result.InkBelow:=Max(InkBottom(Body)-Body.Baseline,(GlyphHeight+1) div 2-Round(Em*0.25));
+  Result.InkAbove:=Round(Max(Above,HalfSpan+Em*0.25));
+  Result.InkBelow:=Round(Max(Below,HalfSpan-Em*0.25));
 end;
 function TParagraphDraft.MathFontPoints(Level:Integer):Integer;
-begin
-  Result:=DocumentFontSize; if Result<=0 then Result:=10;
-  if Level=1 then begin if Result>=11 then Result:=8 else Result:=7; end
-  else if Level>=2 then begin if Result>=11 then Result:=6 else Result:=5; end;
-end;
+begin Result:=FMathSize.Points(Level); end;
 function TParagraphDraft.MathFontSize(Level:Integer):Integer;
-begin Result:=Max(1,Round(FMathBaseSize*MathFontPoints(Level)/MathFontPoints(0))); end;
+begin Result:=Max(1,Round(FPointPixels*FMathSize.ExactPoints(Level)/FEmFactor)); end;
+function MathFamily(const Family:string):string;
+begin
+  { Standard math alphabets use OT1 even when the text encoding is TU. }
+  case Family of
+    'lmr':Result:='cmr';
+    'lmss':Result:='cmss';
+    'lmtt':Result:='cmtt';
+    else Result:=Family;
+  end;
+end;
+procedure TParagraphDraft.UseOperatorFont;
+begin
+  FDefaultFont:='Latin Modern Roman'; FDefaultStyle:=[]; FDefaultHeight:=0;
+  FTextStyle.Family:=MathFamily(FTextStyle.Roman);
+  if (FBeamerTheme<>nil) and FBeamerTheme.Settings.Enabled and not FBeamerTheme.Settings.SerifMath then
+    FTextStyle.Family:=MathFamily(FTextStyle.Sans);
+  FTextStyle.Series:='m'; FTextStyle.Shape:='n'; FTextStyle.Encoding:='OT1';
+  FTextStyle.Points:=FMathSize.ExactPoints(FMathSize.Level);
+  Inc(FTextStyleDepth);
+end;
 function TParagraphDraft.MathFontGlyph(const Token:string):Integer;
 var Family,Series,Shape,Font,SymbolFamily:string; Code:Integer; Sans,Letter,Symbol:Boolean;
 begin
   Result:=-1;
   Sans:=(FBeamerTheme<>nil) and FBeamerTheme.Settings.Enabled and not FBeamerTheme.Settings.SerifMath;
   Letter:=(Length(Token)=1) and (Token[1] in ['a'..'z','A'..'Z','0'..'9']);
-  Symbol:=TeXSymbol(Token,SymbolFamily,Code);
-  if Letter then Code:=Ord(Token[1]);
+  Symbol:=False;
+  if Letter then Code:=Ord(Token[1])
+  else if Sans or (FMathStyle<>'') then Symbol:=TeXSymbol(Token,SymbolFamily,Code);
   Family:=''; Series:='m'; Shape:='n';
   case FMathStyle of
     '':if Sans and (Letter or (Symbol and (SymbolFamily='cmr'))) then begin
@@ -1635,7 +2310,11 @@ begin
       if FMathStyle='\mathbf' then Series:='bx' else Shape:='it';
     end;
     '\mathbb','\mathfrak','\mathscr','\mathcal':
-      if Letter then Exit(ChooseTeXGlyph(Copy(FMathStyle,2,MaxInt)+'-'+Token));
+      if Letter then begin
+        Font:=Copy(FMathStyle,2,MaxInt);
+        if FMathSize.Level>0 then Font:=Font+'-'+IntToStr(MathFontPoints(FMathSize.Level));
+        Exit(ChooseTeXGlyph(Font+'-'+Token));
+      end;
     else Exit;
   end;
   { Math alphabets change variable-family letters and digits, not binary
@@ -1645,49 +2324,241 @@ begin
     if Sans and Symbol and (SymbolFamily='cmr') then Family:=FTextStyle.Sans;
   end;
   if Family<>'' then begin
-    Font:=TextFontShape(Family,Series,Shape,MathFontPoints(FMathLevel),'OT1');
+    Font:=TextFontShape(MathFamily(Family),Series,Shape,MathFontPoints(FMathSize.Level),'OT1');
     Result:=ChooseTeXGlyph('text-'+Font+'-'+IntToStr(Code)); if Result>=0 then Exit;
   end;
-  if Copy(Token,1,1)='\' then Result:=ChooseTeXGlyph('math-symbol-'+IntToStr(MathFontPoints(FMathLevel))+'-'+Copy(Token,2,MaxInt))
-  else Result:=ChooseTeXGlyph('math-default-'+IntToStr(MathFontPoints(FMathLevel))+'-'+Token);
+  if (Token<>'') and (Token[1]='\') then Result:=ChooseTeXGlyph('math-symbol-'+IntToStr(MathFontPoints(FMathSize.Level))+'-'+Copy(Token,2,MaxInt))
+  else Result:=ChooseTeXGlyph('math-default-'+IntToStr(MathFontPoints(FMathSize.Level))+'-'+Token);
+end;
+function MathPairKern(Left,Right:Integer):Double;
+var Font:TTeXFontMetric; Previous,Current:^TNativeTeXGlyph;
+begin
+  Result:=0;
+  Previous:=@TeXGlyphMetrics[Left]; Current:=@TeXGlyphMetrics[Right];
+  if (Length(Previous^.Parts)<>1) or (Length(Current^.Parts)<>1) or
+     (Previous^.Parts[0].Font<>Current^.Parts[0].Font) then Exit;
+  Font:=TeXFontMetric(Previous^.Parts[0].Font);
+  Result:=Font.KernBetween(Previous^.Parts[0].Code,Current^.Parts[0].Code);
+  if (Length(Font.Parameters)>1) and (Font.Parameters[1]<>0) then
+    Result:=Result-Previous^.MathItalic;
 end;
 function TParagraphDraft.MathTextBox(Node:TMathNode; Size:Integer):TDraftBox;
-var P,Bytes,I,Index:Integer; Ch:string; B:TDraftBox;
+var P,Bytes,I,Index,Count,Previous,N:Integer; Ch:string; B:TDraftBox;
+    Width,Em:Double;
 begin
+  Count:=UTF8Length(Node.Text);
+  if Count=1 then begin
+    Index:=MathFontGlyph(Node.Text); if Index<0 then Exit(nil);
+    Result:=MathGlyphBox(Index,Node.ID,Size,1); Result.Text:=Node.Text; Exit;
+  end;
   Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.ID:=Node.ID;
-  Result.Size:=Size; Result.CharCount:=UTF8Length(Node.Text);
+  Result.Size:=Size; Result.CharCount:=Count;
   SetLength(Result.Stops,Result.CharCount+1); P:=1; I:=0;
+  SetLength(Result.Text,Length(Node.Text)); N:=0; Previous:=-1; Width:=0; Em:=MathPixels(Size);
   while P<=Length(Node.Text) do begin
-    Bytes:=Min(Max(1,UTF8CharacterLength(PChar(Node.Text)+P-1)),Length(Node.Text)-P+1);
+    Bytes:=Min(Max(1,UTF8CodepointSize(PChar(Node.Text)+P-1)),Length(Node.Text)-P+1);
     Ch:=Copy(Node.Text,P,Bytes); Inc(P,Bytes); Inc(I);
-    Result.Stops[I]:=Result.W;
-    if (Ch=' ') or (Ch=#9) or (Ch=#10) or (Ch=#13) then Continue;
+    if Ch[1] in [' ',#9,#10,#13] then begin Result.Stops[I]:=Round(Width); Continue; end;
     Index:=MathFontGlyph(Ch);
     if Index<0 then begin FreeAndNil(Result); Exit; end;
-    B:=MathGlyphBox(Index,-1,Size,0); B.Text:=Ch; Result.Text:=Result.Text+Ch;
-    B.X:=Result.W; Inc(Result.W,B.W); Result.Baseline:=Max(Result.Baseline,B.Baseline);
-    Result.Children.Add(B); Result.Stops[I]:=Result.W;
+    if Previous>=0 then Width:=Width+Em*MathPairKern(Previous,Index);
+    B:=MathGlyphBox(Index,-1,Size,0); B.Text:=Ch;
+    Move(Ch[1],Result.Text[N+1],Bytes); Inc(N,Bytes);
+    B.X:=Round(Width); Result.Stops[I-1]:=B.X; Width:=Width+B.NaturalWidth;
+    Result.Baseline:=Max(Result.Baseline,B.Baseline);
+    Result.Children.Add(B); Result.Stops[I]:=Round(Width); Previous:=Index;
   end;
+  SetLength(Result.Text,N); Result.MeasureWidth(Width);
   for I:=0 to Result.Children.Count-1 do begin
     B:=TDraftBox(Result.Children[I]); B.Y:=Result.Baseline-B.Baseline; Result.H:=Max(Result.H,B.Y+B.H);
   end;
-  Result.HasInkMetric:=True; Result.InkAbove:=Result.Baseline; Result.InkBelow:=Result.H-Result.Baseline;
 end;
 function TParagraphDraft.MeasureEm(Size:Integer):Double;
 begin Result:=Size*FEmFactor; end;
-function TParagraphDraft.LimitSpacing(Size,Index:Integer; Default:Double):Integer;
-var Font:TTeXFontMetric;
+function TParagraphDraft.ExtensionEm:Double;
 begin
-  Font:=TeXFontMetric('cmex10');
-  if (Font<>nil) and (Length(Font.Parameters)>Index) then Default:=Font.Parameters[Index];
-  Result:=Max(1,Round(Default*MeasureEm(Size)));
+  Result:=FMathSize.ExtensionPoints*FPointPixels;
 end;
-function TParagraphDraft.ScriptBox(Node:TMathNode; Size:Integer):TDraftBox;
-var OldDisplay:Boolean; OldLevel:Integer;
+function TParagraphDraft.ExtensionParameter(Index:Integer; Default:Double):Double;
 begin
-  OldDisplay:=FDisplayMath; OldLevel:=FMathLevel; FDisplayMath:=False; FMathLevel:=Min(2,FMathLevel+1);
-  try Result:=MathBox(Node,MathFontSize(FMathLevel));
-  finally FDisplayMath:=OldDisplay; FMathLevel:=OldLevel; end;
+  Result:=TeXFontMetric(FMathSize.ExtensionFont).Dimension(Index,Default)*ExtensionEm;
+end;
+function TParagraphDraft.StyledChild(Node:TMathNode; Level:Integer; Cramped:Boolean; Display:Boolean):TDraftBox;
+var OldDisplay,OldCramped:Boolean; OldLevel:Integer;
+begin
+  OldDisplay:=FDisplayMath; OldLevel:=FMathSize.Level; OldCramped:=FCramped;
+  FDisplayMath:=Display; FMathSize.Level:=Level; FCramped:=Cramped;
+  try Result:=MathBox(Node,MathFontSize(Level));
+  finally FDisplayMath:=OldDisplay; FMathSize.Level:=OldLevel; FCramped:=OldCramped; end;
+end;
+function TParagraphDraft.ScriptBox(Node:TMathNode):TDraftBox;
+begin
+  Result:=StyledChild(Node,Min(2,FMathSize.Level+1),FCramped or ((Node.Prefix<>'') and (Node.Prefix[1]='_')));
+end;
+function TParagraphDraft.MathExtent(Box:TDraftBox; Above:Boolean):Double;
+var Child:TDraftBox; I:Integer; Offset:Double;
+begin
+  { A math list is packed to its TeX metrics. Canvas leading and glyph
+    overhang belong to the painted bounds, outside the measured list. }
+  if (Box.Shape=0) and (Box.Children.Count>0) and not Box.HasInkMetric then begin
+    Result:=0;
+    for I:=0 to Box.Children.Count-1 do begin
+      Child:=TDraftBox(Box.Children[I]);
+      if (Child.Shape=0) and (Child.Text='') and (Child.Children.Count=0) and not Child.HasInkMetric then Continue;
+      Offset:=Box.Baseline-Child.Y-Child.Baseline+Child.ShiftFraction/32768;
+      if not Above then Offset:=-Offset;
+      Result:=Max(Result,MathExtent(Child,Above)+Offset);
+    end;
+  end else if (Box.Shape=8) and (Box.Glyph>=0) and (Box.TextEm>0) then begin
+    if Above then Result:=TeXGlyphMetrics[Box.Glyph].TeXHeight*Box.TextEm
+    else Result:=TeXGlyphMetrics[Box.Glyph].TeXDepth*Box.TextEm;
+  end else if Box.TextRun.Valid and (Box.TextEm>0) then begin
+    if Above then Result:=Box.TextRun.Height*Box.TextEm else Result:=Box.TextRun.Depth*Box.TextEm;
+  end else if Box is TMeasuredMathBox then begin
+    if Above then Result:=TMeasuredMathBox(Box).Ascent else Result:=TMeasuredMathBox(Box).Descent;
+  end else if Box.HasInkMetric then begin
+    if Above then Result:=Box.InkAbove else Result:=Box.InkBelow;
+  end else if Above then Result:=Box.Baseline-InkTop(Box) else Result:=InkBottom(Box)-Box.Baseline;
+end;
+procedure TParagraphDraft.PositionScripts(Base,Upper,Lower:TDraftBox; Size:Integer; Character:Boolean);
+var Symbols,ScriptSymbols:TTeXFontMetric; Level:Integer;
+    Em,ScriptEm,NucleusHeight,NucleusDepth,XHeight,Up,Down,Gap,RaiseBy,UpperDepth,LowerHeight,Rule:Double;
+begin
+  { TeX make_scripts. Composite nuclei use the next style's drop values.
+    The minimum clearance for paired scripts is four rule thicknesses. }
+  Level:=Min(2,FMathSize.Level+1); Em:=MathPixels(Size); Symbols:=MathSymbols(FMathSize.Level);
+  XHeight:=Abs(Symbols.Dimension(5,0.430556))*Em; Up:=0; Down:=0;
+  if not Character then begin
+    ScriptEm:=FPointPixels*FMathSize.ExactPoints(Level);
+    ScriptSymbols:=MathSymbols(Level);
+    NucleusHeight:=MathExtent(Base,True); NucleusDepth:=MathExtent(Base,False);
+    if (Base.Shape=8) and (Base.Glyph>=0) then begin
+      NucleusHeight:=NucleusHeight+(Em-Base.TextEm)*0.25;
+      NucleusDepth:=NucleusDepth-(Em-Base.TextEm)*0.25;
+    end;
+    Up:=NucleusHeight-ScriptEm*ScriptSymbols.Dimension(18,0.386108);
+    Down:=NucleusDepth+ScriptEm*ScriptSymbols.Dimension(19,0.05);
+  end;
+  if Upper<>nil then begin
+    if FCramped then Up:=Max(Up,Symbols.Dimension(15,0.288889)*Em)
+    else if FDisplayMath then Up:=Max(Up,Symbols.Dimension(13,0.412892)*Em)
+    else Up:=Max(Up,Symbols.Dimension(14,0.362892)*Em);
+    UpperDepth:=MathExtent(Upper,False);
+    Up:=Max(Up,UpperDepth+XHeight/4);
+  end;
+  if Lower<>nil then begin
+    LowerHeight:=MathExtent(Lower,True);
+    if Upper=nil then
+      Down:=Max(Down,Max(Symbols.Dimension(16,0.15)*Em,LowerHeight-XHeight*0.8))
+    else begin
+      Down:=Max(Down,Symbols.Dimension(17,0.247217)*Em);
+      Rule:=ExtensionParameter(8,0.04);
+      Gap:=4*Rule-(Up-UpperDepth+Down-LowerHeight);
+      if Gap>0 then begin
+        RaiseBy:=Max(0.0,XHeight*0.8-Up+UpperDepth);
+        Up:=Up+RaiseBy; Down:=Down+Gap-RaiseBy;
+      end;
+    end;
+    Lower.Y:=Round(Down)-Lower.Baseline;
+    Lower.ShiftFraction:=Round((Round(Down)-Down)*32768);
+  end;
+  if Upper<>nil then begin
+    Upper.Y:=-Round(Up)-Upper.Baseline;
+    Upper.ShiftFraction:=Round((Up-Round(Up))*32768);
+  end;
+end;
+function TParagraphDraft.FractionBox(Node:TMathNode; First,Size:Integer):TDraftBox;
+var Numerator,Denominator,Stack:TDraftBox; Symbols:TTeXFontMetric;
+    L,R,Alignment,Thickness:string; OldLevel,ChildLevel,Style:Integer;
+    Display,Continued,SingleSize:Boolean;
+    Axis,DefaultRule,Rule,Em,Scale,Clearance,Up,Down,Depth,PartHeight,Width,Padding,Span:Double;
+  function Param(I:Integer):string;
+  begin Result:=Trim(ArgumentContent(TMathNode(Node.Children[I]))); end;
+begin
+  { AMS fraction forms select a style and delimiters around the same
+    numerator and denominator construction in TeX's make_fraction. }
+  L:=''; R:=''; Thickness:=''; Alignment:=''; Style:=-1;
+  Continued:=Node.Text='\cfrac';
+  case Node.Text of
+    '\dfrac','\dbinom','\cfrac':Style:=0;
+    '\tfrac','\tbinom':Style:=1;
+  end;
+  if Node is TInfixFraction then begin
+    L:=TInfixFraction(Node).Opening; R:=TInfixFraction(Node).Closing;
+    Thickness:=TInfixFraction(Node).Thickness;
+  end else if First=4 then begin
+    L:=Param(0); R:=Param(1); Thickness:=Param(2); Style:=StrToIntDef(Param(3),-1);
+  end else if Continued then begin
+    if First=1 then Alignment:=Param(0);
+  end else if (Node.Kind=mkBinomial) or (Node.Text='\binom') or (Node.Text='\dbinom') or
+     (Node.Text='\tbinom') then begin
+    L:='('; R:=')'; Thickness:='0pt';
+  end;
+  OldLevel:=FMathSize.Level; SingleSize:=FMathSize.SingleSizeDelimiter;
+  Display:=FDisplayMath; Stack:=TMeasuredMathBox.Create;
+  try
+    if (Style>=0) and (Style<=3) then begin
+      Display:=Style=0; FMathSize.Level:=Max(0,Style-1); Size:=MathFontSize(FMathSize.Level);
+    end;
+    Em:=MathPixels(Size); Scale:=FPointPixels;
+    Symbols:=MathSymbols(FMathSize.Level); Axis:=Symbols.Dimension(22,0.25)*Em;
+    DefaultRule:=ExtensionParameter(8,0.04);
+    Rule:=DefaultRule;
+    if Thickness='0pt' then Rule:=0
+    else if (Thickness<>'') and (Scale>0) then
+      Rule:=EnsureRange(TeXLength(Thickness,DraftLengths(FMathSize.ExactPoints(0)*Scale,0,Scale),
+        Rule/Scale,[loExpression])*Scale,0,10000);
+    if Display then begin
+      ChildLevel:=0; Up:=Em*Symbols.Dimension(8,0.676508); Down:=Em*Symbols.Dimension(11,0.685951);
+      Span:=Symbols.Dimension(20,2.39);
+    end else begin
+      ChildLevel:=Min(2,FMathSize.Level+1); Down:=Em*Symbols.Dimension(12,0.344841);
+      if Rule>0 then Up:=Em*Symbols.Dimension(9,0.393732) else Up:=Em*Symbols.Dimension(10,0.443731);
+      Span:=Symbols.Dimension(21,1);
+    end;
+    Numerator:=StyledChild(TMathNode(Node.Children[First]),ChildLevel,FCramped and (Style<0));
+    Stack.Children.Add(Numerator);
+    Denominator:=StyledChild(TMathNode(Node.Children[First+1]),ChildLevel,True);
+    Stack.Children.Add(Denominator);
+    Depth:=MathExtent(Numerator,False); PartHeight:=MathExtent(Denominator,True);
+    if Continued then Depth:=Max(Depth,ClassBaseline(DocumentFontSize)*Scale*0.3);
+    if Rule>0 then begin
+      Clearance:=(1.5+2*Ord(Display))*Rule;
+      Up:=Max(Up,Depth+Axis+Clearance); Down:=Max(Down,PartHeight-Axis+Clearance);
+      Stack.Shape:=1; Stack.Art.AccentHeight:=Max(1,Round(Rule));
+    end else begin
+      Clearance:=(3+4*Ord(Display))*DefaultRule;
+      Clearance:=Max(0.0,(Clearance+Depth+PartHeight-Up-Down)/2);
+      Up:=Up+Clearance; Down:=Down+Clearance;
+    end;
+    Stack.Color:=FDefaultColor; Stack.Size:=Size;
+    Padding:=0; if (L='') and (R='') then Padding:=NullDelimiterPixels;
+    Width:=Max(Numerator.NaturalWidth,Denominator.NaturalWidth);
+    Stack.Art.LeftWidth:=Round(Padding); if not Continued then Stack.Art.RightWidth:=Stack.Art.LeftWidth;
+    Stack.MeasureWidth(Width+Padding*(2-Ord(Continued)));
+    case Alignment of
+      'l':Numerator.X:=Stack.Art.LeftWidth;
+      'r':Numerator.X:=Round(Padding+Width-Numerator.NaturalWidth);
+    else Numerator.X:=Round(Padding+(Width-Numerator.NaturalWidth)/2); end;
+    Denominator.X:=Round(Padding+(Width-Denominator.NaturalWidth)/2);
+    Numerator.Y:=-Round(Up)-Numerator.Baseline; Denominator.Y:=Round(Down)-Denominator.Baseline;
+    Stack.Baseline:=Max(-Numerator.Y,-Denominator.Y); Stack.OffsetChildren(0,Stack.Baseline);
+    Stack.Art.RuleY:=Stack.Baseline-Round(Axis);
+    Stack.H:=Max(Numerator.Y+Numerator.H,Denominator.Y+Denominator.H);
+    PartHeight:=MathExtent(Numerator,True);
+    if Continued then PartHeight:=Max(PartHeight,ClassBaseline(DocumentFontSize)*Scale*0.7);
+    TMeasuredMathBox(Stack).MeasureVertical(Up+PartHeight,Down+MathExtent(Denominator,False));
+    if (L='') and (R='') then Result:=Stack
+    else begin
+      { AMS builds its delimiter pair in a separate text-sized math box. }
+      if not (Node is TInfixFraction) then FMathSize.SingleSizeDelimiter:=False;
+      Result:=DelimitedBox(Stack,L,R,Size,Node.ID,True,Span,
+        (First=4) and ((TeXEngine='xelatex') or (TeXEngine='lualatex')));
+    end;
+    Stack:=nil;
+  finally
+    FMathSize.Level:=OldLevel; FMathSize.SingleSizeDelimiter:=SingleSize; Stack.Free;
+  end;
 end;
 function TParagraphDraft.BraceBox(Node:TMathNode; Size:Integer):TDraftBox;
 const Parts:array[0..1,0..3] of string=(('braceld','braceru','bracelu','bracerd'),
@@ -1695,15 +2566,15 @@ const Parts:array[0..1,0..3] of string=(('braceld','braceru','bracelu','bracerd'
 var Body,Part:TDraftBox; OldDisplay:Boolean; OldLevel,I,Side,Gap,BraceHeight,Top,Base,Middle,GlyphIndex:Integer;
     Em:Double; Font:TTeXFontMetric;
 begin
-  OldDisplay:=FDisplayMath; OldLevel:=FMathLevel; FDisplayMath:=True; FMathLevel:=0;
+  OldDisplay:=FDisplayMath; OldLevel:=FMathSize.Level; FDisplayMath:=True; FMathSize.Level:=0;
   if OldLevel>0 then Size:=MathFontSize(0);
   try Body:=MathBox(TMathNode(Node.Children[0]),Size);
-  finally FDisplayMath:=OldDisplay; FMathLevel:=OldLevel; end;
+  finally FDisplayMath:=OldDisplay; FMathSize.Level:=OldLevel; end;
   { fontmath.ltx: a display-style nucleus, four CMEX brace parts, and a
     3pt kern on either side of the brace row. The operator always uses limits. }
   Em:=MeasureEm(Size); Font:=TeXFontMetric('cmex10');
   BraceHeight:=Max(1,Round(Font.Chars[$7A].Height*Em));
-  Gap:=Max(1,Round(3*MeasureEm(FMathBaseSize)/MathFontPoints(0)));
+  Gap:=Max(1,Round(3*FPointPixels));
   Result:=TDraftBox.Create; Result.Shape:=9; Result.Text:=Node.Text; Result.ID:=Node.ID;
   Result.Size:=Size; Result.Color:=FDefaultColor; Result.Children.Add(Body);
   Result.W:=Max(Body.W,Round(4*Font.Chars[$7A].Width*Em)); Middle:=Result.W div 2;
@@ -1744,20 +2615,73 @@ begin
   else if Display then Index:=0 else Index:=1;
   Result:=TMathNode(Node.Children[Index]);
 end;
-function TParagraphDraft.SequenceBox(Node:TMathNode; First,Last,Size:Integer):TDraftBox;
+function TParagraphDraft.SequenceBox(Node:TMathNode; First,Last,Size:Integer; LeadingOrd:Boolean;
+  const SmashSides:string):TDraftBox;
 const Spacing='0234000122*4000133**3**344*0400400*000000234000111*1111112341011';
-var I,J,K,Above,Below,ScriptWidth,BaseX,GroupStart,PreviousClass,CurrentClass,NextClass,Gap,ScriptPoints,UpShift,DownShift:Integer;
+var I,J,K,Above,Below,BaseX,PreviousClass,CurrentClass,NextClass,Gap:Integer;
     OldLevel,ChoiceLevel:Integer; ChoiceDisplay:Boolean; Items:TFPList;
-    Em,ScriptEm,SupDrop,IntegralHeight,IntegralDepth,ItalicCorrection:Double;
-    Base,Upper,Lower,B:TDraftBox; N,Next:TMathNode; Limits,Large,Brace,Integral,OldDisplay,HadScript,NativeMod,PreviousMod:Boolean; NativeName,OldMathStyle:string; Macro:TMacroInfo;
+    ItalicCorrection,ScriptSpace,AxisShift:Double;
+    GroupStart,AtomWidth,ScriptStart,Overhang,LimitAbove,LimitBelow:Double;
+    Base,Upper,Lower,B,PreviousGlyph,LastGlyph:TDraftBox; N,Next:TMathNode; Limits,Large,Brace,Integral,OldDisplay,OldCramped,HadScript,NativeMod,PreviousMod:Boolean; NativeName,OldMathStyle:string; Macro:TMacroInfo;
+    SuppressGlue,Implication,AMSColon:Boolean; Space:TSpaceKind; GlueCount,BreakCount:Integer;
   function Item(Index:Integer):TMathNode;
   begin
     if Items=nil then Result:=TMathNode(Node.Children[Index]) else Result:=TMathNode(Items[Index]);
   end;
+  function SingleGlyph(Box:TDraftBox):TDraftBox;
+  var K:Integer; B:TDraftBox;
+  begin
+    Result:=nil;
+    while Box.Shape=0 do begin
+      B:=nil;
+      for K:=0 to Box.Children.Count-1 do
+        if TDraftBox(Box.Children[K]).W<>0 then begin
+          if B<>nil then Exit;
+          B:=TDraftBox(Box.Children[K]);
+        end;
+      if B=nil then Exit;
+      Box:=B;
+    end;
+    if (Box.Shape=8) and (Box.Glyph>=0) then Result:=Box;
+  end;
+  procedure AddGlue(Offset,Child:Integer; Stretch,Shrink:Double);
+  begin
+    if (Stretch=0) and (Shrink=0) then Exit;
+    if GlueCount=Length(Result.MathGlues) then SetLength(Result.MathGlues,Max(8,GlueCount*2));
+    Result.MathGlues[GlueCount].Offset:=Offset; Result.MathGlues[GlueCount].Child:=Child;
+    Result.MathGlues[GlueCount].Stretch:=Stretch; Result.MathGlues[GlueCount].Shrink:=Shrink;
+    Inc(GlueCount);
+  end;
+  procedure AddSkip(Units:Integer; Adjustable:Boolean=True);
+  var Mu:TTeXQuantity; Scale:Double;
+  begin
+    { amsmath's colon has explicit 2mu and 6mu skips. }
+    if Units in [2,6] then begin
+      Mu:=Default(TTeXQuantity); Mu.Value:=Units*ScaledPointsPerPoint;
+      if Units=6 then Mu.Stretch:=ScaledPointsPerPoint;
+    end else Mu:=MathSkip(RegistryLengths(Macros),Units);
+    Scale:=MathQuad(Size)/(18*ScaledPointsPerPoint);
+    Result.MeasureWidth(Result.NaturalWidth+Mu.Value*Scale);
+    if Adjustable and (FMathSize.Level=0) then
+      AddGlue(Result.W,Result.Children.Count,Mu.Stretch*Scale,Min(Max(0,Round(Mu.Value*Scale)),Mu.Shrink*Scale));
+  end;
+  procedure AddBoundary(Penalty:Integer; Glue:Boolean=False);
+  begin
+    if BreakCount=Length(Result.MathBreaks) then SetLength(Result.MathBreaks,Max(8,BreakCount*2));
+    Result.MathBreaks[BreakCount].Offset:=Result.W; Result.MathBreaks[BreakCount].Child:=Result.Children.Count;
+    Result.MathBreaks[BreakCount].Penalty:=Penalty;
+    Result.MathBreaks[BreakCount].Glue:=Glue; Inc(BreakCount);
+  end;
   procedure AppendChoice(A:TMathNode);
   var Branch:TMathNode; Index:Integer;
   begin
-    Branch:=MathChoiceArgument(A,ChoiceLevel,ChoiceDisplay);
+    if (A.Kind=mkCommand) and (A.Text='\ensuremath') and (A.Children.Count=1) then
+      Branch:=TMathNode(A.Children[0])
+    else begin
+      Branch:=MathChoiceArgument(A,ChoiceLevel,ChoiceDisplay);
+      { The choice node itself interrupts nonscript before TeX unwraps it. }
+      if Branch<>nil then Items.Add(nil);
+    end;
     if Branch<>nil then begin
       if (Branch.Kind=mkGroup) and (Branch.Children.Count=1) then Branch:=TMathNode(Branch.Children[0]);
       if Branch.Kind=mkRow then
@@ -1773,17 +2697,31 @@ var I,J,K,Above,Below,ScriptWidth,BaseX,GroupStart,PreviousClass,CurrentClass,Ne
       '\scriptscriptstyle':begin ChoiceLevel:=2; ChoiceDisplay:=False; end;
     end;
   end;
+  function ClassNumber(const Name:string):Integer;
+  begin
+    case Name of
+      '\mathord':Result:=0; '\mathop':Result:=1; '\mathbin':Result:=2; '\mathrel':Result:=3;
+      '\mathopen':Result:=4; '\mathclose':Result:=5; '\mathpunct':Result:=6; '\mathinner':Result:=7;
+      else Result:=-1;
+    end;
+  end;
   function AtomClass(A:TMathNode):Integer;
   var V,Modifier:string; Info:TMacroInfo; P:Integer; BaseNode:TMathNode;
   begin
+    if A=nil then Exit(-1);
     Result:=0; V:=Trim(A.Text);
     if (FBeamerProjection<>nil) and (FBeamerProjection.State(A).Visibility=bvAbsent) then Exit(-1);
+    if A.Kind=mkText then begin
+      if V='' then Exit(-1);
+      if V[1] in ['a'..'z','A'..'Z','0'..'9'] then Exit(0);
+    end;
+    if (A.Kind=mkGroup) and (A.Prefix<>'') and (A.Prefix[1] in ['^','_']) then Exit(-1);
     if (A.Children.Count=0) and (BeamerNodeRole(A)<>'') then Exit(-1);
     if A.Kind=mkRaw then begin
       P:=1; Modifier:=ReadTeXCommand(V,P);
       case Modifier of
         'displaystyle','textstyle','scriptstyle','scriptscriptstyle',
-        'limits','nolimits','displaylimits':Exit(-1);
+        'limits','nolimits','displaylimits','rm','sf','tt','bf','it':Exit(-1);
         'bigl','Bigl','biggl','Biggl':Exit(4);
         'bigr','Bigr','biggr','Biggr':Exit(5);
         'bigm','Bigm','biggm','Biggm':Exit(3);
@@ -1791,11 +2729,9 @@ var I,J,K,Above,Below,ScriptWidth,BaseX,GroupStart,PreviousClass,CurrentClass,Ne
     end;
     Info:=nil; if (Macros<>nil) and (A.Kind=mkCommand) then Info:=Macros.Find(Copy(V,2,MaxInt));
     if Info<>nil then begin
+      if Info.PreviewName='smashoperator' then Exit(1);
       if Info.NativeName<>'' then V:=Info.NativeName;
-      case Info.SymbolClass of
-        '\mathord':Exit(0); '\mathop':Exit(1); '\mathbin':Exit(2); '\mathrel':Exit(3);
-        '\mathopen':Exit(4); '\mathclose':Exit(5); '\mathpunct':Exit(6); '\mathinner':Exit(7);
-      end;
+      P:=ClassNumber(Info.SymbolClass); if P>=0 then Exit(P);
     end;
     if (A.Children.Count=2) and ((V='\overset') or (V='\underset') or (V='\stackrel')) then begin
       if V='\stackrel' then Exit(3);
@@ -1809,21 +2745,10 @@ var I,J,K,Above,Below,ScriptWidth,BaseX,GroupStart,PreviousClass,CurrentClass,Ne
       if V='\bmod' then Exit(2);
       if (V='\pmod') or (V='\pod') then Exit(4);
     end;
-    case TeXSymbolClass(V) of
-      '\mathord':Exit(0); '\mathop':Exit(1); '\mathbin':Exit(2); '\mathrel':Exit(3);
-      '\mathopen':Exit(4); '\mathclose':Exit(5); '\mathpunct':Exit(6); '\mathinner':Exit(7);
-    end;
+    P:=ClassNumber(TeXSymbolClass(V)); if P>=0 then Exit(P);
     if (Pos('arrow',V)>0) or (Pos('harpoon',V)>0) or (V='\xlongequal') or (V='\mapsto') or (V='\iff') or (V='\implies') or (V='\impliedby') then Exit(3);
-    case V of
-      '\mathord':Exit(0); '\mathop':Exit(1); '\mathbin':Exit(2); '\mathrel':Exit(3);
-      '\mathopen':Exit(4); '\mathclose':Exit(5); '\mathpunct':Exit(6); '\mathinner':Exit(7);
-    end;
-    if (V='\,') or (V='\:') or (V='\;') or (V='\!') or (V='\>') or
-       (Pos('\hspace',V)=1) or (Pos('\mspace',V)=1) or (V='\quad') or (V='\qquad') or (V='\thinspace') or (V='\medspace') or
-       (V='\thickspace') or (V='\enspace') or (V='\enskip') or (V='\negthinspace') or
-       (V='\negmedspace') or (V='\negthickspace') or (V='\space') or (A.Text='\ ') then Exit(-1);
-    if (A.Kind=mkText) and (V='') then Exit(-1);
-    if (A.Kind=mkGroup) and (A.Prefix<>'') and (A.Prefix[1] in ['^','_']) then Exit(-1);
+    P:=ClassNumber(V); if P>=0 then Exit(P);
+    if (A.Kind=mkComment) or ((A.Kind=mkCommand) and (SourceSpaceKind(A.Text)<>skNone)) then Exit(-1);
     if (V='+') or (V='-') or (V=#226#136#146) or (V='*') or (V='\pm') or (V='\mp') or
        (V='\times') or (V='\cdot') or (V='\div') or (V='\cup') or (V='\cap') then Exit(2);
     if (V='=') or (V='<') or (V='>') or (V='\le') or (V='\leq') or (V='\ge') or
@@ -1839,35 +2764,57 @@ var I,J,K,Above,Below,ScriptWidth,BaseX,GroupStart,PreviousClass,CurrentClass,Ne
        (V='\exp') or (V='\operatorname') then Exit(1);
   end;
 begin
-  Result:=TDraftBox.Create; I:=First; Above:=0; Below:=0; OldDisplay:=FDisplayMath; PreviousClass:=-1; PreviousMod:=False;
-  OldMathStyle:=FMathStyle; OldLevel:=FMathLevel; Items:=nil;
+  Result:=TDraftBox.Create; I:=First; Above:=0; Below:=0; OldDisplay:=FDisplayMath;
+  LimitAbove:=0; LimitBelow:=0;
+  PreviousClass:=Ord(LeadingOrd)-1; PreviousMod:=False; PreviousGlyph:=nil;
+  OldCramped:=FCramped; OldMathStyle:=FMathStyle; OldLevel:=FMathSize.Level; Items:=nil; SuppressGlue:=False; GlueCount:=0; BreakCount:=0;
   try
   try
     { TeX splices the selected mathchoice list into its surrounding list. }
-    for K:=First to Last do if MathChoiceArgument(Item(K),FMathLevel,FDisplayMath)<>nil then begin
-      Items:=TFPList.Create; ChoiceLevel:=FMathLevel; ChoiceDisplay:=FDisplayMath;
+    for K:=First to Last do if MathChoiceArgument(Item(K),FMathSize.Level,FDisplayMath)<>nil then begin
+      Items:=TFPList.Create; ChoiceLevel:=FMathSize.Level; ChoiceDisplay:=FDisplayMath;
       for J:=First to Last do AppendChoice(TMathNode(Node.Children[J]));
       First:=0; Last:=Items.Count-1; I:=First; Break;
     end;
   while I<=Last do
   begin
     N:=Item(I);
+    if N=nil then begin SuppressGlue:=False; Inc(I); Continue; end;
+    if (N.Kind=mkRaw) and N.Hidden and (SourceSpaceKind(N.Text)=skIgnored) then begin Inc(I); Continue; end;
+    Space:=skNone; if N.Kind=mkCommand then Space:=SourceSpaceKind(N.Text);
+    if Space in [skGlue,skKern,skProtected,skConditional,skIgnored] then begin
+      if (Space in [skConditional,skIgnored]) or (SuppressGlue and (Space in [skGlue,skKern])) then begin
+        Base:=TDraftBox.Create; Base.ID:=N.ID; Base.Size:=Size;
+        Base.CharCount:=UTF8Length(N.Text); Base.HasInkMetric:=True;
+      end else Base:=MathBox(N,Size);
+      if Space<>skIgnored then SuppressGlue:=(Space=skConditional) and (FMathSize.Level>0) and not SuppressGlue;
+      if Base.InterCharacterGlue then AddBoundary(0,True);
+      if Space<>skIgnored then PreviousGlyph:=nil;
+      Base.X:=Result.W; Base.Y:=-Base.Baseline; Result.MeasureWidth(Result.NaturalWidth+Base.NaturalWidth);
+      Result.Children.Add(Base);
+      Inc(I); Continue;
+    end;
     case N.Text of
       '\rm':FMathStyle:='\mathrm'; '\sf':FMathStyle:='\mathsf'; '\tt':FMathStyle:='\mathtt';
       '\bf':FMathStyle:='\mathbf'; '\it':FMathStyle:='\mathit';
     end;
     if (N.Text='\rm') or (N.Text='\sf') or (N.Text='\tt') or (N.Text='\bf') or (N.Text='\it') then begin Inc(I); Continue; end;
+    if (N.Kind<>mkComment) and not ((N.Kind=mkText) and (Trim(N.Text)='')) then SuppressGlue:=False;
     if (N.Kind=mkRaw) and ((N.Text='\displaystyle') or (N.Text='\textstyle') or
        (N.Text='\scriptstyle') or (N.Text='\scriptscriptstyle')) then begin
-      FDisplayMath:=N.Text='\displaystyle'; FMathLevel:=0;
-      if N.Text='\scriptstyle' then FMathLevel:=1
-      else if N.Text='\scriptscriptstyle' then FMathLevel:=2;
-      Size:=MathFontSize(FMathLevel); Inc(I); Continue;
+      FCramped:=False; FDisplayMath:=N.Text='\displaystyle'; FMathSize.Level:=0;
+      if N.Text='\scriptstyle' then FMathSize.Level:=1
+      else if N.Text='\scriptscriptstyle' then FMathSize.Level:=2;
+      Size:=MathFontSize(FMathSize.Level); Inc(I); Continue;
     end;
     if (N.Kind=mkRaw) and ((N.Text='\limits') or (N.Text='\nolimits') or (N.Text='\displaylimits')) then begin Inc(I); Continue; end;
     Base:=MathBox(N,Size); Base.Y:=-Base.Baseline;
     NativeName:=N.Text; Macro:=nil;
     if (Macros<>nil) and (N.Kind=mkCommand) then Macro:=Macros.Find(Copy(N.Text,2,MaxInt));
+    if (Macro<>nil) and (Macro.PreviewName='smashoperator') then begin
+      { mathtools emits \displaystyle in the surrounding math list. }
+      FCramped:=False; FDisplayMath:=True; FMathSize.Level:=0; Size:=MathFontSize(0);
+    end;
     if (Macro<>nil) and (Macro.NativeName<>'') then NativeName:=Macro.NativeName;
     NativeMod:=(N.Kind=mkCommand) and ((NativeName='\bmod') or (NativeName='\mod') or
       (NativeName='\pmod') or (NativeName='\pod')) and
@@ -1884,123 +2831,141 @@ begin
     while J<=Last do
     begin
       Next:=Item(J);
+      if Next=nil then Break;
       if (Next.Kind=mkRaw) and ((Next.Text='\limits') or (Next.Text='\nolimits') or (Next.Text='\displaylimits')) then
       begin Limits:=(Next.Text='\limits') or ((Next.Text='\displaylimits') and FDisplayMath); Inc(J); Continue; end;
       if (Next.Kind=mkText) and (Trim(Next.Text)='') then
       begin
         if Next.Text<>'' then begin Inc(J); Continue; end;
-        if (J<Last) and (Item(J+1).Kind=mkGroup) and
+        if (J<Last) and (Item(J+1)<>nil) and (Item(J+1).Kind=mkGroup) and
           (Item(J+1).Prefix<>'') and
           (Item(J+1).Prefix[1] in ['^','_']) then begin Inc(J); Continue; end;
         Break;
       end;
       if (Next.Kind<>mkGroup) or (Next.Prefix='') or not (Next.Prefix[1] in ['^','_']) then Break;
       if Next.Prefix[1]='^' then
-      begin if Upper<>nil then Break; Upper:=ScriptBox(Next,Size); end
-      else begin if Lower<>nil then Break; Lower:=ScriptBox(Next,Size); end;
+      begin if Upper<>nil then Break; Upper:=ScriptBox(Next); end
+      else begin if Lower<>nil then Break; Lower:=ScriptBox(Next); end;
       Inc(J);
     end;
     CurrentClass:=AtomClass(N); NextClass:=-1;
-    for K:=J to Last do
-    begin NextClass:=AtomClass(Item(K)); if NextClass>=0 then Break; end;
+    if (SmashSides<>'') and ((Upper<>nil) or (Lower<>nil)) then Limits:=True;
+    if CurrentClass in [2,3] then
+      for K:=J to Last do
+      begin NextClass:=AtomClass(Item(K)); if NextClass>=0 then Break; end;
     if (CurrentClass=2) and (((PreviousClass<0) or (PreviousClass in [1,2,3,4,6])) or ((NextClass<0) or (NextClass in [3,5,6]))) then CurrentClass:=0;
-    if NativeMod and (NativeName<>'\bmod') and (Result.W>0) then begin
-      K:=Length(Result.MathBreaks); SetLength(Result.MathBreaks,K+1);
-      Result.MathBreaks[K].Offset:=Result.W; Result.MathBreaks[K].Penalty:=0;
-    end;
+    if NativeMod and (NativeName<>'\bmod') and (Result.W>0) then AddBoundary(0);
     Gap:=0;
     if (CurrentClass>=0) and (PreviousClass>=0) then
     begin
       { tex.web mlist_to_hlist keeps unconditional operator thin spaces
         in scripts; its other automatic spaces belong to text/display style. }
       case Spacing[PreviousClass*8+CurrentClass+1] of
-        '1':if FMathLevel=0 then Gap:=3;
+        '1':if FMathSize.Level=0 then Gap:=3;
         '2':Gap:=3;
-        '3':if FMathLevel=0 then Gap:=4;
-        '4':if FMathLevel=0 then Gap:=5;
+        '3':if FMathSize.Level=0 then Gap:=4;
+        '4':if FMathSize.Level=0 then Gap:=5;
       end;
-      if (N.Text='\colon') and (FMathLevel=0) then Gap:=3;
       { bmod's nonscript cancellation leaves a 5mu kern in scripts,
         where TeX inserts no automatic binary-operator glue. }
-      if (FMathLevel>0) and ((NativeMod and (NativeName='\bmod')) or PreviousMod) then Gap:=0;
-      if (FMathLevel=0) and (Gap in [4,5]) and
-         not ((NativeMod and (NativeName='\bmod')) or PreviousMod) then begin
-        { tex.web keeps these mu glues in the outer math list. They can
-          stretch during paragraph packing on either side of an operator;
-          glue inside grouped nuclei is packed rigidly with its group. }
-        Em:=MeasureEm(Size)/18; K:=Length(Result.MathGlues); SetLength(Result.MathGlues,K+1);
-        Result.MathGlues[K].Offset:=Result.W+Round(Gap*Em);
-        Result.MathGlues[K].Child:=Result.Children.Count;
-        if Gap=5 then Result.MathGlues[K].Stretch:=5*Em
-        else begin Result.MathGlues[K].Stretch:=2*Em; Result.MathGlues[K].Shrink:=Min(Round(4*Em),4*Em); end;
-      end;
-      Inc(Result.W,Round(Gap*MeasureEm(Size)/18));
+      if (FMathSize.Level>0) and ((NativeMod and (NativeName='\bmod')) or PreviousMod) then Gap:=0;
+      if Gap<>0 then AddSkip(Gap,not ((NativeMod and (NativeName='\bmod')) or PreviousMod));
     end;
+    Implication:=(NativeName='\iff') or (NativeName='\implies') or (NativeName='\impliedby');
+    AMSColon:=(NativeName='\colon') and (Macros<>nil) and Macros.AMSMath;
+    if Implication then AddSkip(5);
+    if AMSColon then AddSkip(2);
     if CurrentClass>=0 then begin PreviousClass:=CurrentClass; PreviousMod:=NativeMod and (NativeName='\bmod'); end;
+    if AMSColon then PreviousClass:=0;
     if NativeMod and ((NativeName='\pmod') or (NativeName='\pod')) then PreviousClass:=5;
-    GroupStart:=Result.W; BaseX:=GroupStart; ScriptWidth:=0;
-    if Upper<>nil then ScriptWidth:=Max(ScriptWidth,Upper.W);
-    if Lower<>nil then ScriptWidth:=Max(ScriptWidth,Lower.W);
+    { TeX unwraps a single ordinary noad. Math alphabet groups with
+      several letters keep their full dimensions for attaching scripts. }
+    LastGlyph:=nil;
+    if (N.Kind=mkText) or Base.SourceMapped or
+       ((N.Kind=mkCommand) and (Copy(NativeName,1,5)='\math')) then
+      LastGlyph:=SingleGlyph(Base);
+    if (PreviousGlyph<>nil) and (LastGlyph<>nil) and (PreviousGlyph.TextEm=LastGlyph.TextEm) then
+      Result.MeasureWidth(Result.NaturalWidth+LastGlyph.TextEm*MathPairKern(PreviousGlyph.Glyph,LastGlyph.Glyph));
+    if Base.W<>0 then PreviousGlyph:=LastGlyph;
+    if (Upper<>nil) or (Lower<>nil) then PreviousGlyph:=nil;
+    GroupStart:=Result.NaturalWidth; BaseX:=Result.W; AtomWidth:=Base.NaturalWidth;
+    ItalicCorrection:=0;
+    if (Lower<>nil) or (Limits and (Upper<>nil)) then begin
+      B:=LastGlyph;
+      if (N.Kind=mkText) and (Base.Children.Count>0) then B:=TDraftBox(Base.Children[Base.Children.Count-1]);
+      if (B=nil) and (Base.Shape=8) and (Base.Glyph>=0) then B:=Base;
+      if (B<>nil) and (B.Glyph>=0) then ItalicCorrection:=TeXGlyphMetrics[B.Glyph].MathItalic*B.TextEm;
+    end;
     if Limits then
     begin
       { TeX make_op: use the extension font's big_op_spacing parameters. }
-      Inc(Result.W,Max(Base.W,ScriptWidth)); BaseX:=GroupStart+(Result.W-GroupStart-Base.W) div 2;
+      if Upper<>nil then AtomWidth:=Max(AtomWidth,Upper.NaturalWidth);
+      if Lower<>nil then AtomWidth:=Max(AtomWidth,Lower.NaturalWidth);
+      { mathtools keeps the limits centered on the operator. Either side
+        can overlap adjacent material by half the excess limit width. }
+      ScriptStart:=GroupStart+AtomWidth;
+      if SmashSides<>'' then begin
+        Overhang:=(AtomWidth-Base.NaturalWidth)/2;
+        if Pos('l',SmashSides)>0 then begin
+          GroupStart:=GroupStart-Overhang; ScriptStart:=ScriptStart-Overhang;
+        end;
+        if Pos('r',SmashSides)>0 then ScriptStart:=ScriptStart-Overhang;
+      end;
+      Result.MeasureWidth(ScriptStart);
+      BaseX:=Round(GroupStart+(AtomWidth-Base.NaturalWidth)/2);
+      AxisShift:=0;
+      if (Base.Shape=8) and (Base.Glyph>=0) then AxisShift:=(MathPixels(Size)-Base.TextEm)*0.25;
       if Upper<>nil then
       begin
-        Upper.X:=GroupStart+(Result.W-GroupStart-Upper.W) div 2;
-        Upper.Y:=Base.Y-Upper.H-Max(LimitSpacing(Size,8,0.111111),LimitSpacing(Size,10,0.2)-Max(0,Upper.H-Upper.Baseline));
+        Upper.X:=Round(GroupStart+(AtomWidth-Upper.NaturalWidth+ItalicCorrection)/2);
+        Upper.Y:=-Upper.Baseline-Round(MathExtent(Base,True)+AxisShift+Max(ExtensionParameter(11,0.2),
+          MathExtent(Upper,False)+ExtensionParameter(9,0.111111)));
       end;
       if Lower<>nil then
       begin
-        Lower.X:=GroupStart+(Result.W-GroupStart-Lower.W) div 2;
-        Lower.Y:=Base.Y+Base.H+Max(LimitSpacing(Size,9,0.166667),LimitSpacing(Size,11,0.6)-Lower.Baseline);
+        Lower.X:=Round(GroupStart+(AtomWidth-Lower.NaturalWidth-ItalicCorrection)/2);
+        Lower.Y:=-Lower.Baseline+Round(Max(0.0,MathExtent(Base,False)-AxisShift)+Max(ExtensionParameter(12,0.6),
+          MathExtent(Lower,True)+ExtensionParameter(10,0.166667)));
       end;
-      if Upper<>nil then Above:=Max(Above,-Upper.Y+LimitSpacing(Size,12,0.1));
-      if Lower<>nil then Below:=Max(Below,Lower.Y+Lower.H+LimitSpacing(Size,12,0.1));
+      { Trim only the text leading that would intercept a limit click. }
+      if Base.TextRun.Valid and Base.HasInkMetric then begin
+        if Lower<>nil then Base.H:=Min(Base.H,Base.Baseline+Max(Lower.Y,Base.InkBelow));
+        if Upper<>nil then begin
+          Gap:=Max(0,Min(Base.Baseline-Base.InkAbove,Upper.Y+Upper.H-Base.Y));
+          Inc(Base.Y,Gap); Dec(Base.Baseline,Gap); Dec(Base.H,Gap);
+        end;
+      end;
+      if Upper<>nil then
+        LimitAbove:=Max(LimitAbove,MathExtent(Upper,True)-Upper.Y-Upper.Baseline+ExtensionParameter(13,0.1));
+      if Lower<>nil then
+        LimitBelow:=Max(LimitBelow,MathExtent(Lower,False)+Lower.Y+Lower.Baseline+ExtensionParameter(13,0.1));
     end
     else
     begin
-      Inc(Result.W,Base.W+ScriptWidth);
-      if Upper<>nil then
-      begin Upper.X:=GroupStart+Base.W; Upper.Y:=-Max(1,Round(MeasureEm(Size)*0.4))-Upper.Baseline; end;
-      if Lower<>nil then
-      begin Lower.X:=GroupStart+Base.W; Lower.Y:=Round(MeasureEm(Size)*0.2)-Lower.Baseline; end;
-      if (Upper<>nil) and (Lower<>nil) and (Upper.Y+Upper.H+2>Lower.Y) then Lower.Y:=Upper.Y+Upper.H+2;
-    end;
-    if not Limits and (Base.Shape=5) then begin
-      if Upper<>nil then Upper.Y:=-Max(Round(MeasureEm(Size)*0.413),
-        Base.InkAbove-Round(MeasureEm(Size)*0.386))-Upper.Baseline;
-      if Lower<>nil then Lower.Y:=Max(Round(MeasureEm(Size)*0.247),
-        Base.InkBelow+Round(MeasureEm(Size)*0.05))-Lower.Baseline;
-      if (Upper<>nil) and (Lower<>nil) and (Upper.Y+InkBottom(Upper)+2>Lower.Y+InkTop(Lower)) then
-        Lower.Y:=Upper.Y+InkBottom(Upper)+2-InkTop(Lower);
-    end;
-    if not Limits and ((NativeName='\int') or (NativeName='\iint') or (NativeName='\iiint') or (NativeName='\iiiint') or (NativeName='\oint')) then
-    begin
-      Em:=MeasureEm(Size); ScriptPoints:=MathFontPoints(Min(2,FMathLevel+1));
-      ScriptEm:=MeasureEm(MathFontSize(Min(2,FMathLevel+1)));
-      SupDrop:=0.353171;
-      case ScriptPoints of 5:SupDrop:=0.494446; 6:SupDrop:=0.412033; 8:SupDrop:=0.395834; end;
-      IntegralHeight:=IfThen(FDisplayMath,1.361122,0.80556)*Em;
-      IntegralDepth:=IfThen(FDisplayMath,0.861122,0.30556)*Em;
-      ItalicCorrection:=IfThen(FDisplayMath,0.444446,0.194446)*Em;
-      UpShift:=Round(Max(IntegralHeight-ScriptEm*SupDrop,Em*IfThen(FDisplayMath,0.412892,0.362892)));
-      DownShift:=Round(Max(IntegralDepth+Em*0.05,Em*IfThen(Upper<>nil,0.247217,0.15)));
-      if Upper<>nil then begin Upper.X:=GroupStart+Base.W; Upper.Y:=-UpShift-Upper.Baseline; end;
+      { In TeX's make_scripts the subscript starts at the base advance.
+        Only the superscript is shifted by the italic correction. }
+      ScriptStart:=GroupStart+AtomWidth; AtomWidth:=ScriptStart-ItalicCorrection;
       if Lower<>nil then begin
-        Lower.X:=GroupStart+Base.W-Round(ItalicCorrection); Lower.Y:=DownShift-Lower.Baseline;
+        Lower.X:=Round(AtomWidth);
+        AtomWidth:=AtomWidth+Lower.NaturalWidth;
       end;
-      if (Upper<>nil) and (Lower<>nil) and
-         (Upper.Y+InkBottom(Upper)+Round(Em*0.16)>Lower.Y+InkTop(Lower)) then
-        Lower.Y:=Upper.Y+InkBottom(Upper)+Round(Em*0.16)-InkTop(Lower);
-      Result.W:=GroupStart+Base.W;
-      if Upper<>nil then Result.W:=Max(Result.W,Upper.X+Upper.W+Round(Em*0.05));
-      if Lower<>nil then Result.W:=Max(Result.W,Lower.X+Lower.W+Round(Em*0.05));
+      if Upper<>nil then begin
+        Upper.X:=Round(ScriptStart);
+        AtomWidth:=Max(AtomWidth,ScriptStart+Upper.NaturalWidth);
+      end;
+      Result.MeasureWidth(AtomWidth);
     end;
-    if Large and not Limits then
-    begin
-      if Upper<>nil then Upper.Y:=-Round(MeasureEm(Size)*0.45)-Upper.Baseline;
-      if Lower<>nil then Lower.Y:=Round(MeasureEm(Size)*0.2)-Lower.Baseline;
+    { make_scripts adds scriptspace to the side scripts, once for a pair.
+      Limits centered above and below an operator keep their natural width. }
+    if not Limits and ((Upper<>nil) or (Lower<>nil)) then begin
+      PositionScripts(Base,Upper,Lower,Size,(N.Kind=mkText) or (LastGlyph<>nil) or (Base is TMathChoiceBox) or
+        ((Base.Shape=8) and not Integral and not Large));
+      ScriptSpace:=0.5;
+      if (TeXEngine='lualatex') and (Context<>nil) and (Context.ActiveSource<>'') then
+        ScriptSpace:=Context.LuaScriptSpace/ScaledPointsPerPoint
+      else if (Macros<>nil) and (lmScriptSpace in Macros.Lengths.Known) then
+        ScriptSpace:=Macros.Lengths.Values[lmScriptSpace]/ScaledPointsPerPoint;
+      Result.MeasureWidth(Result.NaturalWidth+ScriptSpace*FPointPixels);
     end;
     Base.X:=BaseX; Result.Children.Add(Base);
     if Upper<>nil then Result.Children.Add(Upper);
@@ -2018,29 +2983,36 @@ begin
         B.Y:=-B.Baseline; Result.Children.Add(B);
       end;
     end;
+    if Implication then AddSkip(5);
+    if AMSColon then AddSkip(6);
     { tex.web mlist_to_hlist inserts penalties after binary and relation
       noads (including their scripts), outside explicit math groups. }
     if (CurrentClass in [2,3]) and (NextClass>=0) and (NextClass<>3) then begin
-      K:=Length(Result.MathBreaks); SetLength(Result.MathBreaks,K+1);
-      Result.MathBreaks[K].Offset:=Result.W;
-      if CurrentClass=2 then Result.MathBreaks[K].Penalty:=700 else Result.MathBreaks[K].Penalty:=500;
-      if NativeMod and (NativeName='\bmod') then Result.MathBreaks[K].Penalty:=900;
+      if NativeMod and (NativeName='\bmod') then AddBoundary(900)
+      else if CurrentClass=2 then AddBoundary(700) else AddBoundary(500);
     end;
     I:=J;
   end;
+  SetLength(Result.MathGlues,GlueCount); SetLength(Result.MathBreaks,BreakCount);
   for I:=0 to Result.Children.Count-1 do
   begin
     B:=TDraftBox(Result.Children[I]); Above:=Max(Above,-B.Y); Below:=Max(Below,B.Y+B.H);
   end;
+  Above:=Max(Above,Round(LimitAbove)); Below:=Max(Below,Round(LimitBelow));
   Result.Baseline:=Above; Result.H:=Max(1,Above+Below);
-  for I:=0 to Result.Children.Count-1 do Inc(TDraftBox(Result.Children[I]).Y,Above);
+  Result.OffsetChildren(0,Above);
+  if (LimitAbove>0) or (LimitBelow>0) then begin
+    Result.InkAbove:=Round(Max(LimitAbove,MathExtent(Result,True)));
+    Result.InkBelow:=Round(Max(LimitBelow,MathExtent(Result,False)));
+    Result.HasInkMetric:=True;
+  end;
   except Result.Free; raise; end;
   finally
-    Items.Free; FDisplayMath:=OldDisplay; FMathStyle:=OldMathStyle; FMathLevel:=OldLevel;
+    Items.Free; FCramped:=OldCramped; FDisplayMath:=OldDisplay; FMathStyle:=OldMathStyle; FMathSize.Level:=OldLevel;
   end;
 end;
 function TParagraphDraft.LogoBox(Node:TMathNode; Size:Integer):TDraftBox;
-var B:TDraftBox; Font:TTeXFontMetric; I,Base,OldHeight,OldHeading,OldDepth:Integer;
+var B:TDraftBox; Font:TTeXFontMetric; Base,OldHeight,OldDepth:Integer; OldHeading:Boolean;
     Points,OldPoints,Em,XHeight,THeight:Double; OldMathLeaf:Boolean; Run:TTeXTextRun;
   procedure Letter(const Value:string; FontPoints,RaiseBy,Kern:Double);
   begin
@@ -2053,10 +3025,10 @@ var B:TDraftBox; Font:TTeXFontMetric; I,Base,OldHeight,OldHeading,OldDepth:Integ
   end;
 begin
   Result:=TDraftBox.Create; Result.ID:=Node.ID;
-  OldHeight:=FDefaultHeight; OldHeading:=FHeadingSize; OldPoints:=FTextStyle.Points;
+  OldHeight:=FDefaultHeight; OldHeading:=FInHeading; OldPoints:=FTextStyle.Points;
   OldMathLeaf:=FMathLeaf; OldDepth:=FTextStyleDepth;
-  Points:=OldPoints; if OldHeading>0 then Points:=FHeadingPoints*Size/OldHeading;
-  FHeadingSize:=0; FTextStyle.Points:=Points; FDefaultHeight:=0; FMathLeaf:=False; Inc(FTextStyleDepth);
+  Points:=OldPoints;
+  FInHeading:=False; FTextStyle.Points:=Points; FDefaultHeight:=0; FMathLeaf:=False; Inc(FTextStyleDepth);
   try
     B:=Leaf('T',-1,Size,0);
     Base:=B.Baseline; Em:=B.TextEm; THeight:=B.InkAbove; XHeight:=Em*0.430555;
@@ -2075,7 +3047,7 @@ begin
       is lowered by half the current font's x-height. }
     if Pos('\LaTeX',Node.Text)=1 then begin
       Letter('L',Points,0,0);
-      Letter('A',TextScriptPoints(Points,Directory),0,-0.36);
+      Letter('A',TextScriptPoints(Points,Directory,Macros),0,-0.36);
       B.Y:=Base-B.Baseline+ B.InkAbove-Round(THeight);
       Result.InkAbove:=Max(Result.InkAbove,Round(THeight));
       Letter('T',Points,0,-0.15);
@@ -2083,14 +3055,12 @@ begin
     Letter('E',Points,-0.5*XHeight,-0.1667);
     Letter('X',Points,0,-0.125);
   finally
-    FDefaultHeight:=OldHeight; FHeadingSize:=OldHeading; FTextStyle.Points:=OldPoints;
+    FDefaultHeight:=OldHeight; FInHeading:=OldHeading; FTextStyle.Points:=OldPoints;
     FMathLeaf:=OldMathLeaf; FTextStyleDepth:=OldDepth;
   end;
   Result.Baseline:=Base; Result.HasInkMetric:=True;
   Result.H:=Max(Result.H,Base+Result.InkBelow);
-  Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-  Result.Stops[0]:=0;
-  for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W;
+  Result.SetAtomicStops(UTF8Length(Node.Text));
 end;
 function TParagraphDraft.TextBox(Node:TMathNode; Size:Integer):TDraftBox;
 var I,Above,Below,P,OldDepth:Integer; B:TDraftBox; S,OldFont,Command:string; OldStyle:TFontStyles; OldHeight:Integer; OldMathLeaf:Boolean; OldPoints:Double; OldTextStyle:TTeXTextStyle;
@@ -2102,7 +3072,7 @@ var I,Above,Below,P,OldDepth:Integer; B:TDraftBox; S,OldFont,Command:string; Old
     SetLength(SourceMap,UTF8Length(S)+1);
     SetLength(S,Length(Node.Text)); Input:=1; Output:=1; SourceCount:=0; VisibleCount:=0; WasSpace:=False;
     while Input<=Length(Node.Text) do begin
-      Bytes:=Min(Max(1,UTF8CharacterLength(PChar(Node.Text)+Input-1)),Length(Node.Text)-Input+1);
+      Bytes:=Min(Max(1,UTF8CodepointSize(PChar(Node.Text)+Input-1)),Length(Node.Text)-Input+1);
       if Node.Text[Input] in [' ',#9,#10,#13] then begin
         if not WasSpace then begin S[Output]:=' '; Inc(Output); Inc(VisibleCount); end;
         WasSpace:=True;
@@ -2114,31 +3084,22 @@ var I,Above,Below,P,OldDepth:Integer; B:TDraftBox; S,OldFont,Command:string; Old
     SetLength(S,Output-1);
   end;
 begin
-  if Node.Kind in [mkDefinition,mkUnknownCommand,mkComment,mkDiagram] then Exit(MathBox(Node,Size));
+  if Node.Kind in [mkDefinition,mkUnknownCommand,mkComment,mkDiagram,mkFormula] then Exit(MathBox(Node,Size));
   if (Node.Text='\LaTeX') or (Node.Text='\LaTeX{}') or (Node.Text='\TeX') or (Node.Text='\TeX{}') then Exit(LogoBox(Node,Size));
   Result:=TextSymbolBox(Node,Size); if Result<>nil then Exit;
   Result:=TextAccentBox(Node,Size); if Result<>nil then Exit;
   Result:=PackageGlyphBox(Node,Size); if Result<>nil then Exit;
-  Result:=NativeBox(Node,Size); if Result<>nil then Exit;
+  Result:=NativeBox(Node,Size,nbText); if Result<>nil then Exit;
+  if (Node.Text='\underline') and (Node.Children.Count=1) then
+    Exit(BarBox(TextBox(TMathNode(Node.Children[0]),Size),Node.ID,False,True));
   OldFont:=FDefaultFont; OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight;
   OldTextStyle:=FTextStyle; OldDepth:=FTextStyleDepth;
   { Preserve the body family/style, but let script and fraction sizes scale. }
   if Node.Text='\text' then FDefaultHeight:=0;
-  if (Node.Text='\operatorname') or (Node.Text='\operatorname*') then begin
-    FDefaultFont:='Latin Modern Roman'; FDefaultStyle:=[]; FDefaultHeight:=0;
-    FTextStyle.Family:=FTextStyle.Roman; FTextStyle.Series:='m'; FTextStyle.Shape:='n';
-    if (FBeamerTheme<>nil) and FBeamerTheme.Settings.Enabled and not FBeamerTheme.Settings.SerifMath then
-      FTextStyle.Family:=FTextStyle.Sans;
-    Inc(FTextStyleDepth);
-  end;
+  if (Node.Text='\operatorname') or (Node.Text='\operatorname*') then UseOperatorFont;
   P:=1; Command:=ReadTeXCommand(Node.Text,P);
-  if (Command='textbf') or (Command='textit') or (Command='emph') or (Command='textrm') or
-    (Command='textsf') or (Command='texttt') or (Command='textsc') or (Command='textsl') or
-    (Command='textup') or (Command='textmd') or (Command='textnormal') then begin
-    ApplyTextStyle(FTextStyle,Node.Text,Directory); Inc(FTextStyleDepth); FDefaultStyle:=[]; FDefaultHeight:=0;
-    FDefaultFont:='Latin Modern Roman';
-    if FTextStyle.Family=FTextStyle.Sans then FDefaultFont:='Latin Modern Sans'
-    else if FTextStyle.Family=FTextStyle.Mono then FDefaultFont:='Latin Modern Mono';
+  if IsTextFormat(Command) and (Command<>'underline') then begin
+    ApplyTextStyle(FTextStyle,Node.Text,Directory); Inc(FTextStyleDepth); FDefaultStyle:=[]; UseTextFamily;
   end;
   if Node.Children.Count=0 then
   begin
@@ -2151,8 +3112,9 @@ begin
     { Text inside mathematics uses the same text metrics and baseline as the
       body. Desktop italic ascenders must not replace TeX's text baseline. }
     OldMathLeaf:=FMathLeaf; FMathLeaf:=False; OldPoints:=FTextStyle.Points;
-    if FMathLevel>0 then FTextStyle.Points:=MathFontPoints(FMathLevel);
+    if FMathSize.Level>0 then FTextStyle.Points:=FMathSize.Requested[FMathSize.Level];
     try Result:=Leaf(S,Node.ID,Size,0); finally FMathLeaf:=OldMathLeaf; FTextStyle.Points:=OldPoints; end;
+    if Result.TextRun.Valid then Result.MeasureWidth(Result.TextRun.Width*Result.TextEm);
     if Length(SourceMap)>0 then begin
       { Shape the visible run once, then map its caret stops back to source
         characters. Re-shaping every prefix was quadratic and lost the full
@@ -2161,7 +3123,7 @@ begin
       if Length(RenderedStops)=0 then begin
         SetLength(RenderedStops,UTF8Length(S)+1); P:=1;
         for I:=1 to High(RenderedStops) do begin
-          Inc(P,Max(1,UTF8CharacterLength(PChar(S)+P-1)));
+          Inc(P,Max(1,UTF8CodepointSize(PChar(S)+P-1)));
           RenderedStops[I]:=TeXTextWidth(FCanvas,Copy(S,1,P-1));
         end;
       end;
@@ -2175,7 +3137,8 @@ begin
     Result:=TDraftBox.Create; Above:=0; Below:=0;
     for I:=0 to Node.Children.Count-1 do
     begin
-      B:=TextBox(TMathNode(Node.Children[I]),Size); B.X:=Result.W; Inc(Result.W,B.W);
+      B:=TextBox(TMathNode(Node.Children[I]),Size); B.X:=Result.W;
+      Result.MeasureWidth(Result.NaturalWidth+B.NaturalWidth);
       Above:=Max(Above,B.Baseline); Below:=Max(Below,B.H-B.Baseline); Result.Children.Add(B);
     end;
     Result.Baseline:=Above; Result.H:=Above+Below;
@@ -2189,7 +3152,7 @@ begin
   FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight;
   FTextStyle:=OldTextStyle; FTextStyleDepth:=OldDepth;
 end;
-function PreviewArgument(Node:TMathNode; MathMode:Boolean; Macros:TMacroRegistry):TMathNode;
+function PreviewArgument(Node:TMathNode; MathMode:Boolean; Macros:TMacroRegistry; BindSource:Boolean=True):TMathNode;
 var I,ID:Integer; Error,Value:string;
   procedure Number(N:TMathNode);
   var J:Integer;
@@ -2198,7 +3161,7 @@ var I,ID:Integer; Error,Value:string;
     for J:=0 to N.Children.Count-1 do Number(TMathNode(N.Children[J]));
   end;
 begin
-  if (Node.Kind=mkOptional) and (Node.Prefix='') and (Node.Children.Count>0) then begin
+  if BindSource and (Node.Kind=mkOptional) and (Node.Prefix='') and (Node.Children.Count>0) then begin
     Value:=Node.Text; if Value='\NoValue' then Value:='';
     ID:=TMathNode(Node.Children[0]).ID;
     if MathMode then begin
@@ -2206,26 +3169,50 @@ begin
     end else Result:=ParseParagraph(Value,Macros);
     Number(Result); Exit;
   end;
-  Result:=TMathNode.Create(Node.Kind,Node.Text); Result.ID:=Node.ID; Result.Prefix:=Node.Prefix; Result.Suffix:=Node.Suffix;
-  Result.PreviewOrigin:=Node.PreviewOrigin; if Result.PreviewOrigin=nil then Result.PreviewOrigin:=Node;
+  if Node is TInfixFraction then begin
+    Result:=TInfixFraction.Create(Node.Kind,Node.Text);
+    TInfixFraction(Result).Opening:=TInfixFraction(Node).Opening;
+    TInfixFraction(Result).Closing:=TInfixFraction(Node).Closing;
+    TInfixFraction(Result).Thickness:=TInfixFraction(Node).Thickness;
+  end else if Node is TDelimitedArgument then begin
+    Result:=TDelimitedArgument.Create(Node.Kind,Node.Text);
+    TDelimitedArgument(Result).Number:=TDelimitedArgument(Node).Number;
+  end else Result:=TMathNode.Create(Node.Kind,Node.Text);
+  Result.ID:=Node.ID; Result.Prefix:=Node.Prefix; Result.Suffix:=Node.Suffix;
+  if BindSource then begin
+    Result.PreviewOrigin:=Node.PreviewOrigin; if Result.PreviewOrigin=nil then Result.PreviewOrigin:=Node;
+  end;
+  Result.DefinitionArgument:=Node.DefinitionArgument;
+  Result.PreviewFirst:=Node.PreviewFirst; Result.PreviewChars:=Node.PreviewChars;
+  Result.PreviewPrefix:=Node.PreviewPrefix; Result.PreviewSuffix:=Node.PreviewSuffix;
   Result.NativePackage:=Node.NativePackage; Result.LiteralArguments:=Node.LiteralArguments;
   Result.OptionalDefault:=Node.OptionalDefault; Result.Hidden:=Node.Hidden; Result.PreviewAtomic:=Node.PreviewAtomic;
   Result.DiagramField:=Node.DiagramField;
-  Result.TextMode:=Node.TextMode;
+  Result.TextMode:=Node.TextMode; Result.SectionChange:=Node.SectionChange; Result.LayoutChange:=Node.LayoutChange;
   Result.SourceEditing:=Node.SourceEditing; Result.SourceExpanded:=Node.SourceExpanded; Result.SourceCollapsed:=Node.SourceCollapsed;
-  if Node.SourcePreview<>nil then Result.SourcePreview:=PreviewArgument(Node.SourcePreview,MathMode,Macros);
-  for I:=0 to Node.Children.Count-1 do Result.Add(PreviewArgument(TMathNode(Node.Children[I]),MathMode,Macros));
+  if Node.SourcePreview<>nil then Result.SourcePreview:=PreviewArgument(Node.SourcePreview,MathMode,Macros,BindSource);
+  for I:=0 to Node.Children.Count-1 do Result.Add(PreviewArgument(TMathNode(Node.Children[I]),MathMode,Macros,BindSource));
 end;
 {$I nativeboxes.inc}
 {$I diagonalbox.inc}
+function PreviewMarker(Node:TMathNode; const Command,Prefix:string):Integer;
+var S,Start:string;
+begin
+  Result:=-1;
+  if (Node.Kind<>mkCommand) or (Node.Text<>Command) then Exit;
+  S:=Node.TeX; Start:=Command+'{'+Prefix;
+  if (Length(S)>Length(Start)+1) and (S[Length(S)]='}') and (Copy(S,1,Length(Start))=Start) then
+    Result:=StrToIntDef(Copy(S,Length(Start)+1,Length(S)-Length(Start)-1),-1);
+end;
 function BindLiteralPreviewArgument(Node:TMathNode; const Args:array of TMathNode;
   const Marker:string; MathMode:Boolean; Macros:TMacroRegistry):Boolean;
 var I,J:Integer; Token,Value:string; Argument,Field:TMathNode;
 begin
   Result:=False;
   if not (Node.Kind in [mkText,mkProse,mkRaw,mkCommand,mkTextCommand]) or (Node.Children.Count<>0) then Exit;
+  if Pos('PasTeXDraftArg',Node.Text)=0 then Exit;
   for I:=0 to High(Args) do begin
-    if Args[I]=nil then Continue; Token:=Marker+'{PasTeXDraftArg'+IntToStr(I+1)+'}';
+    if Args[I]=nil then Continue; Token:=Marker+'{PasTeXDraftArg'+IntToStr(I)+'}';
     if Pos(Token,Node.Text)=0 then Continue;
     Argument:=PreviewArgument(Args[I],MathMode,Macros);
     try
@@ -2247,38 +3234,35 @@ var Info:TMacroInfo; Values,Formatted:TPackageArguments; Args:array[1..9] of TMa
   begin N.ID:=-1; for K:=0 to N.Children.Count-1 do ClearIDs(TMathNode(N.Children[K])); end;
   function Field(N:TMathNode):TMathNode;
   begin Result:=N; while Result.Children.Count>0 do Result:=TMathNode(Result.Children[0]); end;
-  procedure BindTokens(N,Original:TMathNode; const Parts:TPackagePreviewParts);
-  var K,Index,Opening:Integer; Child,Replacement:TMathNode; Text,Raw:string;
+  procedure BindTokens(N,Original:TMathNode; const Parts:TPackagePreviewParts; SingleByte:Boolean);
+  var K,Index,Opening:Integer; Child,Replacement:TMathNode; Raw:string;
   begin
     for K:=0 to N.Children.Count-1 do begin
-      Child:=TMathNode(N.Children[K]); Text:=Child.TeX; Index:=-1;
-      if (Child.Kind=mkCommand) and (Child.Text='\text') and (Pos('\text{PasTeXNative',Text)=1) then
-        Index:=StrToIntDef(Copy(Text,19,Length(Text)-19),-1);
+      Child:=TMathNode(N.Children[K]); Index:=PreviewMarker(Child,'\text','PasTeXNative');
       if (Index>=0) and (Index<Length(Parts)) then begin
         Replacement:=nil;
         if not ParseMath(Parts[Index].Text,Replacement,Error,Macros,True,@ParseParagraph) then Replacement:=TMathNode.Create(mkText,Parts[Index].Text);
         ClearIDs(Replacement); Replacement.ID:=Original.ID;
         Replacement.PreviewChars:=Parts[Index].Count; Replacement.PreviewFirst:=Parts[Index].First;
-        Raw:=UTF8Copy(Original.Text,Parts[Index].First+1,Parts[Index].Count);
+        if SingleByte then Raw:=Copy(Original.Text,Parts[Index].First+1,Parts[Index].Count)
+        else Raw:=UTF8Copy(Original.Text,Parts[Index].First+1,Parts[Index].Count);
         Opening:=Pos('{',Raw);
         if (Opening>0) and ((Copy(Raw,1,1)='\') or (Copy(Raw,1,1)='^')) then begin
-          Replacement.PreviewPrefix:=UTF8Length(Copy(Raw,1,Opening));
+          Replacement.PreviewPrefix:=FieldCharOffset(Raw,Opening);
           if Copy(Raw,Length(Raw),1)='}' then Replacement.PreviewSuffix:=1;
         end else if Copy(Raw,1,1)='^' then Replacement.PreviewPrefix:=1
         else Replacement.PreviewAtomic:=Copy(Raw,1,1)='\';
-        N.Children.Extract(Child); Child.Free; Replacement.Parent:=N; N.Children.Insert(K,Replacement);
-      end else BindTokens(Child,Original,Parts);
+        N.ReplaceChild(K,Replacement);
+      end else BindTokens(Child,Original,Parts,SingleByte);
     end;
   end;
   procedure Bind(N:TMathNode);
-  var K,Index:Integer; Child,Replacement,Original:TMathNode; Text:string;
+  var K,Index:Integer; Child,Replacement,Original:TMathNode;
   begin
     N.ID:=-1;
     for K:=0 to N.Children.Count-1 do begin
-      Child:=TMathNode(N.Children[K]); Text:=Child.TeX; Index:=0;
-      if (Child.Kind=mkCommand) and (Child.Text='\text') then
-        for Index:=1 to Length(Values) do if Text='\text{PasTeXDraftArg'+IntToStr(Index)+'}' then Break;
-      if (Index>0) and (Index<=Length(Values)) and (Text='\text{PasTeXDraftArg'+IntToStr(Index)+'}') then begin
+      Child:=TMathNode(N.Children[K]); Index:=PreviewMarker(Child,'\text','PasTeXDraftArg');
+      if (Index>=1) and (Index<=Length(Values)) then begin
         if Values[Index-1]='' then begin
           Replacement:=TMathNode.Create(mkRow); Original:=Field(Args[Index]);
           Replacement.Add(TMathNode.Create(mkText)).ID:=Original.ID;
@@ -2288,18 +3272,19 @@ var Info:TMacroInfo; Values,Formatted:TPackageArguments; Args:array[1..9] of TMa
           if not ParseMath(Formatted[Index-1],Replacement,Error,Macros,True,@ParseParagraph) then Replacement:=TMathNode.Create(mkText,Values[Index-1]);
           ClearIDs(Replacement); Original:=Field(Args[Index]); Replacement.ID:=Original.ID;
           if Length(Mapping[Index-1])>0 then begin
-            Replacement.ID:=-1; BindTokens(Replacement,Original,Mapping[Index-1]);
+            Replacement.ID:=-1;
+            BindTokens(Replacement,Original,Mapping[Index-1],Length(Original.Text)=UTF8Length(Original.Text));
           end else Replacement.PreviewChars:=UTF8Length(Original.Text);
         end;
         if Replacement.Kind in [mkGroup,mkOptional] then begin Replacement.Kind:=mkRow; Replacement.Prefix:=''; Replacement.Suffix:=''; end;
-        N.Children.Extract(Child); Child.Free; Replacement.Parent:=N; N.Children.Insert(K,Replacement);
+        N.ReplaceChild(K,Replacement);
       end else Bind(Child);
     end;
   end;
 begin
   Result:=nil; if (Macros=nil) or (Node.Kind<>mkCommand) then Exit;
   Info:=Macros.Find(Copy(Node.Text,2,MaxInt));
-  if (Info=nil) or ((Info.PreviewAdapter<>'units') and (Info.PreviewAdapter<>'derivative')) then Exit;
+  if (Info=nil) or (Info.ArgCount>9) or ((Info.PreviewAdapter<>'units') and (Info.PreviewAdapter<>'derivative')) then Exit;
   FillChar(Args,SizeOf(Args),0); SetLength(Values,Info.ArgCount); J:=0; Name:=Copy(Node.Text,2,MaxInt);
   if Info.PreviewName<>'' then begin Name:=Info.PreviewName; if Pos('*',Node.Text)>0 then Name:=Name+'*'; end;
   for I:=0 to Node.Children.Count-1 do begin
@@ -2314,126 +3299,136 @@ begin
     Inc(J);
   end;
   if J<>Length(Values) then Exit;
-  if not PackageMathPreview(Name,Values,HeadingContext,Template,Formatted,@Mapping) then Exit;
+  if not PackageMathPreview(Name,Values,HeadingContext,Template,Formatted,@Mapping,FDisplayMath) then Exit;
   Tree:=nil; if not ParseMath(Template,Tree,Error,Macros,True,@ParseParagraph) then Exit;
   OldMathLeaf:=FMathLeaf; FMathLeaf:=True;
   try
     Bind(Tree); Result:=MathBox(Tree,Size); Result.ID:=Node.ID;
-    Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-    for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W;
+    Result.SetAtomicStops(UTF8Length(Node.Text));
   finally FMathLeaf:=OldMathLeaf; Tree.Free; end;
 end;
-function TParagraphDraft.ExpandedMacro(Node:TMathNode; Size:Integer):TDraftBox;
-var Info:TMacroInfo; Expanded,Err,Token,DefaultValue:string; Tree,Arg:TMathNode; I,J:Integer;
-    Args:array[1..9] of TMathNode; Values:array[1..9] of string;
-  procedure BindArguments(N:TMathNode);
-  var K,Index:Integer; Child,Replacement:TMathNode; S:string;
-  begin
-    N.ID:=-1;
-    for K:=0 to N.Children.Count-1 do
-    begin
-      Child:=TMathNode(N.Children[K]); S:=Child.TeX; Index:=0;
-      if (Child.Kind=mkCommand) and (Child.Text='\text') then
-        for Index:=1 to 9 do if S='\text{PasTeXDraftArg'+IntToStr(Index)+'}' then Break;
-      if (Index>=1) and (Index<=9) and (S='\text{PasTeXDraftArg'+IntToStr(Index)+'}') and (Args[Index]<>nil) then
-      begin
-        Replacement:=PreviewArgument(Args[Index],True,Macros);
-        if Replacement.Kind in [mkGroup,mkOptional] then
-        begin Replacement.Kind:=mkRow; Replacement.Prefix:=''; Replacement.Suffix:=''; end;
-        N.Children.Extract(Child); Child.Free; Replacement.Parent:=N; N.Children.Insert(K,Replacement);
-      end
-      else if not BindLiteralPreviewArgument(Child,Args,'\text',True,Macros) then BindArguments(Child);
-    end;
-  end;
-begin
-  Result:=nil;
-  if (Macros=nil) or (Node.Kind<>mkCommand) or (FExpansionDepth>=16) or (FExpansionBudget<=0) then Exit;
-  Info:=Macros.Find(Copy(Node.Text,2,MaxInt));
-  if (Info=nil) or not Info.Expandable or (Info.ArgCount>9) or (Info.GlyphFont<>'') or
-     (Info.PreviewAdapter='units') or (Info.PreviewAdapter='derivative') or
-     (Info.PreviewAdapter='box') or (Info.PreviewAdapter='adjustbox') or
-     (Info.PreviewAdapter='colorbox') or (Info.PreviewAdapter='space') then Exit;
-  { Package implementations of supported atoms often call TeX internals.
-    Keep their native layout; explicit source redefinitions still expand. }
-  if (Info.PackageSource<>'') and (MathArgumentCount(Copy(Node.Text,2,MaxInt))>=0) then Exit;
-  if (Node.Text='\reallywidehat') and (Pos('\mathpalette\PasTeXWideHat',Info.Body)>0) then Exit;
-  Dec(FExpansionBudget);
-  FillChar(Args,SizeOf(Args),0); J:=0;
-  for I:=1 to Info.ArgCount do
-  begin
-    Arg:=nil;
-    if J<Node.Children.Count then Arg:=TMathNode(Node.Children[J]);
-    if (Info.ArgumentKind(I,DefaultValue) in ['o','O']) and
-       ((Arg=nil) or (Arg.Kind<>mkOptional) or (Arg.Prefix='')) then begin
-      Token:=DefaultValue;
-      if (Arg<>nil) and (Arg.Kind=mkOptional) and (Arg.Children.Count>0) then begin
-        Args[I]:=Arg; Inc(J); Token:='\text{PasTeXDraftArg'+IntToStr(I)+'}';
-      end;
-    end
-    else
-    begin
-      if Arg=nil then Exit;
-      Args[I]:=Arg; Inc(J); Token:='\text{PasTeXDraftArg'+IntToStr(I)+'}';
-    end;
-    if (Info.PreviewAdapter='mathpalette') and (I=1) then
-      Token:=Copy(Arg.TeX,Length(Arg.Prefix)+1,Length(Arg.TeX)-Length(Arg.Prefix)-Length(Arg.Suffix));
-    Values[I]:=Token;
-  end;
-  if not SubstituteTeXParameters(Info.Body,Slice(Values,Info.ArgCount),Expanded) then Exit;
-  Tree:=nil;
-  if not ParseMath(Expanded,Tree,Err,Macros,True,@ParseParagraph) then Exit;
-  Inc(FExpansionDepth);
-  try
-    BindArguments(Tree); Result:=MathBox(Tree,Size); Result.ID:=Node.ID;
-    Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-    Result.Stops[0]:=0;
-    for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W;
-  finally Dec(FExpansionDepth); Tree.Free; end;
-end;
-function TParagraphDraft.ExpandedProseMacro(Node:TMathNode):TMathNode;
-var Info:TMacroInfo; Template,Expanded,Token,DefaultValue:string; I,J:Integer; Arg:TMathNode;
-    Args:array[1..9] of TMathNode; Values:array[1..9] of string;
+function TParagraphDraft.ExpandCommand(Node:TMathNode; MathMode:Boolean):TMathNode;
+var Info:TMacroInfo; Name,Template,Modifier,Expanded,Marker,DefaultValue,Error:string;
+    I,J,K:Integer; Arg:TMathNode; Args:array[0..9] of TMathNode; Values,Actual:TTeXArgumentValues;
+    Tests:PTeXArgumentValues; Param:TDocumentParameter; Env:TEnvironmentMacro;
   procedure Bind(N:TMathNode);
-  var K,A:Integer; Child,Replacement:TMathNode;
+  var K,Index:Integer; Child,Replacement:TMathNode;
   begin
-    N.ID:=Node.ID;
+    if MathMode then N.ID:=-1 else N.ID:=Node.ID;
+    if N.Kind=mkEnvironment then begin
+      N.PreviewOrigin:=Node.PreviewOrigin; if N.PreviewOrigin=nil then N.PreviewOrigin:=Node;
+    end;
     for K:=0 to N.Children.Count-1 do begin
-      Child:=TMathNode(N.Children[K]); A:=0;
-      if (Child.Kind=mkCommand) and (Child.Text='\label') then
-        for A:=1 to 9 do if Child.TeX='\label{PasTeXDraftArg'+IntToStr(A)+'}' then Break;
-      if (A>=1) and (A<=9) and (Args[A]<>nil) and (Child.TeX='\label{PasTeXDraftArg'+IntToStr(A)+'}') then begin
-        Replacement:=PreviewArgument(Args[A],False,Macros);
-        if Replacement.Kind in [mkGroup,mkOptional] then begin Replacement.Kind:=mkRow; Replacement.Prefix:=''; Replacement.Suffix:=''; end;
-        N.Children.Extract(Child); Child.Free; Replacement.Parent:=N; N.Children.Insert(K,Replacement);
-      end else if not BindLiteralPreviewArgument(Child,Args,'\label',False,Macros) then Bind(Child);
+      Child:=TMathNode(N.Children[K]);
+      Index:=PreviewMarker(Child,Marker,'PasTeXDraftArg');
+      { A list needs its items as direct children of the body row. }
+      if (Env<>nil) and (Child.Kind=mkRow) and (Child.Children.Count in [1,2]) and
+         ((Child.Children.Count=1) or (TMathNode(Child.Children.Last).TeX='')) then begin
+        Index:=PreviewMarker(TMathNode(Child.Children[0]),Marker,'PasTeXDraftArg');
+        if (Index>=0) and (Index<=Info.ArgCount) and
+           ((Args[Index]=nil) or (Args[Index].Kind<>mkRow)) then Index:=-1;
+      end;
+      if (Index>=0) and (Index<=Info.ArgCount) and (Args[Index]<>nil) then begin
+        Replacement:=PreviewArgument(Args[Index],MathMode,Macros);
+        if Replacement.Kind in [mkGroup,mkOptional] then begin
+          Replacement.Kind:=mkRow; Replacement.Prefix:=''; Replacement.Suffix:='';
+        end;
+        N.ReplaceChild(K,Replacement);
+      end else if not BindLiteralPreviewArgument(Child,Args,Marker,MathMode,Macros) then Bind(Child);
     end;
   end;
 begin
   Result:=nil;
-  if (Macros=nil) or (Node.Kind<>mkCommand) or (FExpansionDepth>=16) or (FExpansionBudget<=0) then Exit;
-  Info:=Macros.Find(Copy(Node.Text,2,MaxInt));
+  if (Macros=nil) or (FExpansionDepth>=16) or (FExpansionBudget<=0) then Exit;
+  Env:=nil;
+  if (Node.Kind=mkEnvironment) and not MathMode then begin
+    Name:=Node.Text; Env:=Macros.FindEnvironment(Name);
+    if (Env=nil) or (Node.Children.Count<>Env.HeaderCount+1) then Exit;
+    Info:=Env;
+  end else if Node.Kind=mkCommand then begin
+    Name:=Copy(Node.Text,2,MaxInt); Info:=Macros.Find(Name);
+    if Info is TEnvironmentMacro then Exit;
+  end else Exit;
   if (Info=nil) or not Info.Expandable or Info.Undefined or (Info.ArgCount>9) or (Info.GlyphFont<>'') or
      (Info.PreviewAdapter='units') or (Info.PreviewAdapter='derivative') or
      (Info.PreviewAdapter='box') or (Info.PreviewAdapter='adjustbox') or
      (Info.PreviewAdapter='colorbox') or (Info.PreviewAdapter='space') then Exit;
-  Dec(FExpansionBudget); FillChar(Args,SizeOf(Args),0);
-  Template:=PackageTextTemplate(Info.PreviewAdapter,Info.PreviewName,Info.Body,HeadingContext); J:=0;
-  for I:=1 to Info.ArgCount do begin
-    Arg:=nil; if J<Node.Children.Count then Arg:=TMathNode(Node.Children[J]);
-    if (Info.ArgumentKind(I,DefaultValue) in ['o','O']) and
-       ((Arg=nil) or (Arg.Kind<>mkOptional) or (Arg.Prefix='')) then begin
-      Token:=DefaultValue;
-      if (Arg<>nil) and (Arg.Kind=mkOptional) and (Arg.Children.Count>0) then begin
-        Args[I]:=Arg; Inc(J); Token:='\label{PasTeXDraftArg'+IntToStr(I)+'}';
-      end;
-    end
-    else begin
-      if Arg=nil then Exit; Args[I]:=Arg; Inc(J); Token:='\label{PasTeXDraftArg'+IntToStr(I)+'}';
-    end;
-    Values[I]:=Token;
+  if MathMode and (((Info.PackageSource<>'') and (MathArgumentCount(Name)>=0)) or
+     ((Name='reallywidehat') and (Pos('\mathpalette\PasTeXWideHat',Info.Body)>0))) then Exit;
+  if not RefreshArgumentDefaults(Node,Info) then Exit;
+  J:=0; Modifier:='';
+  if (Info is TDelimiterMacro) and (Node.Children.Count>0) then begin
+    Arg:=TMathNode(Node.Children[0]);
+    if (Arg.Kind=mkRaw) and Arg.Hidden then begin Modifier:=Arg.Text; Inc(J); end;
   end;
-  if not SubstituteTeXParameters(Template,Slice(Values,Info.ArgCount),Expanded) then Exit;
-  Result:=ParseParagraph(Expanded,Macros); Bind(Result);
+  Dec(FExpansionBudget); FillChar(Args,SizeOf(Args),0);
+  Template:=Macros.ReplacementBody(Info,Modifier);
+  if Env<>nil then begin
+    { The body follows the opening code unless the signature captures it. }
+    if not Env.CapturesBody then begin
+      Args[0]:=TMathNode(Node.Children[Env.HeaderCount]);
+      Template:=Template+'\label{PasTeXDraftArg0}';
+    end;
+    Template:=Template+Env.Closing;
+  end;
+  if MathMode then Marker:='\text'
+  else begin
+    Marker:='\label';
+    Template:=PackageTextTemplate(Info.PreviewAdapter,Info.PreviewName,Template,HeadingContext);
+  end;
+  { A conditional reads the original tokens. Only its selected branch
+    receives markers that point back to editable argument fields. }
+  Tests:=nil;
+  if (Pos('\if',Template)>0) or (Pos('\If',Template)>0) or (Pos('\@if',Template)>0) or
+     (Pos('\not',Template)>0) then Tests:=@Actual;
+  for K:=1 to Info.ArgCount do begin
+    Arg:=nil; if J<Node.Children.Count then Arg:=TMathNode(Node.Children[J]);
+    I:=ArgumentNumber(Arg,K);
+    Param:=Info.Parameter(I);
+    if (Arg<>nil) and (Arg.Kind=mkOptional) and Arg.OptionalDefault then DefaultValue:=Arg.Text
+    else DefaultValue:=ParameterDefault(Param);
+    if (Param.Kind in OptionalParameters) and
+       ((Arg=nil) or (Arg.Kind<>mkOptional) or ((Arg.Prefix='') and (Arg.Children.Count=0))) then begin
+      Values[I]:=DefaultValue; Actual[I]:=DefaultValue;
+      if (Arg<>nil) and (Arg.Kind=mkOptional) then Inc(J);
+      Continue;
+    end;
+    if Arg=nil then Exit;
+    Args[I]:=Arg; Inc(J);
+    if Param.Kind in FlagParameters then begin
+      if Arg.Text='' then Values[I]:='\BooleanFalse' else Values[I]:='\BooleanTrue';
+      Actual[I]:=Values[I]; Continue;
+    end;
+    if Tests<>nil then begin
+      if (Arg.Kind=mkOptional) and (Arg.Prefix='') then Actual[I]:=DefaultValue
+      else Actual[I]:=ArgumentContent(Arg);
+    end;
+    if MathMode and (Info.PreviewAdapter='mathpalette') and (I=1) then
+      Values[I]:=ArgumentContent(Arg)
+    else Values[I]:=Marker+'{PasTeXDraftArg'+IntToStr(I)+'}';
+  end;
+  if not SubstituteTeXParameters(Template,Slice(Values,Info.ArgCount),Expanded,65536,Tests) then Exit;
+  if not MathMode then Result:=ParseParagraph(Expanded,Macros)
+  else if (FExpansionDepth=0) and (Length(Expanded)<=4096) and (Pos('\if',Expanded)=0) then begin
+    { Repeated calls share one unbound parse tree during this layout pass.
+      Each copy receives its own editable argument IDs. }
+    if (FExpansionTemplate=nil) or (FExpansionSource<>Expanded) or (FExpansionRevision<>Macros.Revision) then begin
+      FreeAndNil(FExpansionTemplate); FExpansionSource:=Expanded; FExpansionRevision:=Macros.Revision;
+      if not ParseMath(Expanded,FExpansionTemplate,Error,Macros,True,@ParseParagraph) then Exit;
+    end;
+    Result:=PreviewArgument(FExpansionTemplate,True,Macros,False);
+  end else if not ParseMath(Expanded,Result,Error,Macros,True,@ParseParagraph) then Exit;
+  try Bind(Result); except FreeAndNil(Result); raise; end;
+end;
+function TParagraphDraft.ExpandedMacro(Node:TMathNode; Size:Integer):TDraftBox;
+var Tree:TMathNode;
+begin
+  Result:=nil; Tree:=ExpandCommand(Node,True); if Tree=nil then Exit;
+  Inc(FExpansionDepth);
+  try
+    Result:=MathBox(Tree,Size); Result.ID:=Node.ID;
+    Result.SetAtomicStops(UTF8Length(Node.Text));
+  finally Dec(FExpansionDepth); Tree.Free; end;
 end;
 function StyledMath(const Text,Style:string):string;
 var I,Code:Integer; C:Char;
@@ -2491,7 +3486,7 @@ begin
   Result.Color:=FDefaultColor; Em:=MeasureEm(Size)/18;
   try
     if Command='\bmod' then begin
-      Padding:=1; if FMathLevel>0 then Padding:=5;
+      Padding:=1; if FMathSize.Level>0 then Padding:=5;
       Result.W:=Round(Padding*Em); Token('mod',True); Inc(Result.W,Round(Padding*Em));
     end else begin
       Padding:=18;
@@ -2506,9 +3501,46 @@ begin
       B:=TDraftBox(Result.Children[I]); B.Y:=Result.Baseline-B.Baseline;
       Result.H:=Max(Result.H,B.Y+B.H);
     end;
-    Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-    for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W;
+    Result.SetAtomicStops(UTF8Length(Node.Text));
   except Result.Free; raise; end;
+end;
+function ShowCodeSpaces(const Prefix:string):Boolean;
+var P:Integer; Options,Key,Value:string;
+begin
+  P:=1; ReadTeXCommand(Prefix,P); SkipTeXSpace(Prefix,P);
+  Result:=Copy(Prefix,P,1)='*';
+  if Result then Inc(P);
+  Options:=ReadTeXGroup(Prefix,P,'[',']'); P:=1;
+  while P<=Length(Options) do begin
+    SplitTeXOption(NextTeXListItem(Options,P),Key,Value);
+    if Key='showspaces' then Result:=Value<>'false';
+  end;
+end;
+function TParagraphDraft.InlineCodeBox(Node:TMathNode; Size:Integer):TDraftBox;
+var TextStyle:TTeXTextStyle; Font:string; Style:TFontStyles; OldHeight,I,Space:Integer; InMath:Boolean;
+    Child:TMathNode;
+begin
+  Child:=TMathNode(Node.Children[0]); TextStyle:=FTextStyle; InMath:=FMathLeaf;
+  Font:=FDefaultFont; Style:=FDefaultStyle; OldHeight:=FDefaultHeight;
+  FTextStyle.Family:=FTextStyle.Mono; FTextStyle.Series:='m'; FTextStyle.Shape:='n';
+  FDefaultFont:='Latin Modern Mono'; FDefaultStyle:=[]; FDefaultHeight:=0; FMathLeaf:=False;
+  try Result:=Leaf(Child.Text,Child.ID,Size,0);
+  finally
+    FDefaultFont:=Font; FDefaultStyle:=Style; FDefaultHeight:=OldHeight;
+    FTextStyle:=TextStyle; FMathLeaf:=InMath;
+  end;
+  Result.NoHyphenation:=True;
+  if (Pos(' ',Child.Text)=0) or not ShowCodeSpaces(Node.Prefix) then Exit;
+  { Visible spaces keep the advance and the caret stops of the original space. }
+  if not Result.TextRun.Valid then begin
+    Result.GlyphText:=StringReplace(Child.Text,' ','␣',[rfReplaceAll]); Exit;
+  end;
+  Space:=-1;
+  if Result.TextOutlineFont<>'' then Space:=ChooseTeXGlyph('unicode-'+Result.TextOutlineFont+'-9251');
+  if Space<0 then Space:=ChooseTeXGlyph('text-cmtt10-32');
+  if Space<0 then Exit;
+  for I:=0 to High(Result.TextRun.Glyphs) do with Result.TextRun.Glyphs[I] do
+    if (Code=32) and (Outline=0) then begin Outline:=Space+1; RetainTeXGlyph(Space); end;
 end;
 function TParagraphDraft.MathBox(Node:TMathNode; Size:Integer):TDraftBox;
 var State:TBeamerNodeState; OldColor:TColor;
@@ -2522,15 +3554,41 @@ begin
   try Result:=MathBoxContent(Node,Size); finally FDefaultColor:=OldColor; end;
   Result.Covered:=State.Visibility=bvCovered;
 end;
+function TParagraphDraft.HorizontalSpaceBox(Node:TMathNode; Size:Integer; const Space:THorizontalSpace; InMath:Boolean):TDraftBox;
+var Em,Quad,Ex,Points,MathEm:Double; Font:TTeXFontMetric;
+  function Pixels(const Dimension:TSpaceDimension):Double;
+  begin Result:=SpacePixels(Dimension,Em,MathEm,Points,Quad,Ex); end;
+begin
+  Result:=Leaf('',Node.ID,Size,0); Result.Shape:=7;
+  { TeX measures em and ex in the surrounding text font, including in
+    scripts. Only mu glue scales with the current math symbol font. }
+  Points:=FTextStyle.Points; if Points<=0 then Points:=MathFontPoints(0);
+  Em:=FPointPixels*Points;
+  Quad:=1; Ex:=0.430556;
+  if Result.TextFont<>'' then begin
+    Font:=TeXFontMetric(Result.TextFont);
+    if Length(Font.Parameters)>4 then Ex:=Font.Parameters[4];
+    if (FTextStyle.Encoding<>'TU') and (Length(Font.Parameters)>5) then Quad:=Font.Parameters[5];
+  end;
+  if InMath then MathEm:=MathQuad(Size) else MathEm:=Em*Quad;
+  Result.MeasureWidth(Pixels(Space.Width)); Result.HasInkMetric:=True;
+  Result.GlueStretch:=Pixels(Space.Stretch); Result.GlueShrink:=Pixels(Space.Shrink);
+  Result.StretchOrder:=Space.Stretch.Order; Result.ShrinkOrder:=Space.Shrink.Order;
+  Result.Leader:=Space.Leader;
+  Result.InterCharacterGlue:=Space.Kind in [skGlue,skProtected]; Result.KeepGlue:=Space.Kind=skProtected;
+  Result.CharCount:=UTF8Length(Node.Text);
+end;
 function TParagraphDraft.MathBoxContent(Node:TMathNode; Size:Integer):TDraftBox;
-var I,Above,Below,OldHeight,Index,OldLevel,ChildLevel,ShiftUp,ShiftDown,OldDepth:Integer;
-    Em,IH,IDep,Clearance,SpaceWidth,Axis,RuleThickness,OldPoints:Double;
-    B,A,Stack:TDraftBox; S,PlainText,OldFont,VisiblePrefix,Ch,SavedMathStyle:string; Formula:TMathNode;
-    OldStyle:TFontStyles; OldDisplay:Boolean; ChildSize,P:Integer; SpaceUnits:string;
+var Grid:TMathGridKind; I,Above,Below,OldHeight,Index,OldLevel,ChildLevel,OldDepth:Integer;
+    Em,IH,IDep,Clearance,RuleThickness,OldPoints,SpaceWidth,RadHeight,RadDepth:Double;
+    B,A,Stack:TDraftBox; S,PlainText,OldFont,Ch,SavedMathStyle:string; Formula:TMathNode;
+    OldStyle:TFontStyles; OldDisplay:Boolean; P:Integer;
     Info:TMacroInfo; OuterMacros,LocalMacros:TMacroRegistry; Command:string;
-    OldTextStyle:TTeXTextStyle; Fill:TTeXFill;
+    OldTextStyle:TTeXTextStyle; Space:THorizontalSpace; VisibleStops:TCharStops; Radical:TTeXCharMetric;
 begin
   if Node.Hidden and (Node.Kind=mkRaw) then Exit(TDraftBox.Create);
+  if HideEditingMarks and (Node.Kind=mkComment) then Exit(TDraftBox.Create);
+  if InlineLiteralGroup(Node) and (Node.Children.Count=1) then Exit(InlineCodeBox(Node,Size));
   if Node.PreviewChars>=0 then begin
     I:=Node.PreviewChars; Node.PreviewChars:=-1;
     try Result:=MathBox(Node,Size); finally Node.PreviewChars:=I; end;
@@ -2542,23 +3600,23 @@ begin
       else Result.Stops[P]:=Round(Result.W*EnsureRange(P-Node.PreviewPrefix,0,
         Max(0,I-Node.PreviewPrefix-Node.PreviewSuffix))/Max(1,I-Node.PreviewPrefix-Node.PreviewSuffix)); Exit;
   end;
+  if (Node.Kind=mkText) and (Node.Children.Count=0) and (Trim(Node.Text)<>'') then begin
+    Result:=MathTextBox(Node,Size); if Result<>nil then Exit;
+  end;
   OuterMacros:=Macros; LocalMacros:=nil;
   if (Node.Kind in [mkGroup,mkEnvironment]) and HasMacroDefinitions(Node) and (Macros<>nil) then begin
     LocalMacros:=Macros.Clone; Macros:=LocalMacros; FMacroScopes.Add(Macros);
   end;
   try
+  if Node.TextMode then Exit(TextBox(Node,Size));
   if Node.Kind=mkDiagram then Exit(DiagramBox(Node,Size,FMathWidth));
   if Node.Kind=mkFormula then Exit(FormulaBox(Node,Size));
   if Node.Kind in [mkDefinition,mkUnknownCommand,mkComment] then begin
     Result:=DefinitionBox(Node,Size,FMathWidth);
-    if (Node.Kind=mkDefinition) and (Macros<>nil) then begin
-      Macros.ApplyDefinitions(Node.TeX); P:=1; Command:=ReadTeXCommand(Node.TeX,P);
-      if (Command='gdef') or (Command='xdef') then
-        for I:=0 to FMacroScopes.Count-2 do TMacroRegistry(FMacroScopes[I]).ApplyDefinitions(Node.TeX);
-    end;
+    if (Node.Kind=mkDefinition) and (Macros<>nil) then Macros.ApplyDefinition(Node.TeX,FMacroScopes);
     Exit;
   end;
-  Formula:=MathChoiceArgument(Node,FMathLevel,FDisplayMath);
+  Formula:=MathChoiceArgument(Node,FMathSize.Level,FDisplayMath);
   if Formula<>nil then begin Result:=MathBox(Formula,Size); Result.ID:=Node.ID; Exit; end;
   S:=Node.Text;
   if (Node.Kind=mkRaw) and (Copy(S,1,1)='\') then begin
@@ -2571,15 +3629,8 @@ begin
       'middle','right':Em:=1;
     end;
     if Em>0 then begin
-      Ch:=Trim(Copy(S,P,MaxInt)); Index:=ChooseTeXGlyph(DelimiterKind(Ch),Em);
-      if Index>=0 then begin
-        Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.Shape:=5; Result.Text:=Ch+#1+'.'; Result.Size:=Size; Result.ID:=Node.ID;
-        Result.LeftGlyph:=Index; Result.LeftWidth:=Round(TeXDelimiterAdvance(Index)*MeasureEm(Size)); Result.W:=Result.LeftWidth;
-        Result.H:=Ceil(TeXGlyphMetrics[Index].H*MeasureEm(Size)); Result.Baseline:=Round(Result.H/2+MeasureEm(Size)*0.25);
-        Result.HasInkMetric:=True; Result.InkAbove:=Result.Baseline; Result.InkBelow:=Result.H-Result.Baseline;
-        Result.CharCount:=UTF8Length(S); SetLength(Result.Stops,Result.CharCount+1);
-        for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W; Exit;
-      end;
+      Result:=SingleDelimiter(Node,Trim(Copy(S,P,MaxInt)),Size,Em);
+      if Result<>nil then Exit;
     end;
   end;
   Info:=nil; if (Macros<>nil) and (Node.Kind=mkCommand) then Info:=Macros.Find(Copy(Node.Text,2,MaxInt));
@@ -2595,15 +3646,15 @@ begin
     { amsmath uses mathop with explicit limits. TeX make_op supplies the
       extension font's clearances, baseline distances and outer padding. }
     A:=MathBox(TMathNode(Node.Children[1]),Size);
-    B:=ScriptBox(TMathNode(Node.Children[0]),Size);
+    B:=ScriptBox(TMathNode(Node.Children[0]));
     Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.ID:=Node.ID; Result.Size:=Size;
     Result.W:=Max(A.W,B.W); A.X:=(Result.W-A.W) div 2; B.X:=(Result.W-B.W) div 2;
     if Command='\underset' then begin
-      B.Y:=A.H+Max(LimitSpacing(Size,9,0.166667),LimitSpacing(Size,11,0.6)-B.Baseline);
-      Result.H:=B.Y+B.H+LimitSpacing(Size,12,0.1); Result.Baseline:=A.Baseline;
+      B.Y:=A.H+Round(Max(ExtensionParameter(10,0.166667),ExtensionParameter(12,0.6)-B.Baseline));
+      Result.H:=B.Y+B.H+Round(ExtensionParameter(13,0.1)); Result.Baseline:=A.Baseline;
     end else begin
-      B.Y:=-B.H-Max(LimitSpacing(Size,8,0.111111),LimitSpacing(Size,10,0.2)-Max(0,B.H-B.Baseline));
-      A.Y:=-B.Y+LimitSpacing(Size,12,0.1); Inc(B.Y,A.Y);
+      B.Y:=-B.H-Round(Max(ExtensionParameter(9,0.111111),ExtensionParameter(11,0.2)-Max(0,B.H-B.Baseline)));
+      A.Y:=-B.Y+Round(ExtensionParameter(13,0.1)); Inc(B.Y,A.Y);
       Result.H:=A.Y+A.H; Result.Baseline:=A.Y+A.Baseline;
     end;
     Result.Children.Add(A); Result.Children.Add(B);
@@ -2612,13 +3663,13 @@ begin
   end;
   if (Node.Kind=mkCommand) and (Command='\boxed') and (Node.Children.Count>0) and
      ((Info=nil) or (Info.PackageSource<>'') or (Info.Body='') or (Info.NativeName<>'')) then begin
-    OldDisplay:=FDisplayMath; OldLevel:=FMathLevel; FDisplayMath:=True; FMathLevel:=0;
+    OldDisplay:=FDisplayMath; OldLevel:=FMathSize.Level; FDisplayMath:=True; FMathSize.Level:=0;
     try A:=MathBox(TMathNode(Node.Children[0]),MathFontSize(0));
-    finally FDisplayMath:=OldDisplay; FMathLevel:=OldLevel; end;
+    finally FDisplayMath:=OldDisplay; FMathSize.Level:=OldLevel; end;
     { amsmath boxed uses fbox with display style and the ordinary 3pt inset. }
     P:=Max(1,Round(3.4*FEmFactor));
     Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.Shape:=15; Result.ID:=Node.ID; Result.Size:=Size;
-    Result.AccentHeight:=Max(1,Round(0.4*FEmFactor)); Result.Color:=FDefaultColor;
+    Result.Art.AccentHeight:=Max(1,Round(0.4*FEmFactor)); Result.Color:=FDefaultColor;
     A.X:=P; A.Y:=P; Result.Children.Add(A);
     Result.W:=A.W+2*P; Result.H:=A.H+2*P; Result.Baseline:=A.Baseline+P;
     Result.HasInkMetric:=True; Result.InkAbove:=Result.Baseline; Result.InkBelow:=Result.H-Result.Baseline;
@@ -2630,12 +3681,7 @@ begin
       NFSS text declarations and of the previous paragraph's PDF anchors. }
     OldTextStyle:=FTextStyle; OldDepth:=FTextStyleDepth;
     OldFont:=FDefaultFont; OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight;
-    FDefaultFont:='Latin Modern Roman'; FDefaultStyle:=[]; FDefaultHeight:=0;
-    Inc(FTextStyleDepth);
-    FTextStyle.Family:=FTextStyle.Roman; FTextStyle.Series:='m'; FTextStyle.Shape:='n';
-    FTextStyle.Points:=MathFontPoints(FMathLevel);
-    if (FBeamerTheme<>nil) and FBeamerTheme.Settings.Enabled and not FBeamerTheme.Settings.SerifMath then
-      FTextStyle.Family:=FTextStyle.Sans;
+    UseOperatorFont;
     Formula:=TMathNode.Create(mkText,SymbolDisplay(Copy(Command,2,MaxInt)));
     Formula.ID:=-1;
     try Result:=TextBox(Formula,Size);
@@ -2643,9 +3689,8 @@ begin
       Formula.Free; FTextStyle:=OldTextStyle; FTextStyleDepth:=OldDepth;
       FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight;
     end;
-    Result.ID:=Node.ID; Result.CharCount:=UTF8Length(Node.Text);
-    SetLength(Result.Stops,Result.CharCount+1); Result.Stops[0]:=0;
-    for I:=1 to Result.CharCount do Result.Stops[I]:=Result.W;
+    if Result.TextRun.Valid then Result.MeasureWidth(Result.TextRun.Width*Result.TextEm);
+    Result.ID:=Node.ID; Result.SetAtomicStops(UTF8Length(Node.Text));
     Exit;
   end;
   if (Node.Kind in [mkCommand,mkTextCommand]) and
@@ -2654,57 +3699,51 @@ begin
     { fontmath.ltx declares math braces in the upright symbols family.
       Text-mode braces still go through TextSymbolBox and NFSS. }
     S:='lbrace'; if (Command='\}') or (Command='\rbrace') then S:='rbrace';
-    Index:=ChooseTeXGlyph('math-symbol-'+IntToStr(MathFontPoints(FMathLevel))+'-'+S);
+    Index:=ChooseTeXGlyph('math-symbol-'+IntToStr(MathFontPoints(FMathSize.Level))+'-'+S);
     if Index>=0 then begin
       Result:=MathGlyphBox(Index,Node.ID,Size,UTF8Length(Node.Text));
       Result.Text:='{'; if S='rbrace' then Result.Text:='}'; Exit;
     end;
   end;
   if (Node.Kind in [mkCommand,mkTextCommand]) and ((Info=nil) or (Info.PackageSource<>'')) then begin
-    OldPoints:=FTextStyle.Points; if FMathLevel>0 then FTextStyle.Points:=MathFontPoints(FMathLevel);
+    OldPoints:=FTextStyle.Points; FTextStyle.Points:=FMathSize.Requested[FMathSize.Level];
     try Result:=TextSymbolBox(Node,Size); finally FTextStyle.Points:=OldPoints; end;
     if Result<>nil then Exit;
   end;
   if (Node.Kind=mkCommand) and ((Info=nil) or (Info.GlyphFont='')) and (TeXLargeOperator(Command) or (Command='\iint') or
     (Command='\iiint') or (Command='\iiiint')) and ((Info=nil) or (Info.PackageSource<>'') or (Info.NativeName<>'')) then begin
     S:=Copy(Command,2,MaxInt); if FDisplayMath then S:=S+'-display' else S:=S+'-text';
-    Index:=ChooseTeXGlyph(S);
+    Index:=ChooseTeXGlyph(S,0,@FMathSize);
     if Index>=0 then begin
-      Result:=MathGlyphBox(Index,Node.ID,Size,UTF8Length(Node.Text));
+      Result:=MathGlyphBox(Index,Node.ID,Size,UTF8Length(Node.Text),True);
       Result.Text:=SymbolDisplay(Copy(Node.Text,2,MaxInt)); Exit;
     end;
   end;
   Result:=PackageGlyphBox(Node,Size,True); if Result<>nil then Exit;
+  if (Info<>nil) and (ExtractFileName(Info.PackageSource)='stmaryrd.sty') then
+    case Command of
+      '\llbracket','\rrbracket','\llfloor','\rrfloor','\llceil','\rrceil':
+        Exit(SingleDelimiter(Node,Command,Size,1));
+      '\interleave','\biginterleave':begin
+        Result:=TDraftBox.Create; Result.ID:=Node.ID; Result.Size:=Size; Result.Shape:=9;
+        Result.Color:=FDefaultColor; Em:=MeasureEm(Size);
+        Result.H:=Round(Em); Result.TextEm:=0.04*Em;
+        if (Command='\biginterleave') and FDisplayMath then Result.H:=Round(Em*1.45);
+        Result.W:=Max(8,Round(Result.H*0.7)); Result.Baseline:=Round(Result.H/2+0.25*Em);
+        for I:=1 to 3 do DraftLine(Result,I*Result.W/4,0,I*Result.W/4,Result.H);
+        Result.SetAtomicStops(UTF8Length(Node.Text)); Exit;
+      end;
+    end;
   if (Node.Kind=mkCommand) and (Node.Children.Count=1) and
-     ((S='\mathord') or (S='\mathop') or (S='\mathbin') or (S='\mathrel') or
+     ((S='\ensuremath') or (S='\mathord') or (S='\mathop') or (S='\mathbin') or (S='\mathrel') or
       (S='\mathopen') or (S='\mathclose') or (S='\mathpunct') or (S='\mathinner')) then begin
+    if (Node.ID<0) and (S='\mathopen') and (TMathNode(Node.Children[0]).TeX='{}') then Exit(TDraftBox.Create);
     Result:=MathBox(TMathNode(Node.Children[0]),Size); Result.ID:=Node.ID; Exit;
   end;
-  if (Node.Kind in [mkCommand,mkTextCommand]) and ReadHorizontalFill(Node.TeX,Fill) then begin
-    Result:=Leaf('',Node.ID,Size,0); Result.Shape:=7; Result.HasInkMetric:=True;
-    Result.GlueStretch:=Fill.Stretch; Result.GlueShrink:=Fill.Shrink;
-    Result.StretchOrder:=Fill.Order; Result.ShrinkOrder:=Fill.ShrinkOrder;
-    Result.KeepGlue:=Fill.Keep; Result.Leader:=Fill.Leader;
-    Result.CharCount:=UTF8Length(Node.TeX); Exit;
-  end;
-  if (Node.Kind in [mkCommand,mkTextCommand]) and ReadMathSpace(Node.TeX,SpaceWidth,SpaceUnits) then begin
-    Result:=Leaf('',Node.ID,Size,0); Result.Shape:=7;
-    { latex.ltx defines quad/enskip with hskip and enspace with kern:
-      their text-font dimensions stay fixed when the math style changes.
-      Mu glue alone uses the current math symbol font. }
-    if (Command='\enspace') or (Command='\enskip') then begin SpaceWidth:=0.5; SpaceUnits:='em'; end
-    else if Command='\ ' then begin SpaceWidth:=1/3; SpaceUnits:='em'; end
-    else if Command='\space' then SpaceWidth:=0;
-    if SpaceUnits='mu' then begin Em:=MeasureEm(Size); SpaceWidth:=SpaceWidth/18; end
-    else begin
-      Em:=MeasureEm(FMathBaseSize);
-      if SpaceUnits='ex' then SpaceWidth:=SpaceWidth*0.430556
-      else if SpaceUnits='pt' then SpaceWidth:=SpaceWidth/MathFontPoints(0);
-    end;
-    Result.W:=Round(Em*SpaceWidth); Result.HasInkMetric:=True;
-    Result.CharCount:=UTF8Length(Node.Text); Exit;
-  end;
-  Result:=NativeBox(Node,Size,True); if Result<>nil then Exit;
+  if (Node.Kind in [mkCommand,mkTextCommand]) and
+     ReadHorizontalSpace(Node.TeX,Space,TeXEngine,RegistryLengths(Macros),FDisplayMath or IsMathField(Node)) then
+    Exit(HorizontalSpaceBox(Node,Size,Space,FDisplayMath or IsMathField(Node)));
+  Result:=NativeBox(Node,Size,nbMath); if Result<>nil then Exit;
   Result:=ExpandedMacro(Node,Size); if Result<>nil then Exit;
   Result:=PackageBox(Node,Size); if Result<>nil then Exit;
   if Node.Text='\label' then begin
@@ -2738,14 +3777,20 @@ begin
     try
       A:=MathBox(TMathNode(Node.Children[0]),Size);
       Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.ID:=Node.ID; Result.Children.Add(A);
-      Result.W:=A.W; Result.H:=A.H; Result.Baseline:=A.Baseline;
+      Result.MeasureWidth(A.NaturalWidth); Result.H:=A.H; Result.Baseline:=A.Baseline;
     finally FMathStyle:=SavedMathStyle; end; Exit;
   end;
   if (Node.Kind=mkCommand) and (Node.Children.Count=1) and
      ((Node.Text='\overbrace') or (Node.Text='\underbrace')) then Exit(BraceBox(Node,Size));
   if (Node.Kind=mkCommand) and (Node.Children.Count=1) and
-    ((Node.Text='\hat') or (Node.Text='\widehat') or (Node.Text='\reallywidehat') or (Node.Text='\bar') or (Node.Text='\overline') or
-     (Node.Text='\underline') or (Node.Text='\vec') or (Node.Text='\dot') or (Node.Text='\ddot') or
+    ((Node.Text='\underline') or (Node.Text='\overline')) then begin
+    if Node.Text='\overline' then A:=StyledChild(TMathNode(Node.Children[0]),FMathSize.Level,True,FDisplayMath)
+    else A:=MathBox(TMathNode(Node.Children[0]),Size);
+    Exit(BarBox(A,Node.ID,Node.Text='\overline',False));
+  end;
+  if (Node.Kind=mkCommand) and (Node.Children.Count=1) and
+    ((Node.Text='\hat') or (Node.Text='\widehat') or (Node.Text='\reallywidehat') or (Node.Text='\bar') or
+     (Node.Text='\vec') or (Node.Text='\dot') or (Node.Text='\ddot') or
      (Node.Text='\tilde') or (Node.Text='\widetilde') or (Node.Text='\breve') or (Node.Text='\check') or
      (Node.Text='\acute') or (Node.Text='\grave')) then
   begin
@@ -2753,103 +3798,73 @@ begin
     Result.Shape:=6; Result.Text:=Node.Text; Result.ID:=Node.ID; Result.Size:=Size;
     A.Y:=Max(0,Max(5,Min(12,A.W div 12))-InkTop(A));
     if (Node.Text='\hat') or (Node.Text='\widehat') or (Node.Text='\reallywidehat') then begin
-      P:=Round(MeasureEm(Size)); Result.AccentVariant:=0;
+      P:=Round(MeasureEm(Size)); Result.Art.AccentVariant:=0;
       if (Node.Text='\widehat') or (Node.Text='\reallywidehat') then begin
-        Result.AccentVariant:=1;
-        if A.W>=P*1.03 then Result.AccentVariant:=2;
-        if A.W>=P*1.48 then Result.AccentVariant:=3;
+        Result.Art.AccentVariant:=1;
+        if A.W>=P*1.03 then Result.Art.AccentVariant:=2;
+        if A.W>=P*1.48 then Result.Art.AccentVariant:=3;
       end;
-      case Result.AccentVariant of
-        0:Result.AccentWidth:=Max(3,Round(P*0.30));
-        1:Result.AccentWidth:=Max(3,Round(P*0.58));
-        2:Result.AccentWidth:=Max(3,Round(P*1.03));
-        3:Result.AccentWidth:=Max(3,Round(P*1.48));
+      case Result.Art.AccentVariant of
+        0:Result.Art.AccentWidth:=Max(3,Round(P*0.30));
+        1:Result.Art.AccentWidth:=Max(3,Round(P*0.58));
+        2:Result.Art.AccentWidth:=Max(3,Round(P*1.03));
+        3:Result.Art.AccentWidth:=Max(3,Round(P*1.48));
       end;
-      if Node.Text='\reallywidehat' then Result.AccentWidth:=Max(Result.AccentWidth,A.W);
-      Result.AccentHeight:=Max(2,Round(P*0.19));
-      A.Y:=Max(0,Result.AccentHeight+1-InkTop(A));
+      if Node.Text='\reallywidehat' then Result.Art.AccentWidth:=Max(Result.Art.AccentWidth,A.W);
+      Result.Art.AccentHeight:=Max(2,Round(P*0.19));
+      A.Y:=Max(0,Result.Art.AccentHeight+1-InkTop(A));
     end;
     if (Node.Text='\dot') or (Node.Text='\ddot') then begin
       Em:=MeasureEm(Size);
       Result.Glyph:=ChooseTeXGlyph(Copy(Node.Text,2,MaxInt));
-      Result.AccentWidth:=Max(3,Round(Em*0.2)); Result.AccentHeight:=Max(2,Round(Em*0.1));
+      Result.Art.AccentWidth:=Max(3,Round(Em*0.2)); Result.Art.AccentHeight:=Max(2,Round(Em*0.1));
       if Result.Glyph>=0 then begin
-        Result.AccentWidth:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].W*Em));
-        Result.AccentHeight:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].H*Em));
+        Result.Art.AccentWidth:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].Width*Em));
+        Result.Art.AccentHeight:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].Height*Em));
         A.Y:=Max(0,Round((TeXGlyphMetrics[Result.Glyph].Above-0.430556)*Em)-InkTop(A));
       end;
-      Result.LeftWidth:=Round(MathAccentSkew(SingleMathAtom(TMathNode(Node.Children[0])),FMathStyle)*Em);
+      Result.Art.LeftWidth:=Round(MathAccentSkew(SingleMathAtom(TMathNode(Node.Children[0])),FMathStyle)*Em);
     end;
-    if Node.Text='\underline' then A.Y:=0;
-    Result.W:=Max(8,A.W); Result.H:=A.H+A.Y;
-    if Node.Text='\underline' then Inc(Result.H,4); Result.Baseline:=A.Baseline+A.Y;
+    Result.W:=Max(8,A.W); Result.H:=A.H+A.Y; Result.Baseline:=A.Baseline+A.Y;
     Result.HasInkMetric:=True;
     Result.InkAbove:=A.Baseline-InkTop(A);
-    if Node.Text<>'\underline' then
-      Inc(Result.InkAbove,Max(1,Result.AccentHeight)+1);
+    Inc(Result.InkAbove,Max(1,Result.Art.AccentHeight)+1);
     Result.InkBelow:=Max(0,InkBottom(A)-A.Baseline);
-    if Node.Text='\underline' then Inc(Result.InkBelow,4);
     Result.Children.Add(A); Exit;
   end;
-  if (Node.Kind=mkEnvironment) and (Node.Children.Count=1) and
-     ((Pos('matrix',Node.Text)>0) or (Pos('array',Node.Text)>0) or (Pos('cases',Node.Text)>0)) then
-  begin
-    OldDisplay:=FDisplayMath; FDisplayMath:=False;
-    VisiblePrefix:='';
-    if Node.Text='array' then begin
-      P:=1; Ch:=ReadTeXCommand(Node.Prefix,P); Ch:=ReadTeXGroup(Node.Prefix,P,'{','}');
-      SkipTeXSpace(Node.Prefix,P);
-      if Copy(Node.Prefix,P,1)='[' then Ch:=ReadTeXGroup(Node.Prefix,P,'[',']');
-      VisiblePrefix:=ReadTeXGroup(Node.Prefix,P,'{','}');
-    end;
-    OldLevel:=FMathLevel; P:=FMatrixGap;
-    if Node.Text='smallmatrix' then begin
-      FMathLevel:=1; FMatrixGap:=Round(MeasureEm(FMathBaseSize)*5/18);
-    end else FMathLevel:=0;
-    try A:=GridBox(TMathNode(Node.Children[0]),MathFontSize(FMathLevel),Pos('cases',Node.Text)=0,
-      Pos('cases',Node.Text)>0,0,VisiblePrefix,Node.Text='smallmatrix');
-    finally FMathLevel:=OldLevel; FMatrixGap:=P; FDisplayMath:=OldDisplay; end;
-    if Node.Text='array' then begin
-      for I:=0 to A.Children.Count-1 do Inc(TDraftBox(A.Children[I]).X,FMatrixGap div 2);
-      Inc(A.W,FMatrixGap);
-    end;
-    S:='';
-    if Node.Text='pmatrix' then S:='('+#1+')'
-    else if Node.Text='bmatrix' then S:='['+#1+']'
-    else if Node.Text='Bmatrix' then S:='\{'+#1+'\}'
-    else if Node.Text='vmatrix' then S:='|'+#1+'|'
-    else if Node.Text='Vmatrix' then S:='\|'+#1+'\|'
-    else if Node.Text='cases' then S:='\{'+#1+'.';
-    if S='' then Exit(A);
-    I:=Pos(#1,S); Exit(DelimitedBox(A,Copy(S,1,I-1),Copy(S,I+1,MaxInt),Size,Node.ID));
+  if (Node.Kind=mkEnvironment) and (Node.Children.Count=1) then begin
+    Grid:=MathGridKind(Node.Text);
+    if Grid<>mgNone then Exit(ArrayBox(Node,Size,Grid));
   end;
-  if (Node.Kind=mkEnvironment) and (Node.Text='gathered') and (Node.Children.Count=1) then
-    Exit(GridBox(TMathNode(Node.Children[0]),Size,True,False,Round(MeasureEm(Size)*0.3)));
   if Node.Kind=mkRow then
     for I:=0 to Node.Children.Count-1 do
       if (TMathNode(Node.Children[I]).Kind=mkRaw) and
          ((TMathNode(Node.Children[I]).Text='&') or (Copy(TMathNode(Node.Children[I]).Text,1,2)='\\')) then
-        Exit(GridBox(Node,Size,False));
+        Exit(GridBox(Node,Size,mgAlign));
   if Node.Kind=mkRow then Exit(SequenceBox(Node,0,Node.Children.Count-1,Size));
   if (Node.Kind=mkCommand) and (Node.Children.Count>0) and
      (IsExtensibleMathArrow(Copy(Node.Text,2,MaxInt)) or
       (Node.Text='\overrightarrow') or (Node.Text='\overleftarrow') or (Node.Text='\overleftrightarrow') or
       (Node.Text='\underrightarrow') or (Node.Text='\underleftarrow') or (Node.Text='\underleftrightarrow')) then begin
     Em:=MeasureEm(Size); Result:=TDraftBox.Create; Result.Color:=FDefaultColor; Result.ID:=Node.ID; Result.Size:=Size;
-    ChildLevel:=Min(2,FMathLevel+1); OldLevel:=FMathLevel;
-    if Copy(Node.Text,1,2)='\x' then FMathLevel:=ChildLevel;
+    ChildLevel:=Min(2,FMathSize.Level+1); OldLevel:=FMathSize.Level;
+    if Copy(Node.Text,1,2)='\x' then FMathSize.Level:=ChildLevel;
     try
-      A:=MathBox(TMathNode(Node.Children.Last),MathFontSize(FMathLevel)); B:=nil;
-      if (Copy(Node.Text,1,2)='\x') and (Node.Children.Count>1) then B:=MathBox(TMathNode(Node.Children[0]),MathFontSize(FMathLevel));
-    finally FMathLevel:=OldLevel; end;
+      A:=MathBox(TMathNode(Node.Children.Last),MathFontSize(FMathSize.Level)); B:=nil;
+      if (Copy(Node.Text,1,2)='\x') and (Node.Children.Count>1) then B:=MathBox(TMathNode(Node.Children[0]),MathFontSize(FMathSize.Level));
+    finally FMathSize.Level:=OldLevel; end;
     SpaceWidth:=Max(1.5,(A.W+Round(Em*0.6))/Em);
     if B<>nil then SpaceWidth:=Max(SpaceWidth,(B.W+Round(Em*0.6))/Em);
     if Copy(Node.Text,1,2)<>'\x' then SpaceWidth:=Max(0.8,A.W/Em);
-    Index:=ChooseTeXGlyph('arrow-'+Copy(Node.Text,2,MaxInt),SpaceWidth);
-    if Index<0 then begin A.Free; B.Free; Result.Free; Exit(DefinitionBox(Node,Size,FMathWidth)); end;
-    Stack:=TDraftBox.Create; Stack.Shape:=8; Stack.Glyph:=Index; Stack.Size:=Size; Stack.Color:=FDefaultColor;
-    Stack.W:=Round(SpaceWidth*Em); Stack.H:=Max(2,Round(TeXGlyphMetrics[Index].H*Em));
-    Stack.Baseline:=Round(TeXGlyphMetrics[Index].Above*Em);
+    Command:=Copy(Node.Text,2,MaxInt);
+    Index:=ChooseTeXGlyph('arrow-'+Command,SpaceWidth);
+    Stack:=TDraftBox.Create; Stack.Size:=Size; Stack.Color:=FDefaultColor; Stack.W:=Round(SpaceWidth*Em);
+    if Index<0 then MathArrow(Stack,Command,Em)
+    else begin
+      Stack.Shape:=8; Stack.Glyph:=Index;
+      Stack.H:=Max(2,Round(TeXGlyphMetrics[Index].Height*Em));
+      Stack.Baseline:=Round(TeXGlyphMetrics[Index].Above*Em);
+    end;
     Result.W:=Max(A.W,Stack.W); A.X:=(Result.W-A.W) div 2; Stack.X:=(Result.W-Stack.W) div 2;
     if Copy(Node.Text,1,6)='\under' then begin
       Stack.Y:=InkBottom(A)+Max(1,Round(Em*0.1)); Result.Baseline:=A.Baseline;
@@ -2882,21 +3897,18 @@ begin
       if S='' then S:=Node.Text;
     end;
     PlainText:=S;
-    if (Node.Kind=mkText) and (S<>'') then begin
-      Result:=MathTextBox(Node,Size); if Result<>nil then Exit;
-    end;
     if (Node.Kind=mkText) and not (((FMathStyle='\mathbb') and (BlackboardFont<>'')) or ((FMathStyle='\mathscr') and (ScriptFont<>'')) or ((FMathStyle='\mathfrak') and (FrakturFont<>''))) then S:=StyledMath(S,FMathStyle);
     if S='-' then S:='−';
     if (Node.Kind=mkCommand) and (UTF8Length(S)=1) then begin
       P:=UTF8Pos(S,'αβγδεζηθικλμνξοπρςστυφχψω');
-      if P>0 then S:=UnicodeToUTF8($1D6FC+P-1);
-      if Node.Text='\vartheta' then S:=UnicodeToUTF8($1D717);
-      if Node.Text='\varrho' then S:=UnicodeToUTF8($1D71A);
-      if Node.Text='\varphi' then S:=UnicodeToUTF8($1D719);
-      if Node.Text='\varpi' then S:=UnicodeToUTF8($1D71B);
+      if P>0 then S:=UnicodeToUTF8($1D6FC+P-1)
+      else begin
+        P:=UTF8Pos(S,'ϵϑϰϕϱϖ');
+        if P>0 then S:=UnicodeToUTF8($1D716+P-1);
+      end;
     end;
     OldFont:=FDefaultFont; OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight;
-    FDefaultFont:='Latin Modern Math'; FDefaultHeight:=0; FDefaultStyle:=[];
+    FDefaultFont:=MathFallbackFont; FDefaultHeight:=0; FDefaultStyle:=[];
     if (FMathStyle<>'') and (Node.Kind=mkText) and (S<>'') and (S[1] in ['a'..'z','A'..'Z']) then
     begin FDefaultFont:='Latin Modern Roman'; FDefaultStyle:=[fsItalic]; end;
     if FMathStyle='\mathit' then begin FDefaultFont:='Latin Modern Roman'; FDefaultStyle:=[fsItalic]; end;
@@ -2919,32 +3931,31 @@ begin
       Em:=MeasureEm(Size); Result.HasInkMetric:=True;
       Result.InkAbove:=Round(IH*Em); Result.InkBelow:=Round(IDep*Em);
     end;
-    if not Result.Cached and (Node.Kind=mkCommand) then
-    begin
-      Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-      Result.Stops[0]:=0;
-      for Index:=1 to Result.CharCount do Result.Stops[Index]:=Result.W;
-    end;
+    if not Result.Cached and (Node.Kind=mkCommand) then Result.SetAtomicStops(UTF8Length(Node.Text));
     if (Node.Kind=mkText) and ((Pos(' ',Node.Text)>0) or (Pos(#9,Node.Text)>0) or
        (Pos(#10,Node.Text)>0) or (Pos(#13,Node.Text)>0)) then
     begin
+      VisibleStops:=Result.Stops;
+      if Length(VisibleStops)=0 then begin
+        SetLength(VisibleStops,UTF8Length(S)+1);
+        SourceTextStops(FCanvas,S,Result.W,VisibleStops);
+      end;
       Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-      Result.Stops[0]:=0; VisiblePrefix:='';
-      for I:=1 to Result.CharCount do
-      begin
-        Ch:=UTF8Copy(Node.Text,I,1);
-        if (Ch<>' ') and (Ch<>#9) and (Ch<>#10) and (Ch<>#13) then
-          if Ch='-' then VisiblePrefix:=VisiblePrefix+#226#136#146 else VisiblePrefix:=VisiblePrefix+Ch;
-        if Result.GlyphText<>'' then Result.Stops[I]:=TeXTextWidth(FCanvas,StyledMath(VisiblePrefix,''))
-        else Result.Stops[I]:=TeXTextWidth(FCanvas,VisiblePrefix);
+      Result.Stops[0]:=0; Index:=0; P:=1;
+      for I:=1 to Result.CharCount do begin
+        if not (NextUTF8CodePoint(Node.Text,P) in [9,10,13,32]) then Inc(Index);
+        Result.Stops[I]:=VisibleStops[Min(Index,High(VisibleStops))];
       end;
     end;
     FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight;
-    if (Node.ID>=0) and IsEmptyMathArgument(Node) and not HideEditingMarks then
+    if (Node.ID>=0) and IsEmptyMathArgument(Node) and
+      (not HideEditingMarks or ((ActiveGridTail>0) and (ActiveGridTail=Node.Parent.ID+1))) then
     begin Result.Shape:=3; Result.W:=Max(14,Size); Result.H:=Max(18,Size+4); Result.Baseline:=Result.H*4 div 5; Result.CharCount:=UTF8Length(Node.Text); end;
     Exit;
   end;
-  if (Node.Kind=mkGroup) and ((Pos('\left',Node.Prefix)=1) or (Trim(Node.Prefix)='\lvert') or (Trim(Node.Prefix)='\lVert') or (Trim(Node.Prefix)='\langle')) then
+  if (Node.Kind=mkCommand) and (Node.Text='\substack') and (Node.Children.Count=1) then
+    Exit(ArrayBox(Node,Size,mgSubarray));
+  if IsDelimiterGroup(Node) then
   begin
     if Pos('\left',Node.Prefix)=1 then S:=Trim(Copy(Node.Prefix,6,MaxInt))+#1+Trim(Copy(Node.Suffix,7,MaxInt))
     else S:=Trim(Node.Prefix)+#1+Trim(Node.Suffix);
@@ -2957,110 +3968,66 @@ begin
     A:=MathBox(TMathNode(Node.Children[0]),Size); A.X:=9; Result.Children.Add(A);
     Result.W:=A.W+18; Result.H:=A.H; Result.Baseline:=A.Baseline; Result.Size:=Size; Exit;
   end;
-  Result:=TDraftBox.Create; Result.Color:=FDefaultColor;
-  if (Node.Kind=mkCommand) and
-     ((Node.Text='\binom') or (Node.Text='\dbinom') or (Node.Text='\tbinom')) and
-     (Node.Children.Count=2) then
-  begin
-    Result.Shape:=5; Result.Text:='('+#1+')'; Result.Size:=Size; Result.ID:=Node.ID;
-    ChildLevel:=FMathLevel;
-    if ((not FDisplayMath) and (Node.Text<>'\dbinom')) or (Node.Text='\tbinom') then
-      ChildLevel:=Min(2,FMathLevel+1);
-    ChildSize:=MathFontSize(ChildLevel);
-    OldDisplay:=FDisplayMath; OldLevel:=FMathLevel; FMathLevel:=ChildLevel; FDisplayMath:=False;
-    try
-      A:=MathBox(TMathNode(Node.Children[0]),ChildSize);
-      B:=MathBox(TMathNode(Node.Children[1]),ChildSize);
-    finally FDisplayMath:=OldDisplay; FMathLevel:=OldLevel; end;
-    Result.W:=Max(A.W,B.W)+20;
-    A.X:=(Result.W-A.W) div 2; A.Y:=2;
-    B.X:=(Result.W-B.W) div 2;
-    P:=Max(2,Round(MeasureEm(Size)*0.25));
-    B.Y:=A.Y+A.H+P-InkTop(B);
-    Result.H:=B.Y+B.H+2;
-    Result.Baseline:=A.Y+A.H+P div 2+Round(MeasureEm(Size)*0.25);
-    Stack:=TDraftBox.Create; Stack.X:=10; Stack.Y:=2;
-    Stack.W:=Result.W-20; Stack.H:=Result.H-4; Stack.Baseline:=Result.Baseline-2;
-    Dec(A.X,10); Dec(A.Y,2); Dec(B.X,10); Dec(B.Y,2);
-    Stack.Children.Add(A); Stack.Children.Add(B); Result.Free;
-    Stack.X:=0; Stack.Y:=0; Exit(DelimitedBox(Stack,'(',')',Size,Node.ID));
-  end;
-  if (Node.Kind=mkCommand) and
-     ((Node.Text='\frac') or (Node.Text='\dfrac') or (Node.Text='\tfrac')) and
-     (Node.Children.Count=2) then
-  begin
-    Result.Shape:=1; OldDisplay:=FDisplayMath; OldLevel:=FMathLevel;
-    if (Node.Text='\dfrac') or (Node.Text='\tfrac') then Size:=FMathBaseSize;
-    if Node.Text='\dfrac' then FDisplayMath:=True else if Node.Text='\tfrac' then FDisplayMath:=False;
-    Em:=MeasureEm(Size); Axis:=Em*0.25; RuleThickness:=Em*0.04;
-    if FDisplayMath then begin
-      ChildLevel:=0; ShiftUp:=Round(Em*0.676508); ShiftDown:=Round(Em*0.685951); Clearance:=3*RuleThickness;
-    end else begin
-      if Node.Text='\tfrac' then ChildLevel:=1 else ChildLevel:=Min(2,FMathLevel+1);
-      ShiftUp:=Round(Em*0.393732); ShiftDown:=Round(Em*0.344841); Clearance:=RuleThickness;
-    end;
-    ChildSize:=MathFontSize(ChildLevel); FMathLevel:=ChildLevel; FDisplayMath:=False;
-    try
-      A:=MathBox(TMathNode(Node.Children[0]),ChildSize);
-      B:=MathBox(TMathNode(Node.Children[1]),ChildSize);
-    finally FDisplayMath:=OldDisplay; FMathLevel:=OldLevel; end;
-    ShiftUp:=Max(ShiftUp,Ceil(InkBottom(A)-A.Baseline+Axis+RuleThickness/2+Clearance));
-    ShiftDown:=Max(ShiftDown,Ceil(B.Baseline-InkTop(B)-Axis+RuleThickness/2+Clearance));
-    { The empty delimiters retain their 1.2pt width in every math style. }
-    Result.ImagePadding:=Max(1,Round(MeasureEm(FMathBaseSize)*1.2/MathFontPoints(0)));
-    Result.W:=Max(A.W,B.W)+2*Result.ImagePadding;
-    A.X:=(Result.W-A.W) div 2; B.X:=(Result.W-B.W) div 2;
-    A.Y:=-ShiftUp-A.Baseline; B.Y:=ShiftDown-B.Baseline;
-    Result.Baseline:=Max(-A.Y,-B.Y); Inc(A.Y,Result.Baseline); Inc(B.Y,Result.Baseline);
-    Result.RuleY:=Result.Baseline-Round(Axis); Result.H:=Max(A.Y+A.H,B.Y+B.H);
-    Result.HasInkMetric:=True;
-    Result.InkAbove:=ShiftUp+A.Baseline-InkTop(A); Result.InkBelow:=ShiftDown+InkBottom(B)-B.Baseline;
-    Result.Children.Add(A); Result.Children.Add(B); Exit;
-  end;
+  Index:=Node.FractionStart;
+  if Index>=0 then Exit(FractionBox(Node,Index,Size));
   if (Node.Kind=mkCommand) and (Node.Text='\sqrt') then
   begin
+    Result:=TMeasuredMathBox.Create; Result.Color:=FDefaultColor;
     Result.Shape:=2; Result.ID:=Node.ID; Result.Size:=Size;
     Index:=0; B:=nil;
     if (Node.Children.Count>1) and (TMathNode(Node.Children[0]).Prefix='[') then begin
-      OldLevel:=FMathLevel; FMathLevel:=1;
-      try B:=ScriptBox(TMathNode(Node.Children[0]),Size); finally FMathLevel:=OldLevel; end;
+      B:=StyledChild(TMathNode(Node.Children[0]),2,False);
       Index:=1;
     end;
-    if Index<Node.Children.Count then A:=MathBox(TMathNode(Node.Children[Index]),Size)
+    if Index<Node.Children.Count then A:=StyledChild(TMathNode(Node.Children[Index]),FMathSize.Level,True,FDisplayMath)
     else A:=Leaf('',Node.ID,Size,0);
-    Em:=MeasureEm(Size);
-    Clearance:=0.05*Em;
-    if FDisplayMath then Clearance:=(0.04+0.430556/4)*Em;
-    Result.Glyph:=ChooseTeXGlyph('radical',(InkBottom(A)-InkTop(A)+Clearance)/Em+0.04);
-    P:=Max(4,Round(Em*0.8)); Result.AccentWidth:=P;
-    Result.AccentHeight:=Max(1,Round(InkBottom(A)-InkTop(A)+Clearance+0.04*Em));
+    Em:=MathPixels(Size);
+    RuleThickness:=ExtensionParameter(8,0.04);
+    Clearance:=RuleThickness*1.25;
+    if FDisplayMath then Clearance:=RuleThickness+MathSymbols(FMathSize.Level).Dimension(5,0.430556)*Em/4;
+    RadHeight:=MathExtent(A,True); RadDepth:=MathExtent(A,False);
+    Result.Glyph:=ChooseTeXGlyph('radical',(RadHeight+RadDepth+Clearance+RuleThickness)/Em,@FMathSize);
     if Result.Glyph>=0 then begin
-      P:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].Advance*Em));
-      Result.AccentWidth:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].W*Em));
-      Result.AccentHeight:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].H*Em));
+      IDep:=TeXGlyphMetrics[Result.Glyph].TeXDepth;
+      RuleThickness:=TeXGlyphMetrics[Result.Glyph].TeXHeight*Em;
+      SpaceWidth:=TeXGlyphMetrics[Result.Glyph].Advance*Em;
+      Result.Art.AccentWidth:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].Width*Em));
+      Result.Art.AccentHeight:=Max(1,Round(TeXGlyphMetrics[Result.Glyph].Height*Em));
+    end else begin
+      Radical:=TeXFontMetric('cmsy10').Chars[$70];
+      IDep:=Radical.Depth; RuleThickness:=Radical.Height*Em;
+      SpaceWidth:=Max(4.0,Em*Radical.Width); Result.Art.AccentWidth:=Round(SpaceWidth);
+      Result.Art.AccentHeight:=Round(Max((Radical.Height+IDep)*Em,
+        RadHeight+RadDepth+Clearance+RuleThickness));
     end;
-    Result.RuleY:=0;
-    if B<>nil then Result.RuleY:=Max(0,B.W-Round(P*0.6));
-    { TeX's make_radical uses the font's depth, not a cropped image height. }
-    Clearance:=Clearance+Max(0,TeXRadicalDepth(Result.Glyph)*Em-
-      (InkBottom(A)-InkTop(A)+Clearance))/2;
-    Result.Baseline:=A.Baseline-InkTop(A)+Round(Clearance+0.04*Em);
-    A.X:=Result.RuleY+P; A.Y:=Result.Baseline-A.Baseline;
-    Result.Children.Add(A); Result.W:=A.X+A.W+1;
-    Result.H:=Max(Result.AccentHeight,A.Y+A.H);
+    { The LaTeX root index starts 5mu in and is followed by a -10mu kern. }
+    IH:=0;
     if B<>nil then begin
-      B.X:=Max(0,Result.RuleY+Round(Em*0.07));
-      B.Y:=Result.Baseline-Round(0.6*(2*Result.Baseline-Result.AccentHeight))-B.Baseline;
+      IH:=MathQuad(Size)*5/18; B.X:=Round(IH); IH:=B.NaturalWidth-IH;
+    end;
+    Result.Art.RuleY:=Round(IH);
+    { make_radical uses the sign's height for the overbar and its top kern. }
+    Clearance:=Clearance+Max(0,IDep*Em-(RadHeight+RadDepth+Clearance))/2;
+    Result.Baseline:=Round(RadHeight+Clearance+RuleThickness);
+    A.X:=Round(IH+SpaceWidth); A.Y:=Result.Baseline-A.Baseline;
+    Result.Children.Add(A); Result.MeasureWidth(IH+SpaceWidth+A.NaturalWidth);
+    Result.H:=Max(Result.Art.AccentHeight,A.Y+A.H);
+    if B<>nil then begin
+      { amsmath raises the index by 0.6 times the radical's height minus
+        its depth, measured before rounding the painted sign. }
+      IH:=RadHeight+Clearance+2*RuleThickness-Max(RadDepth,IDep*Em-RadHeight-Clearance);
+      B.Y:=Result.Baseline-Round(0.6*IH)-B.Baseline;
       Result.Children.Add(B);
     end;
     I:=Max(0,-A.Y); if B<>nil then I:=Max(I,-B.Y);
     Inc(A.Y,I); if B<>nil then Inc(B.Y,I);
-    Inc(Result.Baseline,I); Inc(Result.H,I); Result.LeftWidth:=I;
-    Result.HasInkMetric:=True; Result.InkAbove:=Result.Baseline-I;
-    Result.InkBelow:=Max(I+Result.AccentHeight-Result.Baseline,InkBottom(A)-A.Baseline);
+    Inc(Result.Baseline,I); Inc(Result.H,I); Result.Art.LeftWidth:=I;
+    TMeasuredMathBox(Result).MeasureVertical(RadHeight+Clearance+2*RuleThickness,
+      Max(RadDepth,IDep*Em-RadHeight-Clearance));
     Exit;
-  end
-  else if Node.Kind=mkCommand then
+  end;
+  Result:=TDraftBox.Create; Result.Color:=FDefaultColor;
+  if Node.Kind=mkCommand then
   begin
     S:=SymbolDisplay(Copy(Node.Text,2,MaxInt)); if S='' then S:=Node.Text;
     B:=Leaf(S,-1,Size,0); Result.Children.Add(B); Result.W:=B.W+3;
@@ -3070,9 +4037,9 @@ begin
   begin
     S:=TMathNode(Node.Children[I]).Prefix;
     if (S<>'') and (S[1] in ['^','_']) then
-      B:=ScriptBox(TMathNode(Node.Children[I]),Size)
+      B:=ScriptBox(TMathNode(Node.Children[I]))
     else B:=MathBox(TMathNode(Node.Children[I]),Size);
-    B.X:=Result.W; Inc(Result.W,B.W);
+    B.X:=Result.W; Result.MeasureWidth(Result.NaturalWidth+B.NaturalWidth);
     B.Y:=-B.Baseline;
     if (S<>'') and (S[1]='^') then Dec(B.Y,Size div 2)
     else if (S<>'') and (S[1]='_') then Inc(B.Y,Size div 2);
@@ -3086,30 +4053,74 @@ begin
     if LocalMacros<>nil then begin FMacroScopes.Delete(FMacroScopes.Count-1); Macros:=OuterMacros; LocalMacros.Free; end;
   end;
 end;
-procedure TParagraphDraft.Layout(Canvas:TCanvas; Node:TMathNode; Width:Integer; Paragraph:Boolean; FontSize:Integer; Previous:TTeXLayout; const Source:string; Scale,PixelsPerEm:Double);
-var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,RightIndent,HeadingHang,TextAlign,AlignDepth,ListDepth,FontIndex,FieldIndex,DisplayBelow,DisplayBottom,PreviousBaseline,PreviousDepth,VerticalGlue:Integer; Reflow,LastWasSpace,AfterDisplay,CaptionFlow,LabelFlow,DescriptionFlow,HeadingUppercase:Boolean; Standalone:TDraftBox; Sections:TSectionState; ParagraphLineStyle:TTeXTextStyle;
-    WrapBottom,WrapLeft,WrapRight:Integer; IndentPending,AutoIndent,RunInPending,ExplicitHorizontal:Boolean; ParagraphIndent:Double;
-    SavedMacros,WorkingMacros:TMacroRegistry; MacroScopes:TList;
+procedure TParagraphDraft.Layout(Canvas:TCanvas; Node:TMathNode; Width:Integer; Paragraph:Boolean; FontSize:Integer;
+  Previous:TTeXLayout; const Source:string; Scale,PixelsPerEm:Double; PreparedStyles:TTeXStyles;
+  PreparedTextStyle:PTeXTextStyle; PreparedShapes:PTextShapeCache; WordEdit:Boolean);
+type TLineBreakKind=(lbPenalty,lbRestoreSkip,lbFill,lbParagraph);
+     TListParagraph=record
+       Gap:Integer;
+       Indent:Double;
+       Verse:Boolean;
+     end;
+     PLineSkipScope=^TLineSkipScope;
+     TLineSkipScope=record Parent:PLineSkipScope; Saved:^TParagraphLengths; end;
+var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,RightIndent,HeadingHang,AlignDepth,ListDepth,FontIndex,FieldIndex,DisplayBelow,DisplayBottom,PreviousBaseline,PreviousDepth,VerticalGlue:Integer; Reflow,LastWasSpace,AfterDisplay,CaptionFlow,LabelFlow,DescriptionFlow,HeadingUppercase:Boolean; Standalone:TDraftBox; Sections:TSectionState; ParagraphLineStyle:TTeXTextStyle;
+    TextAlign:TParagraphAlignmentState; Shape:TParagraphShape; ParagraphLines:Integer;
+    ColorScope:Integer;
+    WrapBottom,WrapLeft,WrapRight:Integer;
+    IndentPending,AutoIndent,UseClassIndent,SuppressNextIndent,RunInPending,ExplicitHorizontal:Boolean;
+    ParagraphIndent:Double; SpaceFactor,LastPrinted:Integer; WordSkipRevision:QWord;
+    WordSkips:array[Boolean] of TTeXGlue;
+    SavedMacros,WorkingMacros:TMacroRegistry; MacroScopes:TList; RegistrySections:TSectionState; SeedSectionState:Boolean;
     NativeNode:TMathNode; NativeCommand:string; NativeP:Integer; SourceIndex:TMathSourceIndex;
     Footnotes:array of record Box,Anchor:TDraftBox; Number:string; Marginal:Boolean; end;
     FootnoteNumber,NoteIndex:Integer; NoteBox,NoteMark:TDraftBox;
     MarginWidth,MarginSep,MarginPush,MarginEm,NativeEm:Double; MarginPage,MarginBottom:Integer; MarginLeft:Boolean;
-  function NoteMarker(const Number:string; ID:Integer; Points:Double):TDraftBox;
-  var Saved:TTeXTextStyle; SavedFont:string; SavedStyle:TFontStyles; SavedHeight,SavedHeading:Integer; Part:TDraftBox;
+    TrackPageTimes,SuppressInterline,ParagraphOpen,HadParagraph:Boolean;
+    PageSourceCursor,EnvironmentDepth:Integer; LineSkipScope:PLineSkipScope;
+    ListParagraph:TListParagraph;
+    ListLevels:array[Boolean] of Integer;
+    PreviousRoot:TDraftBox;
+    NextRun,NextPart:Integer;
+  function InlineRunCount:Integer;
+  var I:Integer; Child:TMathNode;
   begin
-    Saved:=FTextStyle; SavedFont:=FDefaultFont; SavedStyle:=FDefaultStyle; SavedHeight:=FDefaultHeight; SavedHeading:=FHeadingSize;
+    Result:=0; FReusableWords:=False;
+    if not Paragraph or not ShowSourceControls or MeasureOnly or FInheritedContext or
+       (Previous<>nil) or (Generated<>nil) or (Node.Parent<>nil) or
+       ((Macros<>nil) and Macros.Presentation) then Exit;
+    for I:=0 to Node.Children.Count-1 do begin
+      Child:=TMathNode(Node.Children[I]);
+      if Child.Kind=mkProse then Continue;
+      if (Child.Kind<>mkFormula) or not IsInlineFormula(Child) or Child.SourceEditing or
+         (Child.SourcePreview<>nil) or Child.Hidden then Exit(0);
+      Inc(Result);
+    end;
+    if (Result>0) and (HasMacroDefinitions(Node) or HasPageReferences(Source) or
+       (Pos('\begin',Source)>0) or (Pos('\label',Source)>0) or (Pos('\tag',Source)>0)) then Exit(0);
+    FReusableWords:=Macros<>nil;
+    if FReusableWords then FWordRegistryRevision:=Macros.Revision;
+  end;
+  procedure SetAlignment(Mode:TParagraphAlignment);
+  begin
+    SetParagraphAlignment(TextAlign,Mode);
+  end;
+  function NoteMarker(const Number:string; ID:Integer; Points:Double):TDraftBox;
+  var Saved:TTeXTextStyle; SavedFont:string; SavedStyle:TFontStyles; SavedHeight:Integer; SavedHeading:Boolean; Part:TDraftBox;
+  begin
+    Saved:=FTextStyle; SavedFont:=FDefaultFont; SavedStyle:=FDefaultStyle; SavedHeight:=FDefaultHeight; SavedHeading:=FInHeading;
     try
       FTextStyle.Family:=FTextStyle.Roman; FTextStyle.Series:='m'; FTextStyle.Shape:='n';
-      FTextStyle.Points:=TextScriptPoints(Points,Directory); FDefaultFont:=ResolveTeXFont('CMR10');
-      FDefaultStyle:=[]; FDefaultHeight:=0; FHeadingSize:=0;
-      Part:=Leaf(Number,ID,Max(1,Round(FMathBaseSize*FTextStyle.Points/MathFontPoints(0))),0);
+      FTextStyle.Points:=TextScriptPoints(Points,Directory,Macros); FDefaultFont:=ResolveTeXFont('CMR10');
+      FDefaultStyle:=[]; FDefaultHeight:=0; FInHeading:=False;
+      Part:=Leaf(Number,ID,Max(1,Round(FMathBaseSize*FTextStyle.Points/DocumentFontSize)),0);
       Part.Anchored:=False;
       Result:=TDraftBox.Create; Result.Children.Add(Part); Result.W:=Part.W;
       { Raise the child, not the glyph's own baseline. Changing both height
         and baseline on a leaf otherwise leaves its ink on the body baseline. }
-      Result.Baseline:=Part.Baseline+Round(MeasureEm(FMathBaseSize)*Points/MathFontPoints(0)*0.4);
+      Result.Baseline:=Part.Baseline+Round(FPointPixels*Points*0.4);
       Result.H:=Max(Part.H,Result.Baseline); Result.Nonbreaking:=True; Result.InlineFlow:=True;
-    finally FTextStyle:=Saved; FDefaultFont:=SavedFont; FDefaultStyle:=SavedStyle; FDefaultHeight:=SavedHeight; FHeadingSize:=SavedHeading; end;
+    finally FTextStyle:=Saved; FDefaultFont:=SavedFont; FDefaultStyle:=SavedStyle; FDefaultHeight:=SavedHeight; FInHeading:=SavedHeading; end;
   end;
   function BuildNote(Body:TMathNode; Target:Integer=0; Marginal:Boolean=False):TDraftBox;
   var NoteDraft:TParagraphDraft;
@@ -3126,15 +4137,16 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       Result:=NoteDraft.DetachContent(Target); Result.H:=Max(1,Result.H);
     finally NoteDraft.Free; end;
   end;
-  function NumberedHeading(N:TMathNode):Boolean;
-  var P:Integer; Name:string;
+  function NumberedHeading(const Name:string; Starred:Boolean):Boolean;
   begin
-    P:=1; Name:=ReadTeXCommand(N.Prefix,P);
-    Result:=StepSection(Sections,SectionIndex(Name),Copy(N.Prefix,P,1)='*');
+    if (Macros<>nil) and Macros.Sections.Enabled then begin
+      Result:=Macros.AdvanceSection(Name,Starred,MacroScopes); Sections:=Macros.Sections;
+    end else Result:=StepSection(Sections,SectionIndex(Name),Starred);
   end;
   function CJKLetter(B:TDraftBox):Boolean;
   begin
-    Result:=(UTF8Length(B.Text)=1) and ContainsCJK(B.Text);
+    Result:=(Length(B.Text) in [2..4]) and (B.Text[1]>=#128) and
+      (UTF8Length(B.Text)=1) and ContainsCJK(B.Text);
   end;
   procedure CJKGlue(const Style:TTeXTextStyle; Box:TDraftBox);
   begin
@@ -3143,9 +4155,22 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     Box.GlueStretch:=Box.GlueStretch*FEmFactor; Box.GlueShrink:=Box.GlueShrink*FEmFactor;
   end;
   procedure NativeLines;
-  var Items:TTeXInlineItems; Lines:TTeXLines; I,J,K,Start,Finish,Base,Depth,AboveLine,Offset,Shift:Integer;
-      B,Part:TDraftBox; Ratio,Advance,SkipHeight,ExactOffset:Double; NeedHyphens:Boolean; Points:THyphenPoints;
-      WordText,OldFont:string; LineStyle:TTeXTextStyle; OldStyle:TFontStyles; OldHeight,P,Index,NarrowLines,HyphenGlyph:Integer;
+  var Items:TTeXInlineItems; Lines:TTeXLines; I,J,K,Start,Finish,Base,Depth,AboveLine,Offset,Gap:Integer;
+      B,Part:TDraftBox; Ratio,Advance,SkipHeight,ExactOffset:Double; TrackText:Boolean;
+      Spacing:TInterlineSpacing;
+      Penalty:Int64; UnitPixels:Double; UnicodeText,Xe,HasDashes:Boolean;
+      Skips:TTeXParagraphSkips; Measures:TLineMeasures;
+    function Scaled(Value:Double):Double; inline;
+    var Position:Single;
+    begin
+      { XeTeX stores native glyph positions at single precision before
+        converting a word to scaled points with D2Fix. }
+      if Xe then begin
+        Position:=Value/UnitPixels;
+        Result:=Trunc(Double(Abs(Position))+0.5)*UnitPixels;
+        if Position<0 then Result:=-Result;
+      end else Result:=Round(Value/UnitPixels)*UnitPixels;
+    end;
     function MathGlueShift(Child:Integer):Double;
     var L,R,M:Integer;
     begin
@@ -3157,114 +4182,271 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         if B.MathGlues[M].Child<=Child then L:=M+1 else R:=M;
       end;
       Result:=0; if L=0 then Exit;
-      if Ratio>0 then Result:=Ratio*B.MathGlues[L-1].Stretch
-      else Result:=Ratio*B.MathGlues[L-1].Shrink;
+      if Lines[I].Shrinking then Result:=Ratio*B.MathGlues[L-1].Shrink
+      else Result:=Ratio*B.MathGlues[L-1].Stretch;
     end;
     procedure BuildItems;
     var I:Integer; B,Next:TDraftBox;
     begin
-    SetLength(Items,FRoot.Children.Count-LineStart);
-    for I:=0 to High(Items) do begin
-      B:=TDraftBox(FRoot.Children[LineStart+I]); Items[I].Width:=B.W;
-      Items[I].Glue:=(B.StretchOrder>0) or B.InterCharacterGlue or ((B.Text<>'') and (Trim(B.Text)='') and (B.Shape=0));
-      Items[I].StretchOrder:=B.StretchOrder; Items[I].ShrinkOrder:=B.ShrinkOrder; Items[I].KeepGlue:=B.KeepGlue;
-      if Items[I].Glue and (Items[I].StretchOrder=0) and not B.InterCharacterGlue and not B.Nonbreaking and
-         (I>0) and (I<High(Items)) and CJKLetter(TDraftBox(FRoot.Children[LineStart+I-1])) and
-         CJKLetter(TDraftBox(FRoot.Children[LineStart+I+1])) then begin
-        { xeCJK's default CJKspace=false replaces even explicit source
-          spaces/newlines between ideographs with CJKglue. }
-        B.W:=Round(ParagraphLineStyle.CJKSpacing*MeasureEm(B.Size)); CJKGlue(ParagraphLineStyle,B);
-        Items[I].Width:=B.W; B.InterCharacterGlue:=True;
-      end;
-      Items[I].Stretch:=B.GlueStretch; Items[I].Shrink:=B.GlueShrink;
-      if Items[I].Glue and not (B.MathGlue or B.InterCharacterGlue) and
-         not B.TextRun.Valid and (Items[I].Stretch=0) and (B.W>0) then begin Items[I].Stretch:=B.W/2; Items[I].Shrink:=B.W/3; end;
-      Items[I].BreakAfter:=(Items[I].Glue or B.BreakAfter) and not B.Nonbreaking;
-      Items[I].BreakWidth:=B.HyphenWidth; Items[I].Penalty:=B.BreakPenalty; if B.HyphenWidth>0 then Items[I].Penalty:=50;
-      if B.BreakAfter and ContainsCJK(B.Text) and (I<High(Items)) then begin
-        Next:=TDraftBox(FRoot.Children[LineStart+I+1]);
-        if (Next.Text<>'') and (Pos(UTF8Copy(Next.Text,1,1),'，。！？、：；）》】」』')>0) then Items[I].BreakAfter:=False;
-        if Pos(B.Text,'（【《「『')>0 then Items[I].BreakAfter:=False;
+      HasDashes:=False; SetLength(Items,FRoot.Children.Count-LineStart);
+      for I:=0 to High(Items) do begin
+        B:=TDraftBox(FRoot.Children[LineStart+I]); Items[I].Width:=B.LineAdvance; Items[I].SplitAt:=0;
+        Items[I].Glue:=not B.LinePenalty and ((B.StretchOrder<>goNormal) or B.InterCharacterGlue or
+          ((B.Text<>'') and (Trim(B.Text)='') and (B.Shape=0)));
+        Items[I].ExplicitGlue:=B.Shape=7;
+        Items[I].StretchOrder:=B.StretchOrder; Items[I].ShrinkOrder:=B.ShrinkOrder; Items[I].KeepGlue:=B.KeepGlue;
+        if Items[I].Glue and (Items[I].StretchOrder=goNormal) and not B.InterCharacterGlue and not B.Nonbreaking and
+           (I>0) and (I<High(Items)) and CJKLetter(TDraftBox(FRoot.Children[LineStart+I-1])) and
+           CJKLetter(TDraftBox(FRoot.Children[LineStart+I+1])) then begin
+          { xeCJK's default CJKspace=false replaces even explicit source
+            spaces/newlines between ideographs with CJKglue. }
+          B.W:=Round(ParagraphLineStyle.CJKSpacing*MeasureEm(B.Size)); CJKGlue(ParagraphLineStyle,B);
+          Items[I].Width:=B.W; B.InterCharacterGlue:=True;
+        end;
+        Items[I].Stretch:=B.GlueStretch; Items[I].Shrink:=B.GlueShrink;
+        if UnicodeText and B.TextRun.Valid and (B.Shape=0) then begin
+          Items[I].Width:=Scaled(Items[I].Width);
+          if Items[I].StretchOrder=goNormal then Items[I].Stretch:=Scaled(Items[I].Stretch);
+          if Items[I].ShrinkOrder=goNormal then Items[I].Shrink:=Scaled(Items[I].Shrink);
+        end;
+        if Items[I].ShrinkOrder<>goNormal then begin
+          { line_break in TeX recovers from infinite shrink by giving it order
+            zero. The coefficient then has the dimensions of TeX points. }
+          Items[I].Shrink:=Items[I].Shrink*FPointPixels;
+          Items[I].ShrinkOrder:=goNormal;
+        end;
+        if Items[I].Glue and not (B.MathGlue or B.InterCharacterGlue) and
+           not B.TextRun.Valid and (Items[I].Stretch=0) and (B.W>0) then begin Items[I].Stretch:=B.W/2; Items[I].Shrink:=B.W/3; end;
+        Items[I].BreakAfter:=(Items[I].Glue or B.BreakAfter) and not B.Nonbreaking;
+        Items[I].PenaltyNode:=B.LinePenalty;
+        if Items[I].Glue and (I>0) and (Items[I-1].PenaltyNode or Items[I-1].Glue) then Items[I].BreakAfter:=False;
+        Items[I].BreakWidth:=B.HyphenWidth; Items[I].Penalty:=B.BreakPenalty;
+        if Items[I].Glue and (I>0) then begin
+          { TeX tries a break before the explicit kern made by italic
+            correction. The kern survives only on unbroken lines. }
+          Items[I].BreakWidth:=-TDraftBox(FRoot.Children[LineStart+I-1]).ItalicKern;
+        end;
+        if B.TextRun.Valid and (Pos('-',B.Text)>0) then HasDashes:=True;
+        Items[I].Flagged:=(B.HyphenWidth>0) or (B.BreakAfter and (B.Text<>'') and (B.Text[Length(B.Text)]='-'));
+        if Items[I].Flagged then
+          if B.HyphenWidth>0 then Items[I].Penalty:=TextAlign.Penalties[lpHyphen]
+          else Items[I].Penalty:=TextAlign.Penalties[lpExplicit];
+        if B.BreakAfter and ContainsCJK(B.Text) and (I<High(Items)) then begin
+          Next:=TDraftBox(FRoot.Children[LineStart+I+1]);
+          if (Next.Text<>'') and (Pos(UTF8Copy(Next.Text,1,1),'，。！？、：；）》】」』')>0) then Items[I].BreakAfter:=False;
+          if Pos(B.Text,'（【《「『')>0 then Items[I].BreakAfter:=False;
+        end;
       end;
     end;
+    { Store candidate widths first. Materialize only the fragments needed
+      on the chosen lines or shaped separately by the selected engine. }
+    function OfferHyphens(Automatic:Boolean):Boolean;
+    var Expanded:TTeXInlineItems; Item:TTeXInlineItem; Word:TDraftBox; Points:THyphenPoints;
+        I,J,K,N,Code,LastLig:Integer; Position,Used,Dash,Correction:Double;
+        Classic,AfterGlue,Literal:Boolean; Rules:THyphenExceptions; Kind:TTeXPenaltyKind;
+      function Breaks:THyphenPoints;
+      begin
+        Result:=nil;
+        if not Word.TextRun.Valid or (Word.Shape<>0) or (Word.Text='') or (Word.CharCount>=0)
+           or Word.TextMonospaced or Word.NoHyphenation or Word.Nonbreaking or Word.Cached then Exit;
+        Literal:=HasDashes and (Pos('-',Word.Text)>0);
+        if Literal then begin
+          Kind:=lpExplicit;
+          if TextAlign.Penalties[Kind]<10000 then Result:=ExplicitHyphens(Word.Text);
+        end else if Automatic and AfterGlue and ((I=0) or not Items[I-1].Flagged)
+           and ((I=High(Items)) or (Items[I+1].BreakWidth=0))
+           and ((TextAlign.Penalties[lpUpperCase]>0) or not (Word.Text[1] in ['A'..'Z'])) then begin
+          Kind:=lpHyphen;
+          Result:=TeXHyphenPoints(Word.Text,TextAlign.Penalties[lpLeftMin],TextAlign.Penalties[lpRightMin],Rules);
+        end;
+      end;
+    begin
+      Result:=False;
+      Automatic:=Automatic and (TextAlign.Mode=paJustified) and (Xe or (TextAlign.Penalties[lpHyphen]<10000));
+      if not Automatic and not HasDashes then Exit;
+      Rules:=nil; if Macros<>nil then Rules:=Macros.Hyphenation;
+      Classic:=not Xe and (TeXEngine<>'lualatex');
+      { TeX and XeTeX look ahead from interword glue. LuaTeX also
+        considers the first word of the paragraph. }
+      AfterGlue:=TeXEngine='lualatex'; N:=0; Expanded:=nil;
+      for I:=0 to High(Items) do begin
+        Word:=TDraftBox(FRoot.Children[LineStart+I]);
+        Item:=Items[I]; AfterGlue:=AfterGlue or Item.Glue;
+        Points:=Breaks;
+        if Points<>nil then begin
+          if Expanded=nil then begin
+            SetLength(Expanded,Length(Items)+Max(16,Length(Items) div 2)); N:=I;
+            if I>0 then Move(Items[0],Expanded[0],I*SizeOf(Item));
+          end;
+          if N+Length(Points)+Length(Items)-I>Length(Expanded) then
+            SetLength(Expanded,Max(Length(Expanded)*2,N+Length(Points)+Length(Items)-I));
+          Dash:=0;
+          if not Literal then begin
+            Code:=TextGlyph(Word,45);
+            if Code>=0 then Dash:=TeXGlyphMetrics[Code].Advance*Word.TextEm
+            else Dash:=TeXFontMetric('cmr10').Chars[45].Width*Word.TextEm;
+            if UnicodeText then Dash:=Scaled(Dash);
+          end;
+          Used:=0; K:=0; LastLig:=-1;
+          for J in Points do begin
+            while (K<High(Word.TextRun.Glyphs)) and (Word.TextRun.Glyphs[K+1].First<=J) do Inc(K);
+            if K>High(Word.TextRun.Glyphs) then Break;
+            Correction:=0;
+            with Word.TextRun.Glyphs[K] do
+              if First=J then begin
+                Position:=X*Word.TextEm;
+                if (K>0) and not Literal then Correction:=-Word.TextRun.Glyphs[K-1].Kern*Word.TextEm;
+              end else begin
+                { A classic ligature can contain one discretionary. Its two
+                  alternatives have independent widths, not equal fractions. }
+                if Literal or (Classic and (LastLig=K)) then Continue;
+                LastLig:=K;
+                Position:=(Word.TextRun.Width-ShapeWord(Word,Copy(Word.Text,J+1,MaxInt)).Width)*Word.TextEm;
+                Correction:=ShapeWord(Word,Copy(Word.Text,1,J)).Width*Word.TextEm-Position;
+              end;
+            Expanded[N].Width:=Position-Used; Expanded[N].BreakWidth:=Dash;
+            { XeTeX shapes fragments separately even on unbroken lines. }
+            if Xe then begin
+              Expanded[N].Width:=Scaled(Expanded[N].Width+Correction);
+              Expanded[N].Separate:=Correction<>0;
+            end else Expanded[N].BreakWidth:=Dash+Correction;
+            Expanded[N].BreakAfter:=True; Expanded[N].Flagged:=True;
+            Expanded[N].Penalty:=TextAlign.Penalties[Kind]; Expanded[N].SplitAt:=J;
+            Inc(N); Used:=Position;
+          end;
+          if Xe then Item.Width:=Scaled(Word.LineAdvance-Used)
+          else Item.Width:=Item.Width-Used;
+        end;
+        if Expanded<>nil then begin Expanded[N]:=Item; Inc(N); end;
+      end;
+      if Expanded=nil then Exit;
+      SetLength(Expanded,N); Items:=Expanded; Result:=True;
+    end;
+    procedure SplitWords;
+    var I,J,Start,Cut,Removed,At:Integer; Prefix,Word:TDraftBox; Tail:TNodeChildren;
+    begin
+      Removed:=0; Start:=0; At:=0;
+      Tail:=Default(TNodeChildren);
+      try
+        for I:=0 to High(Lines) do with Lines[I] do begin
+          J:=First;
+          Dec(First,Removed); Dec(ContentFirst,Removed);
+          while J<Finish do begin
+            if Items[J].SplitAt=0 then begin
+              Start:=0;
+              if Tail.Count>0 then begin Tail.Transfer(At,FRoot.Children); Inc(At); end;
+            end else if (J+1<Finish) and not Items[J].Separate then Inc(Removed)
+            else begin
+              { Rebuild only the affected tail in one pass. Inserting each
+                prefix into the original list moves the same pointers repeatedly. }
+              if Tail.Count=0 then Tail:=FRoot.Children.SplitOff(LineStart+J-Removed);
+              Word:=TDraftBox(Tail[At]);
+              Cut:=Items[J].SplitAt-Start; Start:=Items[J].SplitAt;
+              Prefix:=TDraftBox.Create;
+              try
+                Prefix.ID:=Word.ID; Prefix.Size:=Word.Size; Prefix.FirstChar:=Word.FirstChar;
+                Prefix.Text:=UTF8Copy(Word.Text,1,Cut);
+                Prefix.Color:=Word.Color; Prefix.FontName:=Word.FontName; Prefix.FontStyle:=Word.FontStyle;
+                Prefix.TextFont:=Word.TextFont; Prefix.TextOutlineFont:=Word.TextOutlineFont;
+                Prefix.PixelHeight:=Word.PixelHeight; Prefix.TextFeatures:=Word.TextFeatures;
+                Prefix.TextEm:=Word.TextEm; Prefix.H:=Word.H; Prefix.Baseline:=Word.Baseline;
+                Prefix.BreakAfter:=True; Prefix.HyphenWidth:=Items[J].BreakWidth;
+                ShapeTextBox(Prefix);
+                FRoot.Children.Add(Prefix); Prefix:=nil;
+              finally Prefix.Free; end;
+              Inc(Word.FirstChar,Cut); UTF8Delete(Word.Text,1,Cut);
+              Word.ReusableWord:=False; ShapeTextBox(Word);
+              if (Word.ItalicKern<>0) and (Word.TextEm>0) then begin
+                Word.TextRun.Width+=Word.ItalicKern/Word.TextEm;
+                Word.W:=Round(Word.TextRun.Width*Word.TextEm);
+              end;
+            end;
+            Inc(J);
+          end;
+          Dec(Finish,Removed); Dec(ContentFinish,Removed);
+        end;
+      finally Tail.Clear; end;
+      BuildItems;
     end;
     procedure FindLines;
-    var FullWidth,Count,First,K,L:Integer; Tail:TTeXLines;
+    var FullWidth,NarrowLines,Special,K:Integer; Extra:Double; HasPoints:Boolean; Original:TTeXInlineItems;
     begin
       FullWidth:=Max(1,Width-20-LeftIndent-RightIndent-HeadingHang); NarrowLines:=0;
       if (WrapBottom>Y) and (WrapLeft+WrapRight>0) then
         NarrowLines:=Ceil((WrapBottom-Y)/Max(1,MeasureEm(FontSize)*1.2));
-      Lines:=BreakTeXLines(Items,Max(1,FullWidth-Ord(NarrowLines>0)*(WrapLeft+WrapRight)),TextAlign<>0,HeadingHang);
-      if (NarrowLines>0) and (Length(Lines)>NarrowLines) then begin
-        First:=Lines[NarrowLines].First; Tail:=BreakTeXLines(Copy(Items,First,Length(Items)-First),FullWidth,TextAlign<>0);
-        Count:=NarrowLines; SetLength(Lines,Count+Length(Tail));
-        for K:=0 to High(Tail) do begin L:=Count+K; Lines[L]:=Tail[K]; Inc(Lines[L].First,First); Inc(Lines[L].Finish,First); end;
+      Special:=High(Shape.Lines);
+      if (Shape.Lines=nil) and (Shape.HangIndent<>0) then Special:=Min(MaxInt,Abs(Int64(Shape.HangAfter)));
+      if (Shape.Lines<>nil) or (Shape.HangIndent<>0) or (NarrowLines>0) then begin
+        SetLength(Measures,Min(Length(Items),Max(Special-ParagraphLines,NarrowLines)+Int64(1)));
+        for K:=0 to High(Measures) do begin
+          Measures[K]:=LineMeasure(Shape,ParagraphLines+K,FullWidth,SkipHeight);
+          if K<NarrowLines then begin
+            Measures[K].Width:=Max(1,Measures[K].Width-WrapLeft-WrapRight);
+            Measures[K].Indent:=Measures[K].Indent+WrapLeft;
+          end;
+        end;
       end;
+      Original:=Items; HasPoints:=OfferHyphens(False);
+      Lines:=BreakTeXLines(Items,FullWidth,Skips,HeadingHang,Measures,@TextAlign.Penalties,0,bpPreliminary);
+      if Lines=nil then begin
+        Items:=Original; Original:=nil;
+        HasPoints:=OfferHyphens(True);
+        Extra:=FTextStyle.Lengths.Width[llEmergencyStretch]*SkipHeight;
+        Lines:=BreakTeXLines(Items,FullWidth,Skips,HeadingHang,Measures,@TextAlign.Penalties,Extra,bpHyphenated);
+      end;
+      if HasPoints then SplitWords;
     end;
   begin
+    SkipHeight:=FPointPixels; UnitPixels:=Max(1e-9,FPointPixels/65536);
+    UnicodeText:=FTextStyle.Encoding='TU'; Xe:=TeXEngine='xelatex';
+    Skips:=ParagraphSkips(TextAlign,SkipHeight);
     BuildItems; FindLines;
-    NeedHyphens:=False;
-    for I:=0 to High(Lines) do if (Lines[I].Ratio>1.26) or (Lines[I].Ratio< -0.99) then NeedHyphens:=True;
-    if NeedHyphens and (TextAlign=0) then begin
-      for Index:=FRoot.Children.Count-1 downto LineStart do begin
-        B:=TDraftBox(FRoot.Children[Index]); if not B.TextRun.Valid or (B.Shape<>0) or B.NoHyphenation then Continue;
-        Points:=TeXHyphenPoints(B.Text); if Length(Points)=0 then Continue;
-        WordText:=B.Text; OldFont:=FDefaultFont; OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight;
-        FDefaultFont:=B.FontName; FDefaultStyle:=B.FontStyle; FDefaultHeight:=B.PixelHeight;
-        FRoot.Children.Extract(B); P:=0; HyphenGlyph:=TextGlyph(B,45);
-        try
-          for J:=0 to Length(Points) do begin
-            K:=Length(WordText); if J<Length(Points) then K:=Points[J];
-            Part:=Leaf(Copy(WordText,P+1,K-P),B.ID,B.Size,B.FirstChar+P);
-            Part.TextFont:=B.TextFont; Part.TextOutlineFont:=B.TextOutlineFont; Part.TextEm:=B.TextEm;
-            Part.TextFeatures:=B.TextFeatures; ShapeTextBox(Part);
-            if J<Length(Points) then begin
-              Part.BreakAfter:=True;
-              if HyphenGlyph>=0 then Part.HyphenWidth:=TeXGlyphMetrics[HyphenGlyph].Advance*B.TextEm
-              else Part.HyphenWidth:=TeXFontMetric('cmr10').Chars[45].Width*B.TextEm;
-            end;
-            FRoot.Children.Insert(Index+J,Part); P:=K;
-          end;
-        finally B.Free; FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; end;
-      end;
-      BuildItems; FindLines;
-    end;
-    SkipHeight:=MeasureEm(FMathBaseSize)/MathFontPoints(0); LineStyle:=ParagraphLineStyle;
-    if FHeadingSize>0 then LineStyle:=FTextStyle;
-    { TeX packages the paragraph after local text-command groups have closed.
-      A forced line break inside such a group does not change its baseline glue. }
+    if FVerticalBox and (Lines<>nil) then FRoot.W:=Max(FRoot.W,Width-20);
+    { TeX uses the baseline parameters in effect when the paragraph ends. }
+    Spacing:=TextInterlineSpacing(FTextStyle,SkipHeight);
+    TrackText:=PageLayout and (EnvironmentDepth=0) and not FInHeading;
     for I:=0 to High(Lines) do begin
-      Start:=Lines[I].First; Finish:=Lines[I].Finish;
-      while (Start<Finish) and Items[Start].Glue and not Items[Start].KeepGlue and
-        ((Start>0) or (Items[Start].StretchOrder=0)) do Inc(Start);
-      while (Finish>Start) and Items[Finish-1].Glue and not Items[Finish-1].KeepGlue do Dec(Finish);
+      Start:=Lines[I].ContentFirst; Finish:=Lines[I].ContentFinish;
       AboveLine:=0; Depth:=0;
       for J:=Start to Finish-1 do begin
         B:=TDraftBox(FRoot.Children[LineStart+J]); AboveLine:=Max(AboveLine,B.Baseline-InkTop(B)); Depth:=Max(Depth,InkBottom(B)-B.Baseline);
       end;
       Base:=Y+AboveLine;
-      if PreviousBaseline>=0 then begin
-        Base:=PreviousBaseline+Round(TextBaselineDistance(LineStyle,PreviousDepth/SkipHeight,AboveLine/SkipHeight)*SkipHeight);
+      if PreviousBaseline>=0 then
+        Base:=PreviousBaseline+Round(PreviousDepth+AboveLine+InterlineGlue(Spacing,PreviousDepth,AboveLine));
+      if TrackText and (Finish>Start) then begin
+        if FFirstTextBox<0 then begin
+          FFirstTextBox:=LineStart+Start; FTextEdges.Spacing:=Spacing;
+          FTextEdges.StartsText:=True; FTextEdges.SuppressBefore:=SuppressInterline;
+        end;
+        FLastTextBox:=LineStart+Finish-1; FTextEdges.EndDepth:=Depth;
       end;
-      Offset:=10+LeftIndent; if I<NarrowLines then Inc(Offset,WrapLeft);
+      Offset:=10+LeftIndent;
       if I>0 then Inc(Offset,HeadingHang); Ratio:=Lines[I].Ratio;
-      ExactOffset:=Offset;
+      ExactOffset:=Offset+GlueAdvance(Skips[psLeft],Lines[I]); Gap:=0;
+      if Measures<>nil then ExactOffset:=ExactOffset+Measures[Min(I,High(Measures))].Indent;
       for J:=Lines[I].First to Lines[I].Finish-1 do begin
         B:=TDraftBox(FRoot.Children[LineStart+J]); B.Hyphenated:=False; B.X:=Round(ExactOffset); B.Y:=Base-B.Baseline;
+        if (J=Start) and (J+1<Finish) and B.Nonbreaking and (B.ID<0) and (B.H=0) then
+          { The anonymous paragraph indent belongs to the first text box's line. }
+          B.Y:=Base-TDraftBox(FRoot.Children[LineStart+J+1]).Baseline;
+        if B.VerticalAdjustment and (B.Children.Count>0) then
+          TDraftBox(B.Children[0]).Y:=Depth+Gap+Min(0,B.BreakGap);
+        Inc(Gap,B.BreakGap);
         if Items[J].Glue then begin
           Advance:=0;
           if (J>=Start) and (J<Finish) then begin
             Advance:=Items[J].Width;
-            if (Ratio>0) and (Items[J].StretchOrder=Lines[I].GlueOrder) then Advance:=Advance+Ratio*Items[J].Stretch
-            else if (Ratio<0) and (Items[J].ShrinkOrder=Lines[I].GlueOrder) then Advance:=Advance+Ratio*Items[J].Shrink;
+            if Lines[I].Shrinking then begin
+              if Items[J].ShrinkOrder=Lines[I].GlueOrder then Advance:=Advance+Ratio*Items[J].Shrink;
+            end else if Items[J].StretchOrder=Lines[I].GlueOrder then Advance:=Advance+Ratio*Items[J].Stretch;
           end;
-          if Lines[I].GlueOrder=0 then Advance:=Max(0,Advance);
           B.W:=Round(ExactOffset+Advance)-Round(ExactOffset);
           for K:=1 to High(B.Stops) do B.Stops[K]:=B.W;
         end else begin
-          Advance:=B.W;
-          if (Lines[I].GlueOrder=0) and (Length(B.MathGlues)>0) and ((B.GlueStretch>0) or (B.GlueShrink>0)) then begin
-            if Ratio>0 then Advance:=Advance+Ratio*B.GlueStretch else Advance:=Advance+Ratio*B.GlueShrink;
+          Advance:=Items[J].Width;
+          if (Lines[I].GlueOrder=goNormal) and (Length(B.MathGlues)>0) and ((B.GlueStretch>0) or (B.GlueShrink>0)) then begin
+            if Lines[I].Shrinking then Advance:=Advance+Ratio*B.GlueShrink else Advance:=Advance+Ratio*B.GlueStretch;
             for K:=0 to B.Children.Count-1 do begin
               Part:=TDraftBox(B.Children[K]);
               Part.X:=Round(ExactOffset+Part.X+MathGlueShift(K))-B.X;
@@ -3274,47 +4456,83 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         end;
         { TeX accumulates glue before rounding device coordinates. Rounding
           each individual CJK gap can move the last word by many pixels. }
-        ExactOffset:=ExactOffset+Advance; Offset:=Round(ExactOffset);
+        ExactOffset:=ExactOffset+Advance;
       end;
-      if Lines[I].Hyphenated and (Finish>Start) then begin B:=TDraftBox(FRoot.Children[LineStart+Finish-1]); B.Hyphenated:=True; Inc(Offset,Round(B.HyphenWidth)); end;
-      if TextAlign in [1,2] then begin
-        Shift:=Max(0,Width-10-RightIndent-Ord(I<NarrowLines)*WrapRight-Offset); if TextAlign=1 then Shift:=Shift div 2;
-        for J:=Lines[I].First to Lines[I].Finish-1 do Inc(TDraftBox(FRoot.Children[LineStart+J]).X,Shift);
+      if Lines[I].Hyphenated and (Finish>Start) then TDraftBox(FRoot.Children[LineStart+Finish-1]).Hyphenated:=True;
+      if Lines[I].Finish>Lines[I].First then begin
+        B:=TDraftBox(FRoot.Children[LineStart+Lines[I].Finish-1]);
+        if I<High(Lines) then begin
+          Penalty:=TextAlign.Penalties[ppInterline];
+          if I=0 then Inc(Penalty,TextAlign.Penalties[ppClub]);
+          if I=High(Lines)-1 then Inc(Penalty,TextAlign.Penalties[ppWidow]);
+          if Items[Lines[I].Finish-1].Flagged then Inc(Penalty,TextAlign.Penalties[ppBroken]);
+          B.PagePenalty:=EnsureRange(Penalty,-10000,10000);
+        end;
       end;
-      PreviousBaseline:=Base; PreviousDepth:=Depth; Y:=Base+Depth;
+      PreviousBaseline:=Base+Gap; PreviousDepth:=Depth; Y:=PreviousBaseline+Depth;
+      if Finish>Start then begin
+        SuppressInterline:=False;
+        if TrackText then FLastTextBottom:=Y-10;
+      end;
     end;
+    Inc(ParagraphLines,Length(Lines));
     if DescriptionFlow then begin Inc(LeftIndent,HeadingHang); HeadingHang:=0; end;
     X:=10+LeftIndent; LineStart:=FRoot.Children.Count; Above:=0; Below:=0; LineBaseline:=-1; LastWasSpace:=True;
   end;
-  procedure NewLine;
-  var I,Shift,EndX:Integer; B:TDraftBox; Em:Double;
+  procedure ResetShape;
+  begin
+    Shape:=Default(TParagraphShape); Shape.HangAfter:=1; ParagraphLines:=0;
+  end;
+  procedure NewLine(EndsParagraph:Boolean=True);
+  var I,Shift,EndX,Gap,FirstBox:Integer; B:TDraftBox; Em:Double;
+    procedure RecordContribution;
+    var J:Integer;
+    begin
+      if not TrackPageTimes then Exit;
+      J:=Length(FPageContributions); SetLength(FPageContributions,J+1);
+      FPageContributions[J].First:=FirstBox; FPageContributions[J].After:=FRoot.Children.Count;
+      FPageContributions[J].SourceOffset:=PageSourceCursor;
+    end;
   begin
     AnchorLine:=-1; ExplicitHorizontal:=False;
-    if LineStart=FRoot.Children.Count then Exit;
-    VerticalGlue:=0;
-    if ((FLayout=nil) or Reflow) and not (TableCellLayout or CaptionFlow or HboxLayout) then begin NativeLines; Exit; end;
+    if EndsParagraph then begin ParagraphOpen:=False; SpaceFactor:=1000; end;
+    if LineStart=FRoot.Children.Count then begin
+      if EndsParagraph then ResetShape;
+      Exit;
+    end;
+    VerticalGlue:=0; FirstBox:=LineStart;
+    if ((FLayout=nil) or Reflow) and not (TableCellLayout or CaptionFlow or HboxLayout) then begin
+      NativeLines; if EndsParagraph then ResetShape; RecordContribution; Exit;
+    end;
     if LineBaseline>=0 then LineBaseline:=Max(LineBaseline,Y+Above);
-    for I:=LineStart to FRoot.Children.Count-1 do
-    begin B:=TDraftBox(FRoot.Children[I]); if LineBaseline>=0 then B.Y:=LineBaseline-B.Baseline else B.Y:=Y+Above-B.Baseline; end;
-    if TextAlign in [1,2] then begin
+    Gap:=0;
+    for I:=LineStart to FRoot.Children.Count-1 do begin
+      B:=TDraftBox(FRoot.Children[I]);
+      if LineBaseline>=0 then B.Y:=LineBaseline-B.Baseline else B.Y:=Y+Above-B.Baseline;
+      if B.VerticalAdjustment and (B.Children.Count>0) then
+        TDraftBox(B.Children[0]).Y:=Below+Gap+Min(0,B.BreakGap);
+      Inc(Gap,B.BreakGap);
+    end;
+    if not HboxLayout and (TextAlign.Mode in [paCentered,paRaggedLeft]) then begin
       EndX:=0;
       for I:=LineStart to FRoot.Children.Count-1 do begin B:=TDraftBox(FRoot.Children[I]); EndX:=Max(EndX,B.X+B.W); end;
-      Shift:=Max(0,Width-10-EndX); if TextAlign=1 then Shift:=Shift div 2;
-      for I:=LineStart to FRoot.Children.Count-1 do begin B:=TDraftBox(FRoot.Children[I]); Inc(B.X,Shift); end;
+      Shift:=Max(0,Width-10-EndX); if TextAlign.Mode=paCentered then Shift:=Shift div 2;
+      FRoot.OffsetChildren(Shift,0,LineStart);
     end;
     if LineBaseline>=0 then Y:=LineBaseline-Above;
     if CaptionFlow or HboxLayout then Inc(Y,Above+Below)
     else if TableCellLayout then begin
-      if DocumentFontSize=11 then Shift:=Round(MeasureEm(FontSize)*13.6/11)
-      else if DocumentFontSize=12 then Shift:=Round(MeasureEm(FontSize)*14.5/12)
-      else Shift:=Round(MeasureEm(FontSize)*1.2);
+      Shift:=Round(FPointPixels*ClassBaseline(DocumentFontSize));
       Inc(Y,Max(Shift,Above+Below));
     end else begin
-      Em:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
+      Em:=FPointPixels;
       Inc(Y,Round(TextBaselineDistance(ParagraphLineStyle,Below/Em,Above/Em)*Em));
     end;
+    Inc(Y,Gap);
     X:=10+LeftIndent; LineStart:=FRoot.Children.Count;
     Above:=0; Below:=0; LineBaseline:=-1; LastWasSpace:=not HboxLayout;
+    if EndsParagraph then ResetShape else Inc(ParagraphLines);
+    RecordContribution;
   end;
   procedure EndDisplay;
   begin
@@ -3331,33 +4549,68 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     if PreviousBaseline>=0 then Inc(PreviousBaseline,Extra);
     VerticalGlue:=Max(VerticalGlue,Pixels);
   end;
-  function EnvironmentSkip(N:TMathNode):Integer;
+  procedure ParagraphBreak;
+  begin
+    NewLine; IndentPending:=True;
+    if ListParagraph.Gap>0 then VerticalSkip(ListParagraph.Gap);
+  end;
+  function EnvironmentSkip(N:TMathNode; ItemGap:PDouble=nil; ParGap:PDouble=nil):Integer;
   var Top,Between:Double; P,Q,Breaks:Integer; VerticalStart:Boolean;
   begin
-    TextListSpacing(FTextStyle,ListDepth,Directory,Top,Between);
+    TextListSpacing(FTextStyle,ListDepth,Directory,Top,Between,ItemGap,ParGap);
+    if N.PreviewOrigin<>nil then N:=N.PreviewOrigin;
     P:=MathSourceOffset(N)-Length(N.Prefix)-SourceBase; Breaks:=0;
     while (P>0) and (P<=Length(FSource)) and (FSource[P] in [' ',#9,#10,#13]) do begin
       if FSource[P]=#10 then Inc(Breaks); Dec(P);
     end;
     VerticalStart:=(P=0) or (Breaks>=2);
-    if (P>0) and (FSource[P]='}') then begin
+    if (P>0) and (P<=Length(FSource)) and (FSource[P]='}') then begin
       Q:=P; while (Q>0) and not (FSource[Q] in ['{','\']) do Dec(Q);
       VerticalStart:=VerticalStart or ((Q>=5) and (Copy(FSource,Q-4,5)='\end{'));
     end;
     if VerticalStart then Top:=Top+TextListPartSkip(FTextStyle,ListDepth,Directory);
-    Result:=Round(Top*MeasureEm(FMathBaseSize)/MathFontPoints(0));
+    Result:=Round(Top*FPointPixels)+ListParagraph.Gap;
+  end;
+  procedure StartParagraph;
+  var Pixels:Integer; Gap:TDraftBox;
+  begin
+    if not Paragraph or ParagraphOpen or (EnvironmentDepth>0) or FInHeading or
+      CaptionFlow or LabelFlow or TableCellLayout or HboxLayout then Exit;
+    ParagraphOpen:=True;
+    SuppressNextIndent:=False;
+    { TeX's new_graf adds parskip before the first horizontal item. }
+    if (PageLayout or HadParagraph) and (FTextStyle.Lengths.Width[llParSkip]<>0) then begin
+      Pixels:=Round(FTextStyle.Lengths.Width[llParSkip]*FPointPixels);
+      if Pixels<>0 then begin
+        if PageLayout then begin
+          Gap:=TDraftBox.Create; Gap.Y:=Y; Gap.VerticalAdjustment:=True; Gap.BreakGap:=Pixels;
+          FRoot.Children.Insert(LineStart,Gap); Inc(LineStart);
+        end;
+        Inc(Y,Pixels);
+        if PreviousBaseline>=0 then Inc(PreviousBaseline,Pixels);
+      end;
+    end;
+    HadParagraph:=True;
   end;
   procedure Append(B:TDraftBox);
-  var Desired,FitWidth,EndChar,RightEdge,I:Integer; Last,Glue:TDraftBox; LeftCJK,RightCJK:Boolean;
+  var Desired,FitWidth,EndChar,RightEdge,I:Integer; Last,Glue:TDraftBox; LeftCJK,RightCJK,SkipIndent,Blank:Boolean;
   begin
-    if RunInPending and ((Trim(B.Text)<>'') or (B.Children.Count>0) or (B.Shape<>0)) then RunInPending:=False;
-    if IndentPending and (((B.Text<>'') and (Trim(B.Text)<>'')) or (B.Children.Count>0) or
+    Blank:=(B.Text='') or (B.Text=' ') or (Trim(B.Text)='');
+    SkipIndent:=SuppressNextIndent and not ParagraphOpen;
+    if not ParagraphOpen and not (B.LinePenalty or B.VerticalAdjustment or B.VerticalAnchor) and
+      ((B.W<>0) or (B.Text<>'') or (B.Children.Count>0) or ((B.Shape<>0) and (B.H>0))) then StartParagraph;
+    if RunInPending and (not Blank or (B.Children.Count>0) or (B.Shape<>0)) then RunInPending:=False;
+    if IndentPending and (not Blank or (B.Children.Count>0) or
        ((B.W>0) and (B.Shape in [8,11]))) then begin
-      IndentPending:=False;
-      if AutoIndent and (FHeadingSize=0) and (ListDepth=0) and (TextAlign=0) and
-         not CaptionFlow and not LabelFlow and (ParagraphIndent<>0) then begin
-        Glue:=TDraftBox.Create; Glue.W:=Round(ParagraphIndent*MeasureEm(FMathBaseSize)/MathFontPoints(0));
-        Glue.X:=X; Glue.Y:=Y; Glue.Nonbreaking:=True; Inc(X,Glue.W); FRoot.Children.Add(Glue);
+      IndentPending:=False; ParagraphIndent:=0;
+      if not SkipIndent and not FInHeading and (TextAlign.Mode=paJustified) and not CaptionFlow and not LabelFlow then begin
+        if ListDepth>0 then ParagraphIndent:=ListParagraph.Indent
+        else if AutoIndent and (UseClassIndent or FTextStyle.Lengths.IndentAssigned) then
+          ParagraphIndent:=FTextStyle.Lengths.Width[llParIndent];
+        if ParagraphIndent<>0 then begin
+          Glue:=TDraftBox.Create; Glue.W:=Round(ParagraphIndent*FPointPixels);
+          Glue.X:=X; Glue.Y:=Y; Glue.Nonbreaking:=True; Inc(X,Glue.W); FRoot.Children.Add(Glue);
+        end;
       end;
     end;
     if ((FLayout=nil) or Reflow) and not (CaptionFlow or LabelFlow or TableCellLayout) and
@@ -3365,7 +4618,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       Last:=TDraftBox(FRoot.Children.Last); LeftCJK:=CJKLetter(Last); RightCJK:=CJKLetter(B);
       if (LeftCJK or RightCJK) and ((Last.Text<>'') or Last.InlineFlow) and
          ((B.Text<>'') or B.InlineFlow) and ((Last.Text='') or (Trim(Last.Text)<>'')) and
-         ((B.Text='') or (Trim(B.Text)<>'')) and
+         ((B.Text='') or not Blank) and
          ((B.Text='') or (Pos(UTF8Copy(B.Text,1,1),',.;:!?)]}，。！？、：；）》】」』')=0)) and
          ((Last.Text='') or (Pos(UTF8Copy(Last.Text,UTF8Length(Last.Text),1),'([{（【《「『')=0)) then begin
         if LeftCJK and RightCJK then begin
@@ -3380,31 +4633,32 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     if CaptionFlow or LabelFlow or TableCellLayout then B.Anchored:=False;
     if B.Anchored and not Reflow then
     begin
-      Desired:=B.Anchor.Top+B.Baseline+AnchorShift;
-      if (AnchorLine>=0) and (B.Anchor.Top+B.Baseline>AnchorLine+Max(5,B.H div 2)) then
-      NewLine;
+      Desired:=B.Art.Anchor.Top+B.Baseline+AnchorShift;
+      if (AnchorLine>=0) and (B.Art.Anchor.Top+B.Baseline>AnchorLine+Max(5,B.H div 2)) then
+      NewLine(False);
       if LineBaseline<0 then begin LineBaseline:=Max(Y+B.Baseline,Desired); Y:=LineBaseline-B.Baseline; end;
       if (FLayout<>nil) and (FSource<>FLayout.Source) and not B.Cached then Reflow:=True;
       if (AlignDepth=0) and ((LineStart=FRoot.Children.Count) or (not Reflow and not B.InlineFlow)) then
-        X:=Max(X,B.Anchor.Left);
-      AnchorLine:=B.Anchor.Top+B.Baseline;
+        X:=Max(X,B.Art.Anchor.Left);
+      AnchorLine:=B.Art.Anchor.Top+B.Baseline;
     end;
-    FitWidth:=B.W; EndChar:=UTF8Length(TrimRight(B.Text));
-    if (EndChar<UTF8Length(B.Text)) and (EndChar<Length(B.Stops)) then FitWidth:=B.Stops[EndChar];
-    RightEdge:=Width-10;
-    if (FLayout<>nil) and (Length(FLayout.Anchors)>0) then RightEdge:=Width;
-    if not (LabelFlow or HboxLayout) and (((FLayout<>nil) and not Reflow) or TableCellLayout or CaptionFlow) and (X>10) and (X+FitWidth>RightEdge) then
-    begin
-      NewLine;
-      if B.Anchored and not Reflow then
-      begin
-        AnchorShift:=Max(AnchorShift,Y+B.Baseline-B.Anchor.Top-B.Baseline);
-        LineBaseline:=B.Anchor.Top+B.Baseline+AnchorShift;
+    if not (LabelFlow or HboxLayout) and (((FLayout<>nil) and not Reflow) or TableCellLayout or CaptionFlow) and (X>10) then begin
+      FitWidth:=B.W; EndChar:=UTF8Length(TrimRight(B.Text));
+      if (EndChar<UTF8Length(B.Text)) and (EndChar<Length(B.Stops)) then FitWidth:=B.Stops[EndChar];
+      RightEdge:=Width-10;
+      if (FLayout<>nil) and (Length(FLayout.Anchors)>0) then RightEdge:=Width;
+      if X+FitWidth>RightEdge then begin
+        NewLine(False);
+        if B.Anchored and not Reflow then begin
+          AnchorShift:=Max(AnchorShift,Y+B.Baseline-B.Art.Anchor.Top-B.Baseline);
+          LineBaseline:=B.Art.Anchor.Top+B.Baseline+AnchorShift;
+        end;
       end;
     end;
-    if not HboxLayout and (X=10) and (Trim(B.Text)='') and (B.Text<>'') then begin B.W:=0; B.Text:=''; for I:=0 to High(B.Stops) do B.Stops[I]:=0; end;
-    if (B.Text<>'') and (Trim(B.Text)='') and LastWasSpace then
-    begin B.W:=0; for I:=0 to High(B.Stops) do B.Stops[I]:=0; end;
+    if Blank and (B.Text<>'') and (LastWasSpace or (not HboxLayout and (X=10))) then begin
+      if not HboxLayout and (X=10) then B.Text:='';
+      B.W:=0; for I:=0 to High(B.Stops) do B.Stops[I]:=0;
+    end;
     if B.Text<>'' then LastWasSpace:=B.Text[Length(B.Text)] in [' ',#9,#10,#13]
     else if (B.Children.Count>0) or (B.W>0) or B.Cached then LastWasSpace:=False;
     B.X:=X; Inc(X,B.W);
@@ -3418,6 +4672,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     if (LineStart=FRoot.Children.Count) and (LineStart>0) then begin
       Last:=TDraftBox(FRoot.Children.Last);
       if not (Last.Shape in [9,10]) and not AfterDisplay then begin
+        B.VerticalAnchor:=True;
         B.X:=Last.X+Last.W; B.Y:=Last.Y+Last.Baseline-B.Baseline;
         FRoot.Children.Add(B); LineStart:=FRoot.Children.Count; Exit;
       end;
@@ -3425,27 +4680,30 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     Append(B);
   end;
   procedure AppendInlineFormula(Box:TDraftBox);
-  var I,J,K,GlueIndex,ChildStart,ChildEnd,LeadingChild,Start,Finish,Leading,Above,Depth:Integer; Part,Child,Glue:TDraftBox;
+  var I,J,K,GlueIndex,ChildStart,ChildEnd,StopChild,LeadingChild,Start,Finish,Leading,Above,Depth:Integer;
+      Part,Child,Glue:TDraftBox; GlueBoundary:Boolean;
   begin
     if ((FLayout<>nil) and not Reflow) or CaptionFlow or TableCellLayout or
        (Box.Shape<>0) or ((Length(Box.MathBreaks)=0) and (Length(Box.MathGlues)=0)) then begin Append(Box); Exit; end;
     Start:=0; GlueIndex:=0; ChildEnd:=0;
     try
       for I:=0 to Length(Box.MathBreaks) do begin
-        Finish:=Box.W; if I<Length(Box.MathBreaks) then Finish:=Box.MathBreaks[I].Offset;
+        Finish:=Box.W; StopChild:=Box.Children.Count; GlueBoundary:=False;
+        if I<Length(Box.MathBreaks) then begin
+          Finish:=Box.MathBreaks[I].Offset; StopChild:=Box.MathBreaks[I].Child;
+          GlueBoundary:=Box.MathBreaks[I].Glue;
+        end;
         Part:=TDraftBox.Create; Part.ID:=Box.ID; Part.Size:=Box.Size; Part.InlineFlow:=True;
         Leading:=Finish; Above:=0; Depth:=0; ChildStart:=ChildEnd; LeadingChild:=ChildEnd;
-        while Box.Children.Count>0 do begin
-          Child:=TDraftBox(Box.Children[0]);
-          if (I<Length(Box.MathBreaks)) and ((Child.X>Finish) or ((Child.X=Finish) and (Child.W>0))) then Break;
-          Box.Children.Extract(Child); Part.Children.Add(Child);
+        while ChildEnd<StopChild do begin
+          Child:=TDraftBox(Box.Children.Transfer(ChildEnd,Part.Children));
           if (Child.W>0) and (Child.X<=Leading) then begin Leading:=Child.X; LeadingChild:=ChildEnd; end;
           Inc(ChildEnd);
           Dec(Child.Y,Box.Baseline);
           Above:=Max(Above,-Child.Y-InkTop(Child)); Depth:=Max(Depth,Child.Y+InkBottom(Child));
         end;
         if I=0 then Leading:=Start;
-        if Leading>Start then begin
+        if Leading<>Start then begin
           { Math glue following a break penalty is discarded at the start
             of the next line, just like TeX's post_line_break routine. }
           Glue:=TDraftBox.Create; Glue.W:=Leading-Start; Glue.Size:=Box.Size;
@@ -3457,7 +4715,8 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
           end;
           Append(Glue);
         end;
-        while (GlueIndex<Length(Box.MathGlues)) and (Box.MathGlues[GlueIndex].Child<ChildEnd) do begin
+        while (GlueIndex<Length(Box.MathGlues)) and ((I=Length(Box.MathBreaks)) or
+              (Box.MathGlues[GlueIndex].Child<ChildEnd)) do begin
           K:=Length(Part.MathGlues); SetLength(Part.MathGlues,K+1);
           Part.MathGlues[K].Offset:=Box.MathGlues[GlueIndex].Offset-Leading;
           Part.MathGlues[K].Child:=Box.MathGlues[GlueIndex].Child-ChildStart;
@@ -3474,11 +4733,77 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
           if Child.W=0 then Child.X:=Max(0,Child.X);
           Inc(Child.Y,Above);
         end;
-        Part.BreakAfter:=I<Length(Box.MathBreaks);
-        if Part.BreakAfter then Part.BreakPenalty:=Box.MathBreaks[I].Penalty;
-        Append(Part); Start:=Finish;
+        Part.BreakAfter:=(I<Length(Box.MathBreaks)) and not GlueBoundary;
+        if Part.BreakAfter then
+          case Box.MathBreaks[I].Penalty of
+            700:Part.BreakPenalty:=TextAlign.Penalties[lpBinOp];
+            500:Part.BreakPenalty:=TextAlign.Penalties[lpRel];
+            else Part.BreakPenalty:=Box.MathBreaks[I].Penalty;
+          end;
+        if (Part.W<>0) or (Part.Children.Count>0) or Part.BreakAfter then Append(Part) else Part.Free;
+        Start:=Finish;
+        if GlueBoundary then begin
+          { TeX packs explicit skips with their individual orders. A skip in
+            inline math can stretch or shrink, while the break stays at the
+            preceding operator penalty. Keep its editable source field. }
+          Child:=TDraftBox(Box.Children.Take(ChildEnd)); Inc(ChildEnd);
+          Child.Nonbreaking:=True; Child.MathGlue:=True;
+          Inc(Start,Child.W); Append(Child);
+        end;
       end;
     finally Box.Free; end;
+  end;
+  { A plain word edit keeps the field tree intact. Reuse the formula pieces
+    owned by the previous paragraph, undoing only the glue adjustments made
+    by line breaking. The new paragraph computes its own lines and hit map. }
+  procedure SaveInlineRun(var Run:TInlineRun; First,ID,Size,Cost:Integer);
+  var I,J,K:Integer; B:TDraftBox;
+  begin
+    Run.First:=nil;
+    while First<FRoot.Children.Count do begin
+      B:=TDraftBox(FRoot.Children[First]);
+      if B.InlineFlow or B.MathGlue then Break;
+      Inc(First);
+    end;
+    if First=FRoot.Children.Count then Exit;
+    Run.First:=TDraftBox(FRoot.Children[First]); Run.Count:=FRoot.Children.Count-First;
+    Run.ID:=ID; Run.Size:=Size; Run.ExpansionCost:=Cost;
+    K:=Run.Count;
+    for I:=First to FRoot.Children.Count-1 do begin
+      B:=TDraftBox(FRoot.Children[I]);
+      { Explicit math skips can carry the empty text run of an insertion
+        point. Their natural width is restored with the other glue. }
+      if not (B.InlineFlow or B.MathGlue) or (B.TextRun.Valid and (B.Shape<>7)) then begin
+        Run.First:=nil; Exit;
+      end;
+      if Length(B.MathGlues)>0 then Inc(K,B.Children.Count);
+    end;
+    SetLength(Run.Natural,K); K:=0;
+    for I:=First to FRoot.Children.Count-1 do begin
+      B:=TDraftBox(FRoot.Children[I]); Run.Natural[K]:=B.W; Inc(K);
+      if Length(B.MathGlues)>0 then for J:=0 to B.Children.Count-1 do begin
+        Run.Natural[K]:=TDraftBox(B.Children[J]).X; Inc(K);
+      end;
+    end;
+  end;
+  function RestoreInlineRun(const Run:TInlineRun; ID,Size:Integer):Boolean;
+  var I,J,K:Integer; B:TDraftBox;
+  begin
+    Result:=False;
+    if (PreviousRoot=nil) or (Run.First=nil) or (Run.ID<>ID) or (Run.Size<>Size) then Exit;
+    while (NextPart<PreviousRoot.Children.Count) and (PreviousRoot.Children[NextPart]<>Run.First) do Inc(NextPart);
+    if NextPart+Run.Count>PreviousRoot.Children.Count then Exit;
+    EndDisplay; K:=0;
+    for I:=1 to Run.Count do begin
+      B:=TDraftBox(PreviousRoot.Children.Take(NextPart)); Inc(NextPart);
+      B.W:=Run.Natural[K]; Inc(K); B.PagePenalty:=0; B.Hyphenated:=False;
+      if B.MathGlue then for J:=1 to High(B.Stops) do B.Stops[J]:=B.W;
+      if Length(B.MathGlues)>0 then for J:=0 to B.Children.Count-1 do begin
+        TDraftBox(B.Children[J]).X:=Run.Natural[K]; Inc(K);
+      end;
+      Append(B);
+    end;
+    Dec(FExpansionBudget,Run.ExpansionCost); Result:=True;
   end;
   function SavedSpace(ID,DefaultWidth:Integer):Integer;
   var Index,I,J,Trailing,Distance,Best,Width:Integer; SourceText,Tail:string;
@@ -3499,13 +4824,106 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       if Distance<Best then begin Best:=Distance; Result:=Width; end;
     end;
   end;
+  procedure CorrectItalic(SkipGlue:Boolean);
+  var Last:TDraftBox; I,J,Code,Position,Shift:Integer; Extra:Double;
+  begin
+    I:=FRoot.Children.Count-1;
+    while I>=LineStart do begin
+      Last:=TDraftBox(FRoot.Children[I]);
+      if (Last.W<>0) and not (SkipGlue and (Last.Text=' ')) then Break;
+      Dec(I);
+    end;
+    if (I<LineStart) or (Last.ItalicKern<>0) or Last.Cached or Last.InlineFlow then Exit;
+    Position:=I; I:=High(Last.TextRun.Glyphs); if I<0 then Exit;
+    Code:=Last.TextRun.Glyphs[I].Code; if Code=32 then Exit;
+    Extra:=0;
+    if (FTextStyle.Encoding='TU') and (Last.TextOutlineFont<>'') then begin
+      J:=RunGlyph(Last,I);
+      if J>=0 then Extra:=TeXGlyphMetrics[J].ItalicCorrection(TeXEngine='lualatex');
+    end else if (Last.TextFont<>'') and (Code>=0) and (Code<=255) then
+      Extra:=TeXFontMetric(Last.TextFont).Chars[Code].Italic;
+    if Extra<=0 then Exit;
+    Last.ItalicKern:=Extra*Last.TextEm; Last.ReusableWord:=False;
+    Last.TextRun.Width:=Last.TextRun.Width+Extra;
+    Shift:=Round(Last.TextRun.Width*Last.TextEm)-Last.W;
+    Inc(X,Shift); Inc(Last.W,Shift);
+    while Position<FRoot.Children.Count-1 do begin
+      Inc(Position); Last:=TDraftBox(FRoot.Children[Position]); Inc(Last.X,Shift);
+    end;
+  end;
+  procedure ReadWordSkips;
+  const Names:array[Boolean] of string=('spaceskip','xspaceskip');
+  var Sentence:Boolean; P:Integer; Amount:TTeXQuantity; Space:THorizontalSpace;
+  begin
+    WordSkipRevision:=Macros.Revision;
+    for Sentence:=False to True do begin
+      P:=1; WordSkips[Sentence]:=Default(TTeXGlue);
+      if not Macros.Lengths.Resolve(Names[Sentence],'',P,Amount) then Continue;
+      SetSpaceValue(Space,Amount);
+      WordSkips[Sentence]:=GlueInPixels(GlueInPoints(Space,0,0),FPointPixels);
+    end;
+  end;
+  procedure WordGlue(Box:TDraftBox; Factor:Integer);
+  var Font:TTeXFontMetric; Extra,NaturalSpace:Double; Sentence:Boolean;
+    function SetSkip(const Skip:TTeXGlue):Boolean;
+    begin
+      Result:=(Skip.Width<>0) or (Skip.Stretch<>0) or (Skip.Shrink<>0); if not Result then Exit;
+      if Box.TextEm>0 then Box.TextRun.Width:=Skip.Width/Box.TextEm;
+      Box.W:=Round(Skip.Width); Box.GlueStretch:=Skip.Stretch; Box.GlueShrink:=Skip.Shrink;
+      Box.StretchOrder:=Skip.StretchOrder; Box.ShrinkOrder:=Skip.ShrinkOrder;
+    end;
+  begin
+    Box.WordFactor:=Factor;
+    NaturalSpace:=Box.TextRun.Width; Sentence:=Factor>=2000;
+    if (Macros<>nil) and (Macros.Lengths.Modified*[lmSpaceSkip,lmXSpaceSkip]<>[]) then begin
+      if WordSkipRevision<>Macros.Revision then ReadWordSkips;
+      if Sentence and SetSkip(WordSkips[True]) then Exit;
+      SetSkip(WordSkips[False]);
+    end;
+    if (Factor=1000) or (Factor=0) then Exit;
+    { TeX app_space scales stretch and shrink in opposite directions. }
+    if Sentence then begin
+      { OpenType derives extra space from the font, before a spaceskip override. }
+      Extra:=0;
+      if (FTextStyle.Encoding='TU') then begin
+        if not Box.TextMonospaced or (TeXEngine<>'lualatex') then Extra:=NaturalSpace/3;
+      end else if Box.TextFont<>'' then begin
+        Font:=TeXFontMetric(Box.TextFont);
+        if Length(Font.Parameters)>6 then Extra:=Font.Parameters[6];
+      end;
+      Box.TextRun.Width:=Box.TextRun.Width+Extra;
+      if Box.TextRun.Valid then Box.W:=Round(Box.TextRun.Width*Box.TextEm);
+    end;
+    Box.GlueStretch:=Box.GlueStretch*Factor/1000;
+    Box.GlueShrink:=Box.GlueShrink*1000/Factor;
+  end;
   procedure Prose(N:TMathNode; Size:Integer);
   var P,A,I,First,Index,Last,SavedHeight,Breaks,EndChar,Gap,J,K,Q,Character:Integer;
       S,T,Part,SavedFont:string; B:TDraftBox; SavedStyle:TFontStyles; SavedColor:TColor; CJK:Boolean;
+    function WordLeaf(const WordText:string; CharOffset:Integer; Factor:Integer=0):TDraftBox;
+    var Old:TDraftBox;
+    begin
+      { Consume the previous line in source order. Formula runs have their own
+        natural widths, so leave their leading box for RestoreInlineRun. }
+      while (PreviousRoot<>nil) and (NextPart<PreviousRoot.Children.Count) do begin
+        Old:=TDraftBox(PreviousRoot.Children[NextPart]);
+        if Old.InlineFlow or Old.MathGlue or (Old.ReusableWord and (Old.ID>N.ID)) then Break;
+        Inc(NextPart);
+        if not Old.ReusableWord or (Old.ID<>N.ID) then Continue;
+        if (Old.Text<>WordText) or (Old.Size<>Size) or (Old.WordFactor<>Factor) or Old.InterCharacterGlue then Break;
+        Result:=TDraftBox(PreviousRoot.Children.Take(NextPart-1));
+        Result.FirstChar:=CharOffset; Result.PagePenalty:=0; Result.Hyphenated:=False;
+        if WordText=' ' then Result.W:=Round(Result.TextRun.Width*Result.TextEm);
+        Exit;
+      end;
+      Result:=Leaf(WordText,N.ID,Size,CharOffset);
+      Result.ReusableWord:=(WordText<>' ') or Result.TextRun.Valid;
+      if WordText=' ' then begin WordGlue(Result,Factor); Result.ReleaseRun; end;
+    end;
     procedure WordBox(const WordText:string; CharOffset:Integer; Ideograph:Boolean=False);
     var Part:TDraftBox; I:Integer;
     begin
-      Part:=Leaf(WordText,N.ID,Size,CharOffset);
+      Part:=WordLeaf(WordText,CharOffset);
       if CharOffset>0 then Part.Anchored:=False;
       if (Part.W>Width-20) and not LabelFlow and not Part.TextRun.Valid then begin
         Part.Free;
@@ -3518,6 +4936,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         Append(Part);
       end;
     end;
+
   begin
     SavedFont:=FDefaultFont; SavedStyle:=FDefaultStyle; SavedHeight:=FDefaultHeight; SavedColor:=FDefaultColor;
     try
@@ -3525,22 +4944,15 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
 
     { TeX ignores source whitespace in vertical mode. Retain an insertion
       marker between environments without making an extra line of text. }
-    if not HboxLayout and (S<>'') and (Trim(S)='') and (LineStart=FRoot.Children.Count) then begin
+    if Trim(S)<>'' then EndDisplay
+    else if not HboxLayout and (((FVerticalBox or (S<>'')) and (LineStart=FRoot.Children.Count)) or
+      ((FExpansionDepth=0) and (FRoot.Children.Count>0) and (MathSourceOffset(N)-SourceBase>=LastPrinted))) then begin
       B:=Leaf('',N.ID,Size,0); B.CharCount:=UTF8Length(S); SetLength(B.Stops,B.CharCount+1);
-      B.X:=X; B.Y:=Y;
+      B.VerticalAnchor:=True; B.X:=X; B.Y:=Y;
       if FRoot.Children.Count>0 then begin
         B.X:=TDraftBox(FRoot.Children.Last).X+TDraftBox(FRoot.Children.Last).W;
         B.Y:=TDraftBox(FRoot.Children.Last).Y+TDraftBox(FRoot.Children.Last).Baseline-B.Baseline;
       end;
-      FRoot.Children.Add(B); LineStart:=FRoot.Children.Count; Exit;
-    end;
-    if Trim(S)<>'' then EndDisplay;
-
-    if not HboxLayout and (Trim(S)='') and (Trim(Copy(FSource,MathSourceOffset(N)-SourceBase+1,MaxInt))='') and
-       (FRoot.Children.Count>0) then begin
-      B:=Leaf('',N.ID,Size,0); B.CharCount:=UTF8Length(S); SetLength(B.Stops,B.CharCount+1);
-      B.X:=TDraftBox(FRoot.Children.Last).X+TDraftBox(FRoot.Children.Last).W;
-      B.Y:=TDraftBox(FRoot.Children.Last).Y+TDraftBox(FRoot.Children.Last).Baseline-B.Baseline;
       if LineStart=FRoot.Children.Count then Inc(LineStart);
       FRoot.Children.Add(B); Exit;
     end;
@@ -3558,16 +4970,16 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       while (Last<=High(FLayout.Anchors)) and (FLayout.Anchors[Last].ID=FLayout.Anchors[Index].ID) do
       begin
         B:=Leaf(FLayout.Anchors[Last].Text,N.ID,Size,FLayout.Anchors[Last].FirstChar);
-        StyleBox(B,Last); if Reflow then B.Anchored:=False; B.Cached:=True; B.ImageBounds:=FLayout.Anchors[Last].Bounds;
-        B.W:=B.Anchor.Right-B.Anchor.Left; B.H:=B.Anchor.Bottom-B.Anchor.Top; B.Baseline:=B.H*4 div 5;
+        StyleBox(B,Last); if Reflow then B.Anchored:=False; B.Cached:=True; B.Art.ImageBounds:=FLayout.Anchors[Last].Bounds;
+        B.W:=B.Art.Anchor.Right-B.Art.Anchor.Left; B.H:=B.Art.Anchor.Bottom-B.Art.Anchor.Top; B.Baseline:=B.H*4 div 5;
         B.CharCount:=FLayout.Anchors[Last].CharCount; B.Stops:=Copy(FLayout.Anchors[Last].Stops);
         for I:=0 to High(B.Stops) do B.Stops[I]:=Round(B.Stops[I]*FScale);
         { Glue belongs to the advance, not to the cached picture. A tall
           delimiter in the next formula can overlap the prose line's font
           rectangle and must never be copied with the preceding word. }
-        if FLayout.Anchors[Last].InkRight>B.ImageBounds.Left then
-          B.ImageBounds.Right:=Min(B.ImageBounds.Right,FLayout.Anchors[Last].InkRight);
-        B.ImageWidth:=Round((B.ImageBounds.Right-B.ImageBounds.Left)*FScale);
+        if FLayout.Anchors[Last].InkRight>B.Art.ImageBounds.Left then
+          B.Art.ImageBounds.Right:=Min(B.Art.ImageBounds.Right,FLayout.Anchors[Last].InkRight);
+        B.Art.ImageWidth:=Round((B.Art.ImageBounds.Right-B.Art.ImageBounds.Left)*FScale);
         { A compiled line-end has no glue. Reflow may put the next word on
           this line, so restore its space without stretching the cached ink. }
         EndChar:=UTF8Length(TrimRight(B.Text));
@@ -3599,19 +5011,20 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         if (Breaks>=2) and not (RunInPending or HboxLayout) then begin
           { The stored separator has source positions but no extra visible line.
             Keep its insertion stops beside the final content. }
-          if MathSourceOffset(N)-SourceBase+P-1<Length(FSource) then begin NewLine; IndentPending:=True; end;
+          if MathSourceOffset(N)-SourceBase+P-1<Length(FSource) then ParagraphBreak;
           B:=Leaf('',N.ID,Size,First); B.CharCount:=P-A; SetLength(B.Stops,B.CharCount+1);
           AppendInsertion(B);
           Inc(First,P-A); Continue;
         end;
-        B:=Leaf(' ',N.ID,Size,First); if not Reflow then B.W:=SavedSpace(N.ID,B.W);
+        if N.Text='~' then B:=WordLeaf(' ',First,1000) else B:=WordLeaf(' ',First,SpaceFactor);
+        if not Reflow then B.W:=SavedSpace(N.ID,B.W);
         B.Nonbreaking:=N.Text='~';
-        B.Anchored:=False; B.CharCount:=P-A; SetLength(B.Stops,B.CharCount+1); B.Stops[0]:=0;
-        for I:=1 to B.CharCount do B.Stops[I]:=B.W;
+        B.Anchored:=False; B.SetAtomicStops(P-A);
         Append(B); Inc(First,P-A); Continue;
       end;
       while (P<=Length(S)) and not (S[P] in [' ',#9,#10,#13]) do Inc(P);
       T:=Copy(S,A,P-A); if HeadingUppercase then T:=UTF8UpperCase(T);
+      SpaceFactor:=TextSpaceFactor(T,SpaceFactor,FTextStyle.FrenchSpacing);
       if ContainsCJK(T) then begin
         { xeCJK inserts glue at script boundaries, while the Latin run still
           goes through the font's ligature and kern program as a whole. }
@@ -3623,22 +5036,220 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
           end;
           Part:=Copy(T,K,J-K); WordBox(Part,Character,CJK); Inc(Character,UTF8Length(Part));
         end;
-        Inc(First,UTF8Length(T)); Continue;
+        First:=Character; Continue;
       end;
       WordBox(T,First);
-      Inc(First,UTF8Length(Copy(S,A,P-A)));
+      if HeadingUppercase then Inc(First,UTF8Length(Copy(S,A,P-A))) else Inc(First,UTF8Length(T));
     end;
     finally FDefaultFont:=SavedFont; FDefaultStyle:=SavedStyle; FDefaultHeight:=SavedHeight; FDefaultColor:=SavedColor; end;
   end;
+  function BreakMarker(N:TMathNode; Size:Integer; Preserve:Boolean=False;
+    LinePenalty:Boolean=False; Penalty:Integer=0; KeepNext:Boolean=False):TDraftBox;
+  var Marker,Overlay:TDraftBox; I:Integer;
+  begin
+    if HideEditingMarks and not (Preserve or LinePenalty or KeepNext) then Exit(nil);
+    Marker:=nil;
+    if not HideEditingMarks then begin
+      Marker:=Leaf('',N.ID,Size,0); Marker.Shape:=13; Marker.W:=Max(9,Round(MeasureEm(Size)*0.8));
+      Marker.CharCount:=UTF8Length(N.Text); SetLength(Marker.Stops,Marker.CharCount+1);
+      for I:=1 to Marker.CharCount do Marker.Stops[I]:=Marker.W;
+      Marker.Y:=-Marker.Baseline;
+    end;
+    { An editing mark occupies neither horizontal space nor a line of its own. }
+    Overlay:=TDraftBox.Create; Overlay.HasInkMetric:=True;
+    if Marker<>nil then Overlay.Children.Add(Marker);
+    Overlay.LinePenalty:=LinePenalty; Overlay.BreakPenalty:=Penalty;
+    Overlay.Nonbreaking:=not LinePenalty; Overlay.BreakAfter:=LinePenalty;
+    Overlay.KeepWithNext:=KeepNext;
+    Overlay.X:=X; Overlay.Y:=Y;
+    if (LineStart=FRoot.Children.Count) and not LinePenalty then Inc(LineStart);
+    FRoot.Children.Add(Overlay);
+    Result:=Overlay;
+  end;
+  procedure AddPageAdjustment(N:TMathNode; Size,Penalty:Integer; InParagraph:Boolean);
+  var Box:TDraftBox;
+  begin
+    if HboxLayout then begin BreakMarker(N,Size); Exit; end;
+    Box:=BreakMarker(N,Size,True);
+    Box.VerticalBoundary:=not InParagraph;
+    Box.HasPageAdjustment:=True; Box.PageAdjustment:=Penalty;
+  end;
+  procedure AppendLineBreak(N:TMathNode; Size,Penalty:Integer; Kind:TLineBreakKind;
+    Gap:Integer=0; KeepNext:Boolean=False);
+  var Space,Marker:TDraftBox; CloseLine:Boolean;
+  begin
+    if ((LineStart=FRoot.Children.Count) and not ExplicitHorizontal) or HboxLayout then begin BreakMarker(N,Size); Exit; end;
+    Reflow:=True; Space:=nil;
+    if (Kind<>lbPenalty) and (LineStart<FRoot.Children.Count) then begin
+      Space:=TDraftBox(FRoot.Children.Last);
+      if ((Space.Text<>'') and (Trim(Space.Text)='')) or (Space.InterCharacterGlue and not Space.KeepGlue) then begin
+        FRoot.Children.Extract(Space); X:=Space.X;
+        { Preserve the source stop for discarded space. LaTeX's ranked
+          break commands reinsert positive glue after the penalty. }
+        if (Kind<>lbRestoreSkip) or (Space.W<=0) then begin
+          Space.W:=0; Space.GlueStretch:=0; Space.GlueShrink:=0;
+          Space.StretchOrder:=goNormal; Space.ShrinkOrder:=goNormal;
+        end;
+      end else Space:=nil;
+    end;
+    Marker:=BreakMarker(N,Size,False,Kind<>lbParagraph,Penalty,KeepNext);
+    CloseLine:=(Kind=lbParagraph) or ((Penalty<=-10000) and (TableCellLayout or CaptionFlow));
+    if (Marker<>nil) and not CloseLine then begin
+      Marker.BreakGap:=Gap;
+      if Kind=lbFill then begin Marker.StretchOrder:=goFil; Marker.GlueStretch:=1; end;
+    end;
+    if Space<>nil then begin FRoot.Children.Add(Space); Inc(X,Space.W); LastWasSpace:=Space.W>0; end;
+    if CloseLine then begin
+      NewLine; Inc(Y,Gap);
+      if PreviousBaseline>=0 then Inc(PreviousBaseline,Gap);
+    end;
+  end;
+  procedure AddVerticalSpace(N:TMathNode; Size:Integer; const Space:THorizontalSpace; Primitive:Boolean);
+  var Overlay,Marker:TDraftBox; Glue:TTeXGlue; Pixels:Integer; Horizontal,ShowMarker:Boolean;
+  begin
+    if HboxLayout then Exit;
+    Horizontal:=not Primitive and ((FRoot.Children.Count>LineStart) or ExplicitHorizontal or AfterDisplay);
+    Reflow:=True;
+    EndDisplay; if Primitive then begin NewLine; IndentPending:=True; end;
+    Glue:=ParagraphGlue(Space,FTextStyle,Directory);
+    Pixels:=Round(Glue.Width*FPointPixels);
+    ShowMarker:=not HideEditingMarks or (PageLayout and ShowSourceControls);
+    if ShowMarker or (Horizontal and (Pixels<>0)) or PageLayout or FVerticalBox then begin
+      Overlay:=TDraftBox.Create; Overlay.VerticalAdjustment:=True; Overlay.InlineFlow:=Horizontal;
+      Overlay.HasInkMetric:=True; Overlay.Nonbreaking:=True; Overlay.Y:=Y;
+      if FVerticalBox then begin
+        Glue:=GlueInPixels(Glue,FPointPixels,False);
+        Overlay.GlueStretch:=Glue.Stretch; Overlay.GlueShrink:=Glue.Shrink;
+        Overlay.StretchOrder:=Glue.StretchOrder; Overlay.ShrinkOrder:=Glue.ShrinkOrder;
+      end;
+      Overlay.BreakGap:=Pixels; Overlay.ProtectedSkip:=Space.Kind=skProtected;
+      if PageLayout and Overlay.ProtectedSkip and not Horizontal then Overlay.ID:=N.ID;
+      if Horizontal then Overlay.X:=X
+      else Overlay.X:=10+LeftIndent;
+      if ShowMarker then begin
+        Marker:=VerticalSpaceBox(N,Size,Pixels,Space.Width);
+        if not Horizontal then Marker.Y:=Min(0,Pixels);
+        Overlay.Children.Add(Marker);
+      end;
+      FRoot.Children.Add(Overlay);
+    end;
+    if Horizontal then Exit;
+    Inc(Y,Pixels); if PreviousBaseline>=0 then Inc(PreviousBaseline,Pixels);
+    if Primitive then VerticalGlue:=Pixels else VerticalGlue:=0;
+    LineStart:=FRoot.Children.Count;
+  end;
+  function TextColorAt(N:TMathNode; const Name,Model:string):TColor;
+  var P:Integer; Cmd,Local:string;
+  begin
+    if ColorScope<0 then begin
+      P:=1; ColorScope:=0;
+      while NextTeXCommand(Source,P,Cmd) do if IsColorDeclaration(Cmd) then begin ColorScope:=P; Break; end;
+    end;
+    if ColorScope>0 then begin
+      P:=MathSourceOffset(N)-SourceBase-Length(N.Prefix);
+      if P>=ColorScope then Local:=TeXContextDeclarations(Copy(Source,1,P),True);
+    end;
+    if Local='' then Result:=DocumentColor(Name,Model,HeadingContext,FDefaultColor)
+    else Result:=DocumentColor(Name,Model,HeadingContext+LineEnding+Local,FDefaultColor);
+  end;
   procedure Walk(N:TMathNode; Size:Integer); forward;
   procedure WalkContent(N:TMathNode; Size:Integer);
-  var I,Index,OldHeight,SavedIndent,ItemNumber,J,SavedAlign,DisplayAbove,EnvironmentSpace,LastLineRight,CaptionFirst,CaptionX,CaptionY:Integer; S,OldFont:string; OldStyle:TFontStyles; OldColor:TColor; Heading,AMSDisplay,ShortDisplay:Boolean; Child:TMathNode; Decoration:TDraftBox; Info:TTheoremInfo; Mark:TContextMark; P:Integer; Cmd,Key:string; Em,TopPoints,BetweenPoints:Double; Citation:TCitationSource; LinkBox:TDraftBox;
+  var StartBudget,I,Index,OldHeight,SavedIndent,ItemNumber,J,DisplayAbove,EnvironmentSpace,LastLineRight,CaptionFirst,CaptionX,CaptionY:Integer; S,OldFont:string; OldStyle:TFontStyles; OldColor:TColor; Heading,AMSDisplay,ShortDisplay:Boolean; Child:TMathNode; Decoration:TDraftBox; Info:TTheoremInfo; Mark:TContextMark; P:Integer; Cmd,Key:string; Em,TopPoints,BetweenPoints:Double; Citation:TCitationSource; LinkBox:TDraftBox;
+      SavedAlign:TParagraphAlignmentState; Alignment:TParagraphAlignment; SavedList:TListParagraph;
+      SkipScope:TLineSkipScope; Scoped:Boolean; SavedShape:TParagraphShape; SavedWidth,SavedLineWidth:Integer;
+      Penalty:Integer; Display:TLineMeasure;
+      Ordered,HasItem,HasLabel:Boolean; ListIndent,LabelSeparation:Integer;
+      PenaltyMode:TTeXPenaltyMode;
+      PenaltyKind:TTeXPenaltyKind;
+      BreakKind:TLineBreakKind; KeepNext:Boolean; LineGlue:TTeXGlue;
       OuterScope,LocalScope:TMacroRegistry; ListOptions:TNativeListOptions; ItemSkipPoints,ParagraphSkipPoints:Double;
-      HeadingFormat:THeadingFormat; HeadingStyle:THeadingStyle; HeadingName,BeforeHeading,AfterHeading:string;
-      OldRight,OldHang,HeadingStart,Separator,OldHeadingSize:Integer; OldUppercase:Boolean; OldHeadingPoints:Double;
-      OldTextDepth:Integer; FormatName:string; OldTextStyle:TTeXTextStyle; Declaration,Horizontal:Boolean;
+      HeadingFormat:THeadingFormat; HeadingStyle:THeadingStyle; HeadingName,BeforeHeading,AfterHeading:string; HeadingStarred:Boolean;
+      OldRight,OldHang,HeadingStart,Separator:Integer; WasHeading,OldUppercase:Boolean;
+      OldTextDepth:Integer; FormatName:string; OldTextStyle:TTeXTextStyle; Declaration,Horizontal,SkipExplicitIndent,FontCommand:Boolean;
       Slide,Slides,Pause:Integer; Overlay:TBeamerOverlay; ItemState:TBeamerNodeState;
-      Expanded,BraceNode,PreviewNode:TMathNode; FontSwitch:TMacroInfo; OldMarks:Boolean; Fill:TTeXFill; SpaceWidth:Double;
+      Expanded,BraceNode,PreviewNode:TMathNode; FontSwitch:TMacroInfo; OldMarks:Boolean; Space:THorizontalSpace;
+    function LayoutCommand:Boolean;
+    var Skip:TParagraphSkipAssignment; LengthChange:TLayoutLengthAssignment; Saved:PLineSkipScope;
+        IsSkip,IsLength:Boolean; Assignment:TTeXRegisterAssignment; Metric:TLengthMetric;
+        Amount:TTeXQuantity; At:Integer; Lengths:TLengthContext; Quad,Ex,HSize:Double;
+    begin
+      Result:=False;
+      if not N.LayoutChange and not UsesStandardDefinition(FontSwitch) then Exit;
+      At:=P;
+      if ShapeAssignment(Cmd) and not N.LayoutChange then begin
+        Lengths:=DraftLengths(MeasureEm(Size),Width-20-LeftIndent-RightIndent,FPointPixels);
+        TextFontUnits(FTextStyle,Directory,Quad,Ex);
+        Lengths.Put(lmEm,Quad); Lengths.Put(lmEx,Ex);
+        HSize:=(Width-20)/FPointPixels;
+        if ReadParagraphShape(N.Text,Cmd,At,@Lengths,@Shape,@HSize) then begin
+          { A local hsize assignment changes paragraph breaking, while
+            LaTeX's linewidth retains its value in nested primitive boxes. }
+          if Round(HSize*FPointPixels)<>Width-20 then begin
+            if FLineWidth=0 then FLineWidth:=Width-20;
+            FMathWidth:=EnsureRange(Round(HSize*FPointPixels),1,1000000);
+            Width:=20+FMathWidth;
+          end;
+          Reflow:=True; Exit(True);
+        end;
+      end;
+      if not N.LayoutChange and not SpacingAssignment(Cmd) then Exit;
+      if Macros<>nil then Lengths:=Macros.Lengths else Lengths:=FontLengths(FTextStyle.Points);
+      SetTextLengths(Lengths,FTextStyle);
+      IsSkip:=ReadParagraphSkipAssignment(N.Text,Cmd,At,Skip,TeXEngine,@Lengths);
+      IsLength:=not IsSkip and ReadLayoutLengthAssignment(N.Text,Cmd,At,LengthChange,
+        [llTopSkip]+ParagraphLengthRegisters,TeXEngine,@Lengths);
+      if N.LayoutChange and (Macros<>nil) then begin
+        { Resolve relative units against the current face and update the
+          scoped register for subsequent expressions and \the commands. }
+        Result:=True; At:=1;
+        if not ReadTeXRegisterAssignment(N.Text,At,Assignment,Macros) then Exit;
+        Macros.ApplyRegister(Assignment,MacroScopes);
+        if not IsLength and not IsSkip then begin
+          { Aliases and integer scaling have no literal spacing argument. }
+          if not LayoutMetric(Assignment.Name,Metric) or (Metric>=lmAboveDisplay) then Exit;
+          At:=1;
+          if not Macros.Lengths.Resolve(Assignment.Name,'',At,Amount) then Exit;
+          IsSkip:=Metric>=lmLeftSkip; IsLength:=not IsSkip;
+          if IsSkip then begin
+            Skip:=Default(TParagraphSkipAssignment); Skip.Target:=SkipTargets[Metric];
+            SetSpaceValue(Skip.Space,Amount);
+          end else begin
+            LengthChange:=Default(TLayoutLengthAssignment); LengthChange.Target:=LayoutTargets[Metric];
+            LengthChange.Global:=Assignment.Global; SetSpaceValue(LengthChange.Space,Amount);
+          end;
+        end;
+      end;
+      Result:=IsSkip or IsLength;
+      if IsSkip then begin
+        ApplyParagraphSkip(TextAlign,Skip,ParagraphGlue(Skip.Space,FTextStyle,Directory));
+        Reflow:=True;
+      end else if IsLength and (LengthChange.Target<>llTopSkip) then begin
+        ApplyParagraphLength(FTextStyle,LengthChange,Directory); Declaration:=True; Reflow:=True;
+        if LengthChange.Global then begin
+          Saved:=LineSkipScope;
+          while Saved<>nil do begin
+            CopyParagraphLength(Saved^.Saved^,FTextStyle.Lengths,LengthChange.Target);
+            Saved:=Saved^.Parent;
+          end;
+        end;
+      end;
+    end;
+    procedure ApplyHeading(const Code:string);
+    begin
+      HeadingStyle:=FStyles.Style(Code,@FTextStyle);
+      FDefaultStyle:=[];
+      if HeadingStyle.Bold then Include(FDefaultStyle,fsBold);
+      if HeadingStyle.Italic then Include(FDefaultStyle,fsItalic);
+      case HeadingStyle.Family of
+        'sf':FDefaultFont:='Latin Modern Sans';
+        'tt':FDefaultFont:='Latin Modern Mono';
+        else FDefaultFont:=ResolveTeXFont('CMR10');
+      end;
+      if HeadingStyle.HasColor then FDefaultColor:=RGBToColor((HeadingStyle.Color shr 16) and 255,
+        (HeadingStyle.Color shr 8) and 255,HeadingStyle.Color and 255);
+      Size:=Max(1,Round(FMathBaseSize*HeadingStyle.Points/DocumentFontSize));
+      FInHeading:=True;
+    end;
     procedure GrayBrace(const Value:string);
     begin
       if HideEditingMarks then Exit;
@@ -3651,9 +5262,21 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     procedure ApplyDeclaration(const Value:string);
     begin
       ApplyTextStyle(FTextStyle,Value,Directory); Inc(FTextStyleDepth); Declaration:=True;
-      FDefaultHeight:=0; FDefaultStyle:=[]; FDefaultFont:='Latin Modern Roman';
-      if FTextStyle.Family=FTextStyle.Sans then FDefaultFont:='Latin Modern Sans'
-      else if FTextStyle.Family=FTextStyle.Mono then FDefaultFont:='Latin Modern Mono';
+      FDefaultStyle:=[]; UseTextFamily;
+    end;
+    procedure MaybeCorrect(const Style:TTeXTextStyle; Face:TFontStyles; AtEnd:Boolean);
+    var Offset:Integer; Origin:TMathNode;
+    begin
+      if (fsItalic in Face) or (Pos('it',Style.Shape)>0) or (Pos('sl',Style.Shape)>0) then Exit;
+      Origin:=N; if N.PreviewOrigin<>nil then Origin:=N.PreviewOrigin;
+      Offset:=MathSourceOffset(Origin);
+      if AtEnd then begin
+        Inc(Offset,MathSourceLength(Origin)-Length(Origin.Prefix));
+        if (Offset<Length(FSource)+SourceBase) and (Offset>=SourceBase) and (FSource[Offset-SourceBase+1] in [',','.']) then Exit;
+        Dec(Offset,Length(Origin.Suffix)+Length('\nocorr'));
+      end;
+      if (Offset>=SourceBase) and (Copy(FSource,Offset-SourceBase+1,Length('\nocorr'))='\nocorr') then Exit;
+      CorrectItalic(True);
     end;
     function DescriptionLabel(LabelNode:TMathNode):TDraftBox;
     var Start,LabelX,LabelAbove,LabelBelow,LabelDepth,LabelHeight:Integer;
@@ -3670,11 +5293,11 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       try
         Walk(LabelNode,Size);
         LabelAbove:=0; LabelBelow:=0;
-        while FRoot.Children.Count>Start do begin
-          Part:=TDraftBox(FRoot.Children[Start]); FRoot.Children.Extract(Part);
+        Result.Children:=FRoot.Children.SplitOff(Start);
+        for Start:=0 to Result.Children.Count-1 do begin
+          Part:=TDraftBox(Result.Children[Start]);
           Part.X:=Result.W; Inc(Result.W,Part.W); Result.Baseline:=Max(Result.Baseline,Part.Baseline);
           LabelAbove:=Max(LabelAbove,Part.Baseline-InkTop(Part)); LabelBelow:=Max(LabelBelow,InkBottom(Part)-Part.Baseline);
-          Result.Children.Add(Part);
         end;
         Result.InkAbove:=LabelAbove; Result.InkBelow:=LabelBelow; Result.H:=Result.Baseline+LabelBelow;
         for Start:=0 to Result.Children.Count-1 do begin
@@ -3686,41 +5309,106 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         X:=LabelX; LineStart:=Min(LineStart,FRoot.Children.Count);
       end;
     end;
-    procedure DescriptionList;
-    var Body,Item,Part:TMathNode; LabelBox,Gap:TDraftBox;
-        K,L,M,Count,Indent,Hang,Alignment,ItemSkip,TopSkip,MarginPixels:Integer; PointPixels,ListEm,Margin,TopPoints,BetweenPoints:Double; WasReflow,WasDescription:Boolean;
+    function ListMargin:Integer;
+    const Scale:array[0..5] of Double=(2.5,2.2,1.87,1.7,1,1);
+    var BaseEm,Ex,Margin:Double;
     begin
-      EndDisplay; NewLine; TopSkip:=EnvironmentSkip(N); Indent:=LeftIndent; Hang:=HeadingHang; Alignment:=TextAlign; WasReflow:=Reflow; WasDescription:=DescriptionFlow;
-      TextAlign:=0; Reflow:=True; DescriptionFlow:=True;
-      PointPixels:=MeasureEm(FMathBaseSize)/MathFontPoints(0); ListEm:=PointPixels*FTextStyle.Points;
-      { article/report/book: description has labelwidth=0 and itemindent=-leftmargin.
-        Its label is a normalfont/bfseries hbox; ltlists.dtx adds labelsep after it.
-        Continuation lines use leftmargini (2.5em) and the size*.clo list skips. }
-      case ListDepth of 0:Margin:=2.5; 1:Margin:=2.2; 2:Margin:=1.87; else Margin:=1.7; end;
-      if (ListDepth=0) and (Pos('twocolumn',HeadingContext)>0) then Margin:=2;
-      MarginPixels:=Round(Margin*ListEm); HeadingHang:=MarginPixels;
-      TextListSpacing(FTextStyle,ListDepth,Directory,TopPoints,BetweenPoints,@ItemSkipPoints,@ParagraphSkipPoints);
-      ListOptions:=NativeListOptions(HeadingContext,N.TeX,N.Text,ListDepth);
+      ClassFontUnits(EnsureRange(Round(FTextStyle.BasePoints),10,12),TeXEngine,BaseEm,Ex);
+      Margin:=Scale[Min(ListDepth,High(Scale))];
+      if Pos('twocolumn',HeadingContext)>0 then begin
+        if ListDepth=0 then Margin:=2 else if ListDepth>=4 then Margin:=0.5;
+      end;
+      Result:=Round(Margin*BaseEm*FPointPixels);
+    end;
+    procedure ListMetrics(out TopSkip,Margin:Integer);
+    var PointPixels,ListEm:Double; Options:string;
+    begin
+      TopSkip:=EnvironmentSkip(N,@ItemSkipPoints,@ParagraphSkipPoints); Margin:=ListMargin;
+      PointPixels:=FPointPixels; ListEm:=PointPixels*FTextStyle.Points;
+      Options:='';
+      if (N.Children.Count>0) and (TMathNode(N.Children[0]).Kind=mkOptional) then
+        Options:=ArgumentContent(TMathNode(N.Children[0]));
+      ListOptions:=NativeListOptions(HeadingContext,Options,N.Text,ListDepth);
+      OldRight:=RightIndent;
+      LabelSeparation:=DraftDimension(ListOptions.LabelSep,ListEm,Width,Round(0.5*ListEm),PointPixels);
+      if ListOptions.RightMargin<>'' then Inc(RightIndent,DraftDimension(ListOptions.RightMargin,ListEm,Width,0,PointPixels));
       if ListOptions.TopSep<>'' then TopSkip:=DraftDimension(ListOptions.TopSep,ListEm,Width,TopSkip,PointPixels);
-      if ListOptions.LeftMargin<>'' then MarginPixels:=DraftDimension(ListOptions.LeftMargin,ListEm,Width,MarginPixels,PointPixels);
+      if ListOptions.LeftMargin<>'' then Margin:=DraftDimension(ListOptions.LeftMargin,ListEm,Width,Margin,PointPixels);
       if ListOptions.ItemSep<>'' then ItemSkipPoints:=TeXStyleDimension(ListOptions.ItemSep,FTextStyle.Points);
       if ListOptions.Parsep<>'' then ParagraphSkipPoints:=TeXStyleDimension(ListOptions.Parsep,FTextStyle.Points);
       BetweenPoints:=ItemSkipPoints+ParagraphSkipPoints;
-      ItemSkip:=Round(BetweenPoints*PointPixels); VerticalSkip(TopSkip);
-      Inc(ListDepth); Count:=0;
+    end;
+    procedure EnterList;
+    begin
+      Inc(ListDepth); SavedList:=ListParagraph; ListParagraph:=Default(TListParagraph);
+      ListParagraph.Gap:=Round(ParagraphSkipPoints*FPointPixels);
+      if ListOptions.ParIndent<>'' then ListParagraph.Indent:=TeXStyleDimension(ListOptions.ParIndent,FTextStyle.Points);
+    end;
+    procedure LeaveList;
+    begin
+      Dec(ListDepth); ListParagraph:=SavedList; RightIndent:=OldRight;
+    end;
+    procedure ListLabel(LabelBox:TDraftBox);
+    var Holder:TDraftBox;
+    begin
+      { ltlists places the label in the margin. Only the excess width of
+        a long label advances the first word of the item. }
+      Holder:=TDraftBox.Create; Holder.Children.Add(LabelBox);
+      Holder.H:=LabelBox.H; Holder.Baseline:=LabelBox.Baseline;
+      Holder.W:=Max(0,LabelBox.W+LabelSeparation-(LeftIndent-SavedIndent)); Holder.Nonbreaking:=True;
+      LabelBox.X:=Holder.W-LabelBox.W-LabelSeparation; X:=10+LeftIndent;
+      Append(Holder); LastWasSpace:=True;
+    end;
+    procedure QuotedText;
+    var K,Margin,TopSkip:Integer; PointPixels,BaseEm,Ex:Double; WasReflow:Boolean;
+    begin
+      EndDisplay; NewLine; TopSkip:=EnvironmentSkip(N,@ItemSkipPoints,@ParagraphSkipPoints); Margin:=ListMargin;
+      PointPixels:=FPointPixels;
+      WasReflow:=Reflow; Reflow:=True;
+      SavedIndent:=LeftIndent; OldRight:=RightIndent; OldHang:=HeadingHang; HeadingHang:=0;
+      Inc(LeftIndent,Margin); Inc(RightIndent,Margin); EnterList;
+      ListParagraph.Verse:=N.Text='verse';
+      if N.Text='quotation' then ListParagraph.Gap:=0;
+      if N.Text<>'quote' then begin
+        ClassFontUnits(EnsureRange(Round(FTextStyle.Points),10,12),TeXEngine,BaseEm,Ex);
+        ListParagraph.Indent:=1.5*BaseEm;
+        if ListParagraph.Verse then begin
+          Inc(LeftIndent,Round(ListParagraph.Indent*PointPixels));
+          ListParagraph.Indent:=-ListParagraph.Indent;
+        end;
+      end;
+      try
+        VerticalSkip(TopSkip); X:=10+LeftIndent; IndentPending:=True;
+        for K:=0 to N.Children.Count-1 do Walk(TMathNode(N.Children[K]),Size);
+        NewLine; VerticalSkip(TopSkip);
+      finally
+        LeftIndent:=SavedIndent; HeadingHang:=OldHang;
+        LeaveList; Reflow:=WasReflow; X:=10+LeftIndent; IndentPending:=False;
+      end;
+    end;
+    procedure DescriptionList;
+    var Body,Item,Part:TMathNode; LabelBox,Gap:TDraftBox;
+        K,L,M,Count,Indent,Hang,ItemSkip,TopSkip:Integer; WasReflow,WasDescription:Boolean;
+        ListAlignment:TParagraphAlignmentState;
+    begin
+      EndDisplay; NewLine; ListMetrics(TopSkip,ListIndent);
+      Indent:=LeftIndent; Hang:=HeadingHang; ListAlignment:=TextAlign; WasReflow:=Reflow; WasDescription:=DescriptionFlow;
+      SetAlignment(paJustified); Reflow:=True; DescriptionFlow:=True;
+      ItemSkip:=Round(BetweenPoints*FPointPixels); VerticalSkip(TopSkip);
+      EnterList; Count:=0;
       try
         for K:=0 to N.Children.Count-1 do begin
           Body:=TMathNode(N.Children[K]);
           for L:=0 to Body.Children.Count-1 do begin
             Item:=TMathNode(Body.Children[L]); if Pos('\item',MathPreviewNode(Item).Prefix)<>1 then Continue;
             NewLine; if Count>0 then VerticalSkip(ItemSkip); Inc(Count);
-            LeftIndent:=Indent; HeadingHang:=MarginPixels; X:=10+Indent;
+            LeftIndent:=Indent; HeadingHang:=ListIndent; X:=10+Indent;
             if MathPreviewNode(Item)<>Item then begin Walk(Item,Size); NewLine; Continue; end;
             for M:=0 to Item.Children.Count-1 do begin
               Part:=TMathNode(Item.Children[M]); if Part.Kind<>mkOptional then Continue;
               LabelBox:=DescriptionLabel(Part); Append(LabelBox);
             end;
-            Gap:=TDraftBox.Create; Gap.W:=Round(ListEm*0.5); Gap.InlineFlow:=True; Gap.Nonbreaking:=True; Append(Gap);
+            Gap:=TDraftBox.Create; Gap.W:=LabelSeparation; Gap.InlineFlow:=True; Gap.Nonbreaking:=True; Append(Gap);
             LastWasSpace:=True;
             for M:=0 to Item.Children.Count-1 do begin
               Part:=TMathNode(Item.Children[M]); if Part.Kind<>mkOptional then Walk(Part,Size);
@@ -3730,11 +5418,17 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         end;
         if Count>0 then VerticalSkip(TopSkip);
       finally
-        Dec(ListDepth); LeftIndent:=Indent; HeadingHang:=Hang; TextAlign:=Alignment; Reflow:=WasReflow; DescriptionFlow:=WasDescription; X:=10+LeftIndent;
+        LeaveList; LeftIndent:=Indent; HeadingHang:=Hang; TextAlign:=ListAlignment; Reflow:=WasReflow; DescriptionFlow:=WasDescription; X:=10+LeftIndent;
       end;
     end;
   begin
-    OldTextDepth:=FTextStyleDepth; OldTextStyle:=FTextStyle; Declaration:=False;
+    OldTextDepth:=FTextStyleDepth; OldTextStyle:=FTextStyle; SavedAlign:=TextAlign; Declaration:=False;
+    Scoped:=N.Kind in [mkGroup,mkEnvironment];
+    if N.Kind=mkEnvironment then Inc(EnvironmentDepth);
+    if Scoped then begin
+      SavedShape:=Shape; SavedWidth:=Width; SavedLineWidth:=FLineWidth;
+      SkipScope.Parent:=LineSkipScope; SkipScope.Saved:=@OldTextStyle.Lengths; LineSkipScope:=@SkipScope;
+    end;
     OldMarks:=HideEditingMarks;
     if IsProseGroup(N) then HideEditingMarks:=True;
     FormatName:=ProseFormatName(N);
@@ -3782,12 +5476,23 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     if ((N.Kind=mkSource) or IsProseGroup(N)) and (N.SourcePreview<>nil) then begin
       EndDisplay; Append(ProseSourceBox(N,Size,Width-20-LeftIndent)); Exit;
     end;
+    if (FormatName='\underline') and (N.Children.Count=1) and (NativeBoxDepth<16) then begin
+      EndDisplay;
+      Inc(NativeBoxDepth);
+      try Decoration:=HorizontalBox(TMathNode(N.Children[0]),False);
+      finally Dec(NativeBoxDepth); end;
+      Append(BarBox(Decoration,N.ID,False,True)); Exit;
+    end;
     if ((N.Kind=mkGroup) and ((Pos('\footnote{',N.Prefix)=1) or (Pos('\footnote[',N.Prefix)=1) or
       (Pos('\footnotetext',N.Prefix)=1) or (Pos('\marginpar',N.Prefix)=1))) or
       ((N.Kind=mkTextCommand) and (Pos('\footnotemark',N.Text)=1)) then begin
       S:=N.Prefix; if N.Kind=mkTextCommand then S:=N.Text;
       P:=1; Cmd:=ReadTeXCommand(S,P); Key:=ReadTeXGroup(S,P,'[',']');
       if Key='' then begin if (Cmd='footnote') or (Cmd='footnotemark') then Inc(FootnoteNumber); Key:=IntToStr(Max(1,FootnoteNumber)); end;
+      if (Context<>nil) and (Cmd<>'marginpar') then begin
+        Mark:=Context.Mark(ContextOffset+MathSourceOffset(N)-Length(N.Prefix));
+        if (Mark<>nil) and (Mark.Counter='footnote') then Key:=Mark.Number;
+      end;
       if (Cmd<>'footnotetext') and (Cmd<>'marginpar') then begin
         Decoration:=NoteMarker(Key,N.ID,FTextStyle.Points); Append(Decoration);
       end;
@@ -3800,7 +5505,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
           Decoration:=TDraftBox.Create; Decoration.Nonbreaking:=True; Append(Decoration); Footnotes[I].Anchor:=Decoration;
           MarginPage:=1; if Context<>nil then MarginPage:=StrToIntDef(Context.NativePage(ContextOffset+MathSourceOffset(N)),1);
           DocumentMarginNote(HeadingContext,MarginPage,MarginWidth,MarginSep,MarginPush,MarginLeft);
-          MarginEm:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
+          MarginEm:=FPointPixels;
           Footnotes[I].Box:=BuildNote(TMathNode(N.Children.Last),Round(MarginWidth*MarginEm),True);
           Footnotes[I].Box.MarginAnchor:=Decoration;
           if MarginLeft then Footnotes[I].Box.X:=10-Round((MarginSep+MarginWidth)*MarginEm)
@@ -3817,8 +5522,8 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       if (Key='xy') or (Key='xymatrix') then begin
         { xy.tex's xynomath emits an hbox without leavevmode. In vertical
           mode, center's paragraph glue therefore does not center it. }
-        if not Horizontal or (TextAlign=0) then Decoration.X:=10+LeftIndent
-        else if TextAlign=2 then Decoration.X:=Max(10+LeftIndent,Width-10-Decoration.W);
+        if not Horizontal or (TextAlign.Mode in [paJustified,paRaggedRight]) then Decoration.X:=10+LeftIndent
+        else if TextAlign.Mode=paRaggedLeft then Decoration.X:=Max(10+LeftIndent,Width-10-Decoration.W);
       end;
       FRoot.Children.Add(Decoration); Inc(Y,Decoration.H+6); LineStart:=FRoot.Children.Count;
       X:=10+LeftIndent; PreviousBaseline:=-1; PreviousDepth:=0; LastWasSpace:=True; Exit;
@@ -3829,7 +5534,8 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       EndDisplay;
       P:=1; Cmd:=ReadTeXCommand(N.TeX,P);
       if (N.Kind=mkUnknownCommand) and IsTextStyleSwitch(Cmd) then begin
-        if not HideEditingMarks then Append(DefinitionBox(N,Size,Width-20-LeftIndent));
+        if not HideEditingMarks and ((FExpansionDepth=0) or (N.PreviewOrigin<>nil)) then
+          Append(DefinitionBox(N,Size,Width-20-LeftIndent));
         ApplyDeclaration(N.TeX); Exit;
       end;
       Decoration:=nil;
@@ -3843,38 +5549,72 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       end;
       if Decoration<>nil then Append(Decoration);
       if N.Kind=mkComment then Exit;
-      FStyles.Apply(N.TeX);
-      if N.Kind=mkUnknownCommand then ApplySectionCommand(Sections,N.TeX);
+      if (Macros<>nil) and Macros.Sections.Enabled then begin
+        Sections:=Macros.Sections; FStyles.Apply(N.TeX,False,@Sections);
+      end else FStyles.Apply(N.TeX);
+      if (Macros=nil) or not Macros.Sections.Enabled then ApplySectionCommand(Sections,N.TeX);
       if N.Kind=mkUnknownCommand then Exit;
-      if Macros<>nil then Macros.ApplyDefinitions(N.TeX);
-      P:=1; Cmd:=ReadTeXCommand(N.TeX,P);
-      if (Cmd='gdef') or (Cmd='xdef') then for I:=0 to MacroScopes.Count-2 do TMacroRegistry(MacroScopes[I]).ApplyDefinitions(N.TeX);
+      if Macros<>nil then Macros.ApplyDefinition(N.TeX,MacroScopes);
       Exit;
     end;
     if (N.Kind=mkCommand) and (N.Text='\label') then begin
       if HideEditingMarks then Exit;
       Decoration:=LabelBox(N,Max(7,Round(Size*0.8))); Decoration.Anchored:=False; Append(Decoration); Exit;
     end;
-    if N.Kind in [mkCommand,mkTextCommand] then
-      if ReadHorizontalFill(N.TeX,Fill) or
-        ((N.Text<>'\ ') and (N.Text<>'\space') and ReadMathSpace(N.TeX,SpaceWidth,Key)) then begin
-        EndDisplay; Reflow:=True; Append(MathBox(N,Size)); LastWasSpace:=False; Exit;
+    if (N.Kind in [mkCommand,mkTextCommand]) and (N.Text<>'\ ') and (N.Text<>'\space') then
+      if ReadHorizontalSpace(N.TeX,Space,TeXEngine,RegistryLengths(Macros)) then begin
+        if (Space.Kind=skKern) and (N.Kind=mkCommand) and not (ParagraphOpen or ExplicitHorizontal or HboxLayout or TableCellLayout) and
+           (LineStart=FRoot.Children.Count) and (Copy(N.Text,1,5)='\kern') then begin
+          AddVerticalSpace(N,Size,Space,True); Exit;
+        end;
+        EndDisplay; Reflow:=True; Append(HorizontalSpaceBox(N,Size,Space,False)); LastWasSpace:=False; Exit;
       end;
     if N.Kind=mkCommand then begin
       P:=1; Cmd:=ReadTeXCommand(N.Text,P);
       FontSwitch:=nil; if Macros<>nil then FontSwitch:=Macros.Find(Cmd);
+      if ReadParagraphAlignment(Cmd,Alignment) and UsesStandardDefinition(FontSwitch) then begin
+        SetAlignment(Alignment); Reflow:=True; Exit;
+      end;
+      if LayoutCommand then Exit;
+      if ReadPenaltySetting(N.Text,Cmd,P,PenaltyKind,Penalty) and UsesStandardDefinition(FontSwitch) then begin
+        SetParagraphPenalty(TextAlign,PenaltyKind,Penalty,Cmd,FTextStyle.Points);
+        if (Cmd='sloppy') or (Cmd='fussy') then begin
+          CopyParagraphLength(FTextStyle.Lengths,TextAlign.Lengths,llEmergencyStretch);
+          Declaration:=True;
+        end;
+        Exit;
+      end;
+      if ReadBreakPenalty(N.Text,Cmd,P,Penalty,PenaltyMode) and UsesStandardDefinition(FontSwitch) then begin
+        Horizontal:=ExplicitHorizontal or (FRoot.Children.Count>LineStart);
+        if (PenaltyMode=pmVertical) or ((PenaltyMode=pmCurrent) and not Horizontal) then
+          AddPageAdjustment(N,Size,Penalty,Horizontal)
+        else begin
+          BreakKind:=lbPenalty;
+          if (Cmd='linebreak') or (Cmd='nolinebreak') then BreakKind:=lbRestoreSkip;
+          AppendLineBreak(N,Size,Penalty,BreakKind);
+        end;
+        Exit;
+      end;
       if (FontSwitch<>nil) and (FontSwitch.PreviewAdapter='fontswitch') then begin
         if not HideEditingMarks then Append(DefinitionBox(N,Size,Width-20-LeftIndent));
         ApplyDeclaration(FontSwitch.Body); Exit;
       end;
-      if (Cmd='indent') or (Cmd='noindent') then IndentPending:=False;
+      SkipExplicitIndent:=False;
+      if (Cmd='indent') or (Cmd='noindent') then begin
+        SkipExplicitIndent:=SuppressNextIndent and not ParagraphOpen;
+        if not ParagraphOpen then ParagraphIndent:=0;
+        StartParagraph; IndentPending:=False;
+      end;
       if Cmd='par' then begin
         if not HboxLayout then begin NewLine; IndentPending:=True; end;
         Exit;
       end;
-      if Cmd='appendix' then begin
-        EndDisplay; NewLine; ApplySectionCommand(Sections,N.TeX); FStyles.Apply(N.TeX);
-        if not HideEditingMarks then begin
+      if N.SectionChange and SectionControl(Cmd) then begin
+        EndDisplay; NewLine;
+        if (Macros<>nil) and Macros.Sections.Enabled then Macros.ApplySectionControl(Cmd,MacroScopes)
+        else ApplySectionCommand(Sections,N.TeX);
+        FStyles.Apply(N.TeX);
+        if not HideEditingMarks and (Cmd='appendix') then begin
           Decoration:=Leaf('Appendix',N.ID,Max(7,Round(Size*0.8)),0);
           Decoration.Color:=clGray; Decoration.Shape:=19; Decoration.W:=Width-20-LeftIndent;
           Decoration.H:=Max(22,Decoration.H);
@@ -3907,13 +5647,12 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         LineStart:=FRoot.Children.Count; Exit;
       end;
       if IsTeXInputCommand(Cmd) then begin
-        S:=ReadTeXGroup(N.Text,P,'{','}'); if S='' then S:=Trim(Copy(N.Text,P,MaxInt));
+        S:=ReadTeXInput(N.Text,Cmd,P).Target;
         Decoration:=Leaf('['+Cmd+': '+S+']',N.ID,Size,0); Decoration.Shape:=12; Decoration.Color:=clGray;
         Decoration.CharCount:=UTF8Length(N.Text); Append(Decoration); Exit;
       end;
-      if (Cmd='vspace') or (Cmd='vskip') or (Cmd='smallskip') or (Cmd='medskip') or (Cmd='bigskip') then begin
-        EndDisplay; NewLine; Decoration:=VerticalSpaceBox(N,Size);
-        Decoration.X:=10+LeftIndent; Decoration.Y:=Y; FRoot.Children.Add(Decoration); Inc(Y,Decoration.H); LineStart:=FRoot.Children.Count; Exit;
+      if ReadVerticalSkip(N.Text,Cmd,P,Space,TeXEngine,RegistryLengths(Macros)) and UsesStandardDefinition(FontSwitch) then begin
+        AddVerticalSpace(N,Size,Space,(Cmd<>'vspace') and (Cmd[1]='v')); Exit;
       end;
       Decoration:=TextAccentBox(N,Size);
       if Decoration<>nil then begin EndDisplay; Append(Decoration); Exit; end;
@@ -3921,7 +5660,25 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       if Decoration<>nil then begin EndDisplay; Append(Decoration); Exit; end;
       Decoration:=NativeBox(N,Size);
       if Decoration<>nil then begin
+        if (Cmd='indent') and SkipExplicitIndent then begin
+          Decoration.W:=0;
+          for I:=0 to High(Decoration.Stops) do Decoration.Stops[I]:=0;
+        end;
+        if IsPrimitiveBox(Cmd) and not (ExplicitHorizontal or ParagraphOpen or HboxLayout or TableCellLayout) and
+           (LineStart=FRoot.Children.Count) then begin
+          { A box in vertical mode goes straight onto the list. TeX uses
+            the same interline glue as it does between lines of a paragraph. }
+          EndDisplay;
+          if PreviousBaseline>=0 then Inc(Y,Round(InterlineGlue(TextInterlineSpacing(FTextStyle,FPointPixels),
+            PreviousDepth,Decoration.Baseline)));
+          Decoration.X:=10+LeftIndent; Decoration.Y:=Y;
+          PreviousBaseline:=Y+Decoration.Baseline; PreviousDepth:=Decoration.H-Decoration.Baseline;
+          if FVerticalBox then FRoot.W:=Max(FRoot.W,Decoration.W);
+          FRoot.Children.Add(Decoration);
+          Inc(Y,Decoration.H); LineStart:=FRoot.Children.Count; Exit;
+        end;
         if Cmd='hrule' then begin
+          if FVerticalBox then FRoot.W:=Max(FRoot.W,Decoration.W);
           EndDisplay; NewLine; Decoration.X:=10+LeftIndent; Decoration.Y:=Y;
           FRoot.Children.Add(Decoration); Inc(Y,Decoration.H); LineStart:=FRoot.Children.Count;
           PreviousBaseline:=-1; PreviousDepth:=0; Exit;
@@ -3932,7 +5689,9 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       end;
       Decoration:=PackageBox(N,Size);
       if Decoration<>nil then begin EndDisplay; Append(Decoration); Exit; end;
-      Expanded:=ExpandedProseMacro(N);
+    end;
+    if N.Kind in [mkCommand,mkEnvironment] then begin
+      Expanded:=ExpandCommand(N,False);
       if Expanded<>nil then begin
         Inc(FExpansionDepth);
         try Walk(Expanded,Size); finally Dec(FExpansionDepth); Expanded.Free; end;
@@ -3953,7 +5712,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       NewLine; P:=7; ReadTeXGroup(N.Prefix,P,'{','}'); ReadTeXGroup(N.Prefix,P,'[',']');
       Key:=ReadTeXGroup(N.Prefix,P,'{','}'); ReadTeXGroup(N.Prefix,P,'[',']');
       S:=ReadTeXGroup(N.Prefix,P,'{','}');
-      J:=DraftDimension(S,MeasureEm(Size),Width-20,(Width-20) div 3,MeasureEm(Size)/MathFontPoints(0));
+      J:=DraftDimension(S,MeasureEm(Size),Width-20,(Width-20) div 3,MeasureEm(Size)/DocumentFontSize);
       Decoration:=EnvironmentBox(N,Size,EnsureRange(J,80,Max(80,Width-60)));
       if not HideEditingMarks then begin
         LinkBox:=EditingCaption(N.Text); LinkBox.X:=10; LinkBox.Y:=Decoration.H;
@@ -3974,21 +5733,22 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       PreviousBaseline:=-1; PreviousDepth:=0; Exit;
     end;
     if (N.Kind=mkEnvironment) and FloatEnvironment(N.Text) then begin
-      NewLine; SavedAlign:=TextAlign; TextAlign:=0;
+      NewLine; SetAlignment(paJustified);
       for I:=0 to N.Children.Count-1 do if TMathNode(N.Children[I]).Kind<>mkOptional then Walk(TMathNode(N.Children[I]),Size);
-      NewLine; TextAlign:=SavedAlign; Exit;
+      NewLine; Exit;
     end;
     if N.Kind=mkTable then begin
       EndDisplay; NewLine; Decoration:=TableBox(N,Size);
-      Decoration.X:=10+LeftIndent; if (TextAlign=1) or (N.Text='longtable') then Decoration.X:=Max(10,(Width-Decoration.W) div 2)
-      else if TextAlign=2 then Decoration.X:=Max(10,Width-10-Decoration.W);
+      Decoration.X:=10+LeftIndent;
+      if (TextAlign.Mode=paCentered) or (N.Text='longtable') then Decoration.X:=Max(10,(Width-Decoration.W) div 2)
+      else if TextAlign.Mode=paRaggedLeft then Decoration.X:=Max(10,Width-10-Decoration.W);
       Decoration.Y:=Y; FRoot.Children.Add(Decoration); Inc(Y,Decoration.H);
       LineStart:=FRoot.Children.Count; X:=10+LeftIndent; LastWasSpace:=True;
       PreviousBaseline:=-1; PreviousDepth:=0; Exit;
     end;
     if (N.Kind=mkGroup) and (Pos('\caption',N.Prefix)=1) then begin
-      NewLine; Inc(Y,Round(MeasureEm(FMathBaseSize)*10/MathFontPoints(0))); CaptionFlow:=True;
-      CaptionFirst:=FRoot.Children.Count; CaptionY:=Y; SavedAlign:=TextAlign; TextAlign:=0;
+      NewLine; Inc(Y,Round(FPointPixels*10)); CaptionFlow:=True;
+      CaptionFirst:=FRoot.Children.Count; CaptionY:=Y; SetAlignment(paJustified);
       Mark:=nil; if Context<>nil then Mark:=Context.Mark(ContextOffset+MathSourceOffset(N)-Length(N.Prefix));
       S:='Caption'; if Mark<>nil then begin
         if Mark.Counter<>'' then S:=FStyles.Caption(Mark.Counter,Mark.Number)
@@ -4002,93 +5762,90 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         if I=CaptionFirst then CaptionY:=Decoration.Y+Decoration.Baseline;
         if Abs(Decoration.Y+Decoration.Baseline-CaptionY)>2 then J:=1;
       end;
-      if J=0 then for I:=CaptionFirst to FRoot.Children.Count-1 do Inc(TDraftBox(FRoot.Children[I]).X,Max(0,(Width-CaptionX-10) div 2));
-      CaptionFlow:=False; TextAlign:=SavedAlign; PreviousBaseline:=-1; PreviousDepth:=0; Exit;
+      if J=0 then FRoot.OffsetChildren(Max(0,(Width-CaptionX-10) div 2),0,CaptionFirst);
+      CaptionFlow:=False; PreviousBaseline:=-1; PreviousDepth:=0; Exit;
     end;
     if N.Kind=mkVerbatim then begin
       EndDisplay; NewLine; EnvironmentSpace:=EnvironmentSkip(N); VerticalSkip(EnvironmentSpace);
-      Decoration:=VerbatimBox(N,Size); Em:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
+      Decoration:=VerbatimBox(N,Size); Em:=FPointPixels;
       Decoration.X:=10+LeftIndent; Decoration.Y:=Y;
       if PreviousBaseline>=0 then Decoration.Y:=PreviousBaseline+
         Round(TextBaselineDistance(FTextStyle,PreviousDepth/Em,(Decoration.Baseline-InkTop(Decoration))/Em)*Em)-Decoration.Baseline;
       FRoot.Children.Add(Decoration); VerticalGlue:=0;
-      PreviousBaseline:=Decoration.Y+Decoration.H-Max(1,Round(FTextStyle.Baseline*FTextStyle.Spread*Em))+Decoration.Baseline;
+      PreviousBaseline:=Decoration.Y+Decoration.H-Max(1,Round(TextBaselineSkip(FTextStyle)*Em))+Decoration.Baseline;
       PreviousDepth:=Max(0,Decoration.Y+InkBottom(Decoration)-PreviousBaseline);
       Y:=PreviousBaseline+PreviousDepth; VerticalSkip(EnvironmentSpace);
       LineStart:=FRoot.Children.Count; X:=10+LeftIndent; LastWasSpace:=True; Exit;
     end;
     if (N.Kind=mkEnvironment) and ((N.Text='center') or (N.Text='flushleft') or (N.Text='flushright')) then begin
-      EndDisplay; NewLine; EnvironmentSpace:=EnvironmentSkip(N); VerticalSkip(EnvironmentSpace); SavedAlign:=TextAlign; Inc(AlignDepth);
-      if N.Text='center' then TextAlign:=1 else if N.Text='flushright' then TextAlign:=2 else TextAlign:=0;
+      EndDisplay; NewLine; EnvironmentSpace:=EnvironmentSkip(N); VerticalSkip(EnvironmentSpace); Inc(AlignDepth);
+      if N.Text='center' then SetAlignment(paCentered)
+      else if N.Text='flushright' then SetAlignment(paRaggedLeft) else SetAlignment(paRaggedRight);
       for I:=0 to N.Children.Count-1 do Walk(TMathNode(N.Children[I]),Size);
-      NewLine; VerticalSkip(EnvironmentSpace); TextAlign:=SavedAlign; Dec(AlignDepth); Exit;
+      NewLine; VerticalSkip(EnvironmentSpace); Dec(AlignDepth); Exit;
+    end;
+    if (N.Kind=mkEnvironment) and ((N.Text='quote') or (N.Text='quotation') or (N.Text='verse')) then begin
+      QuotedText; Exit;
     end;
     if (N.Kind=mkEnvironment) and (N.Text='description') then begin DescriptionList; Exit; end;
     if (N.Kind=mkEnvironment) and ((N.Text='itemize') or (N.Text='enumerate')) then begin
-      EndDisplay; NewLine; EnvironmentSpace:=EnvironmentSkip(N);
-      TextListSpacing(FTextStyle,ListDepth,Directory,TopPoints,BetweenPoints,@ItemSkipPoints,@ParagraphSkipPoints);
-      Em:=2.5;
-      ListOptions:=NativeListOptions(HeadingContext,N.TeX,N.Text,ListDepth);
-      if ListOptions.TopSep<>'' then EnvironmentSpace:=DraftDimension(ListOptions.TopSep,MeasureEm(Size),Width,EnvironmentSpace,MeasureEm(FMathBaseSize)/MathFontPoints(0));
-      if ListOptions.ItemSep<>'' then ItemSkipPoints:=TeXStyleDimension(ListOptions.ItemSep,FTextStyle.Points);
-      if ListOptions.Parsep<>'' then ParagraphSkipPoints:=TeXStyleDimension(ListOptions.Parsep,FTextStyle.Points);
-      BetweenPoints:=ItemSkipPoints+ParagraphSkipPoints;
-      if ListOptions.LeftMargin<>'' then Em:=DraftDimension(ListOptions.LeftMargin,MeasureEm(Size),Width,Round(2.5*MeasureEm(Size)),MeasureEm(FMathBaseSize)/MathFontPoints(0))/MeasureEm(Size);
+      EndDisplay; NewLine; ListMetrics(EnvironmentSpace,ListIndent);
       if (Macros<>nil) and Macros.Presentation then begin
-        Em:=2;
-        if ListDepth=0 then begin EnvironmentSpace:=Round(3*MeasureEm(FMathBaseSize)/MathFontPoints(0)); BetweenPoints:=3; end
-        else begin EnvironmentSpace:=Round(2*MeasureEm(FMathBaseSize)/MathFontPoints(0)); BetweenPoints:=0; end;
+        ListIndent:=Round(2*MeasureEm(Size));
+        if ListDepth=0 then begin EnvironmentSpace:=Round(3*FPointPixels); BetweenPoints:=3; end
+        else begin EnvironmentSpace:=Round(2*FPointPixels); BetweenPoints:=0; end;
       end;
       VerticalSkip(EnvironmentSpace);
-      SavedIndent:=LeftIndent; Inc(LeftIndent,Round(MeasureEm(Size)*Em)); ItemNumber:=ListOptions.Start-1; Inc(ListDepth);
+      Ordered:=N.Text='enumerate'; HasItem:=False;
+      if not ListOptions.HasLabel then ListOptions.LabelText:=ListLabelTemplate(Ordered,ListLevels[Ordered],Macros);
+      Inc(ListLevels[Ordered]);
+      SavedIndent:=LeftIndent; Inc(LeftIndent,ListIndent); ItemNumber:=ListOptions.Start-1; EnterList;
       for I:=0 to N.Children.Count-1 do begin
         Child:=TMathNode(N.Children[I]); if Child.Kind=mkOptional then Continue;
         for J:=0 to Child.Children.Count-1 do begin
           if Pos('\item',MathPreviewNode(TMathNode(Child.Children[J])).Prefix)<>1 then Continue;
-          NewLine; if ItemNumber>=ListOptions.Start then VerticalSkip(Round(BetweenPoints*MeasureEm(FMathBaseSize)/MathFontPoints(0)));
-          Inc(ItemNumber); X:=10+SavedIndent;
-          S:='•'; if N.Text='enumerate' then S:=IntToStr(ItemNumber)+'.';
-          if ListOptions.LabelText<>'' then S:=NativeListLabel(ListOptions.LabelText,ItemNumber);
+          NewLine; if HasItem then VerticalSkip(Round(BetweenPoints*FPointPixels));
+          HasItem:=True;
           Key:=MathPreviewNode(TMathNode(Child.Children[J])).Prefix;
           P:=6; if (Macros<>nil) and Macros.Presentation then ReadBeamerOverlay(Key,P);
-          Key:=ReadTeXGroup(Key,P,'[',']'); if Key<>'' then S:=Key;
+          SkipTeXSpace(Key,P); HasLabel:=Copy(Key,P,1)='[';
+          if HasLabel then S:=ReadTeXGroup(Key,P,'[',']')
+          else begin Inc(ItemNumber); S:=NativeListLabel(ListOptions.LabelText,ItemNumber); end;
           Decoration:=Leaf(S,-1,Size,0);
-          if ListOptions.LabelSep<>'' then X:=10+LeftIndent-Decoration.W-DraftDimension(ListOptions.LabelSep,MeasureEm(Size),Width,6,MeasureEm(FMathBaseSize)/MathFontPoints(0));
           if (Macros<>nil) and Macros.Presentation then begin
             Decoration.Color:=PresentationTheme.Color('item');
-            if (N.Text='itemize') and (Key='') then begin
+            if not Ordered and not (HasLabel or ListOptions.HasLabel) then begin
               Index:=ChooseTeXGlyph('math-symbol-'+IntToStr(MathFontPoints(0))+'-blacktriangleright');
               if Index>=0 then begin
                 Decoration.Free; Decoration:=MathGlyphBox(Index,-1,Size,0);
-                Inc(Decoration.Baseline,Round(1.25*MeasureEm(FMathBaseSize)/MathFontPoints(0)));
+                Inc(Decoration.Baseline,Round(1.25*FPointPixels));
               end;
               Decoration.Color:=PresentationTheme.Color('itemize item');
             end;
-            X:=10+LeftIndent-Round(0.5*MeasureEm(Size))-Decoration.W;
           end;
           if FBeamerProjection<>nil then begin
             ItemState:=FBeamerProjection.State(TMathNode(Child.Children[J]));
             Decoration.Covered:=ItemState.Visibility<>bvVisible;
             if ItemState.Alert then Decoration.Color:=PresentationTheme.Color('alerted text');
           end;
-          Append(Decoration); X:=Max(X+6,10+LeftIndent);
+          ListLabel(Decoration);
           Walk(TMathNode(Child.Children[J]),Size); NewLine;
         end;
       end;
-      Dec(ListDepth); VerticalSkip(EnvironmentSpace); LeftIndent:=SavedIndent; X:=10+LeftIndent; Exit;
+      Dec(ListLevels[Ordered]); LeaveList; VerticalSkip(EnvironmentSpace); LeftIndent:=SavedIndent; X:=10+LeftIndent; Exit;
     end;
     if (N.Kind=mkEnvironment) and (N.Text='abstract') then begin
-      EndDisplay; NewLine; SavedAlign:=TextAlign; SavedIndent:=LeftIndent; OldRight:=RightIndent;
+      EndDisplay; NewLine; SavedIndent:=LeftIndent; OldRight:=RightIndent;
       OldFont:=FDefaultFont; OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight;
       VerticalSkip(EnvironmentSkip(N)); ApplyDeclaration('\small');
-      TextAlign:=1; FDefaultStyle:=[fsBold];
+      SetAlignment(paCentered); FDefaultStyle:=[fsBold];
       S:='Abstract'; FontSwitch:=nil; if Macros<>nil then FontSwitch:=Macros.Find('abstractname');
       if (FontSwitch<>nil) and FontSwitch.Expandable and (FontSwitch.ArgCount=0) then S:=FontSwitch.Body;
-      Append(Leaf(S,-1,Size,0)); NewLine; FDefaultStyle:=[]; TextAlign:=0;
+      Append(Leaf(S,-1,Size,0)); NewLine; FDefaultStyle:=[]; SetAlignment(paJustified);
       Inc(LeftIndent,Round(2.5*MeasureEm(Size))); Inc(RightIndent,Round(2.5*MeasureEm(Size)));
       X:=10+LeftIndent; VerticalSkip(Round(0.5*MeasureEm(Size))); IndentPending:=True;
       for I:=0 to N.Children.Count-1 do Walk(TMathNode(N.Children[I]),Size);
-      NewLine; LeftIndent:=SavedIndent; RightIndent:=OldRight; TextAlign:=SavedAlign;
+      NewLine; LeftIndent:=SavedIndent; RightIndent:=OldRight;
       VerticalSkip(EnvironmentSkip(N)); X:=10+LeftIndent; Declaration:=False;
       FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; Exit;
     end;
@@ -4097,7 +5854,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       Info:=Context.Theorem(N.Text);
       if (Info<>nil) or (N.Text='proof') then
       begin
-        EndDisplay; NewLine; EnvironmentSpace:=EnvironmentSkip(N); VerticalSkip(EnvironmentSpace); IndentPending:=False; SavedAlign:=TextAlign; TextAlign:=0;
+        EndDisplay; NewLine; EnvironmentSpace:=EnvironmentSkip(N); VerticalSkip(EnvironmentSpace); IndentPending:=False; SetAlignment(paJustified);
         Mark:=Context.Mark(ContextOffset+MathSourceOffset(N)-Length(N.Prefix));
         OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight;
         if (N.Text='proof') or ((Info<>nil) and (Info.Style='remark')) then FDefaultStyle:=[fsItalic] else FDefaultStyle:=[fsBold];
@@ -4119,7 +5876,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         if (Info<>nil) and (Info.Style='plain') then FDefaultStyle:=[fsItalic];
         for I:=0 to N.Children.Count-1 do if TMathNode(N.Children[I]).Kind<>mkOptional then Walk(TMathNode(N.Children[I]),Size);
         if N.Text='proof' then begin Decoration:=Leaf('□',-1,Size,0); X:=Max(X,Width-Decoration.W-10); Append(Decoration); end;
-        FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; NewLine; VerticalSkip(EnvironmentSpace); TextAlign:=SavedAlign; Exit;
+        FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; NewLine; VerticalSkip(EnvironmentSpace); Exit;
       end;
     end;
     if (N.Kind in [mkTextCommand,mkRaw]) and (Copy(N.Text,1,1)='\') then
@@ -4141,54 +5898,50 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         for I:=1 to Decoration.CharCount do Decoration.Stops[I]:=Decoration.W;
         Append(Decoration); if Cmd='bibliography' then NewLine; Exit;
       end;
-      if (Cmd='centering') or (Cmd='raggedright') or (Cmd='raggedleft') then begin
-        NewLine; if Cmd='centering' then TextAlign:=1 else if Cmd='raggedleft' then TextAlign:=2 else TextAlign:=0; Exit;
+      if Cmd='leavevmode' then begin
+        if SuppressNextIndent then IndentPending:=False;
+        StartParagraph; ExplicitHorizontal:=True; Exit;
       end;
-      if Cmd='leavevmode' then begin ExplicitHorizontal:=True; Exit; end;
+      if Cmd='nointerlineskip' then begin
+        PreviousBaseline:=-1; SuppressInterline:=True; Exit;
+      end;
       if (Cmd='includegraphics') or (Cmd='includepdf') then begin
         EndDisplay; NewLine;
         if Cmd='includepdf' then Decoration:=PDFPagesBox(N,Size) else Decoration:=FigureBox(N,Size);
         if (Cmd='includepdf') and OverlaySourceControls and (Decoration.Children.Count>0) then begin
           { Each included sheet is a separate pagination line. Keep the PDF
             vector surfaces shared; never rasterize a whole multi-page strip. }
-          while Decoration.Children.Count>0 do begin
-            LinkBox:=TDraftBox(Decoration.Children.Extract(Decoration.Children[0]));
-            LinkBox.X:=10; LinkBox.Y:=Y; Inc(Y,LinkBox.H); FRoot.Children.Add(LinkBox);
+          for I:=0 to Decoration.Children.Count-1 do begin
+            LinkBox:=TDraftBox(Decoration.Children.Transfer(I,FRoot.Children));
+            LinkBox.X:=10; LinkBox.Y:=Y; Inc(Y,LinkBox.H);
           end;
           Decoration.Free;
           LineStart:=FRoot.Children.Count; X:=10; LastWasSpace:=True;
           PreviousBaseline:=-1; PreviousDepth:=0; Exit;
         end;
         Decoration.X:=10+LeftIndent;
-        if TextAlign=1 then Decoration.X:=Max(10,(Width-Decoration.W) div 2);
+        if TextAlign.Mode=paCentered then Decoration.X:=Max(10,(Width-Decoration.W) div 2);
         Decoration.Y:=Y; FRoot.Children.Add(Decoration); Inc(Y,Decoration.H+3);
         LineStart:=FRoot.Children.Count; X:=10+LeftIndent; LastWasSpace:=True;
         PreviousBaseline:=-1; PreviousDepth:=0; Exit;
       end;
       if Cmd='par' then begin
-        if not HideEditingMarks then begin
-          Decoration:=Leaf('',N.ID,Size,0); Decoration.Shape:=13; Decoration.W:=Max(9,Round(MeasureEm(Size)*0.8));
-          Decoration.CharCount:=UTF8Length(N.Text); SetLength(Decoration.Stops,Decoration.CharCount+1);
-          for I:=1 to Decoration.CharCount do Decoration.Stops[I]:=Decoration.W;
-          { A paragraph-end marker is an overlay, not an extra strut or line. }
-          Decoration.Y:=-Decoration.Baseline; LinkBox:=TDraftBox.Create;
-          LinkBox.Nonbreaking:=True; LinkBox.HasInkMetric:=True; LinkBox.Children.Add(Decoration);
-          if LineStart<FRoot.Children.Count then Append(LinkBox)
-          else begin LinkBox.X:=X; LinkBox.Y:=Y; FRoot.Children.Add(LinkBox); LineStart:=FRoot.Children.Count; end;
-        end;
-        NewLine; IndentPending:=True; Exit;
+        BreakMarker(N,Size);
+        ParagraphBreak; Exit;
       end;
-      if (Cmd='\') or (Cmd='newline') or (Cmd='linebreak') or
-         (Cmd='newpage') or (Cmd='clearpage') or (Cmd='pagebreak') then begin
-        Decoration:=Leaf('',N.ID,Size,0); Decoration.Shape:=13; Decoration.W:=Max(9,Round(MeasureEm(Size)*0.8));
-        if (Cmd='newpage') or (Cmd='clearpage') or (Cmd='pagebreak') then Decoration.BreakPenalty:=-10000;
-        Decoration.CharCount:=UTF8Length(N.Text); SetLength(Decoration.Stops,Decoration.CharCount+1);
-        for I:=1 to Decoration.CharCount do Decoration.Stops[I]:=Decoration.W;
-        Append(Decoration); NewLine; Exit;
+      if ((Cmd='\') or (Cmd='newline')) and ReadTextLineBreak(N.Text,Cmd,P,Space,KeepNext,RegistryLengths(Macros)) then begin
+        BreakKind:=lbFill;
+        if (Cmd='\') and ((TextAlign.Mode<>paJustified) or
+          ListParagraph.Verse) then BreakKind:=lbParagraph;
+        LineGlue:=ParagraphGlue(Space,FTextStyle,Directory);
+        AppendLineBreak(N,Size,-10000,BreakKind,Round(LineGlue.Width*FPointPixels),KeepNext);
+        if (BreakKind=lbParagraph) and ListParagraph.Verse then IndentPending:=True;
+        Exit;
       end;
-      if (Cmd='nolinebreak') or (Cmd='nopagebreak') then begin
-        Decoration:=Leaf('',N.ID,Size,0); Decoration.CharCount:=UTF8Length(N.Text);
-        SetLength(Decoration.Stops,Decoration.CharCount+1); Append(Decoration); Exit;
+      if (Cmd='newpage') or (Cmd='clearpage') then begin
+        EndDisplay; NewLine; Penalty:=PageEjectPenalty;
+        if Cmd='clearpage' then Penalty:=PageClearPenalty;
+        AddPageAdjustment(N,Size,Penalty,False); IndentPending:=True; Exit;
       end;
       if IsLabelReference(Cmd) then
       begin
@@ -4203,30 +5956,23 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         Append(Decoration); Exit;
       end;
     end;
-    if (N.Kind=mkGroup) and IsVerbatimField(N) then begin
-      EndDisplay;
-      OldFont:=FDefaultFont; OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight;
-      FTextStyle.Family:=FTextStyle.Mono; FTextStyle.Series:='m'; FTextStyle.Shape:='n';
-      FDefaultFont:='Latin Modern Mono'; FDefaultStyle:=[]; FDefaultHeight:=0;
-      for I:=0 to N.Children.Count-1 do begin
-        Child:=TMathNode(N.Children[I]); Decoration:=Leaf(Child.Text,Child.ID,Size,0); Append(Decoration);
-      end;
-      FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; Exit;
-    end;
-    if (N.Kind=mkRaw) and (Copy(N.Text,1,5)='\verb') then begin
-      P:=6; if (P<=Length(N.Text)) and (N.Text[P]='*') then Inc(P);
-      S:=Copy(N.Text,P+1,Max(0,Length(N.Text)-P-1));
-      OldFont:=FDefaultFont; OldHeight:=FDefaultHeight; FDefaultFont:='Latin Modern Mono'; FDefaultHeight:=0;
-      Decoration:=Leaf(S,N.ID,Size,0); Decoration.CharCount:=UTF8Length(N.Text);
-      SetLength(Decoration.Stops,Decoration.CharCount+1);
-      for I:=0 to Decoration.CharCount do Decoration.Stops[I]:=Round(Decoration.W*I/Max(1,Decoration.CharCount));
-      Append(Decoration); FDefaultFont:=OldFont; FDefaultHeight:=OldHeight; Exit;
+    if InlineLiteralGroup(N) and (N.Children.Count=1) then begin
+      EndDisplay; Append(InlineCodeBox(N,Size)); Exit;
     end;
     if N.Kind=mkFormula then
     begin
+      SpaceFactor:=1000;
+      if (NextRun<Length(FInlineRuns)) and RestoreInlineRun(FInlineRuns[NextRun],N.ID,Size) then begin
+        Inc(NextRun); Exit;
+      end;
+      StartBudget:=FExpansionBudget;
       LastLineRight:=10;
       if not IsInlineFormula(N) then begin
-        EndDisplay; NewLine;
+        EndDisplay; NewLine(False);
+        { A display occupies three lines. TeX uses the middle line for
+          displaywidth and displayindent, then resumes the same paragraph. }
+        Display:=LineMeasure(Shape,ParagraphLines+1,Width-20-LeftIndent-RightIndent,FPointPixels);
+        FMathWidth:=Max(1,Round(Display.Width)); Inc(ParagraphLines,3);
         for I:=FRoot.Children.Count-1 downto 0 do begin
           Decoration:=TDraftBox(FRoot.Children[I]);
           if Decoration.Text='' then Continue;
@@ -4240,26 +5986,34 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       begin
         AMSDisplay:=(Pos('\begin{align',N.Prefix)=1) or (Pos('\begin{gather',N.Prefix)=1) or
           (Pos('\begin{eqnarray',N.Prefix)=1);
-        Em:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
-        ShortDisplay:=not AMSDisplay and (LastLineRight+2*MeasureEm(Size)<(Width-Decoration.W)/2);
-        TextDisplaySpacing(FTextStyle,ShortDisplay,Directory,TopPoints,BetweenPoints);
+        Em:=FPointPixels;
+        Decoration.X:=10+LeftIndent+Round(Display.Indent)+Max(0,(FMathWidth-Decoration.W) div 2);
+        FMathWidth:=Width-20;
+        ShortDisplay:=not AMSDisplay and (LastLineRight+2*MeasureEm(Size)<Decoration.X);
+        TextDisplaySpacing(FTextStyle,ShortDisplay,Directory,TopPoints,BetweenPoints,RegistryLengths(Macros));
         DisplayAbove:=Round(TopPoints*Em); DisplayBelow:=Round(BetweenPoints*Em);
-        if Decoration.Anchored and not Reflow then Y:=Max(Y,Decoration.Anchor.Top)
+        if Decoration.Anchored and not Reflow then Y:=Max(Y,Decoration.Art.Anchor.Top)
         else if PreviousBaseline>=0 then Y:=PreviousBaseline+
           { TeX appends the complete display box, including its alignment
             strut. Using glyph ink here removes space between displays. }
           Round(TextBaselineDistance(FTextStyle,PreviousDepth/Em,Decoration.Baseline/Em)*Em)-Decoration.Baseline+DisplayAbove
         else Inc(Y,DisplayAbove);
-        Decoration.Anchored:=False; Decoration.X:=Max(10,(Width-Decoration.W) div 2); Decoration.Y:=Y;
+        Decoration.Anchored:=False; Decoration.Y:=Y;
         FRoot.Children.Add(Decoration); VerticalGlue:=0; DisplayBottom:=Y+Decoration.H; Y:=DisplayBottom;
         PreviousBaseline:=Decoration.Y+Decoration.Baseline;
         PreviousDepth:=Max(0,Decoration.H-Decoration.Baseline);
-        AfterDisplay:=True; X:=10+LeftIndent; LineStart:=FRoot.Children.Count;
+        AfterDisplay:=True; IndentPending:=False; SuppressNextIndent:=False;
+        X:=10+LeftIndent; LineStart:=FRoot.Children.Count;
         Above:=0; Below:=0; LineBaseline:=-1; AnchorLine:=-1; LastWasSpace:=True;
         Exit;
       end;
       EndDisplay;
+      I:=FRoot.Children.Count;
       AppendInlineFormula(Decoration);
+      if NextRun<Length(FInlineRuns) then begin
+        SaveInlineRun(FInlineRuns[NextRun],I,N.ID,Size,StartBudget-FExpansionBudget);
+        Inc(NextRun);
+      end;
       Exit;
     end;
     if N.Kind=mkProse then begin Prose(N,Size); Exit; end;
@@ -4269,45 +6023,47 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
       Decoration:=NativeBox(N,Size);
       if Decoration<>nil then begin Append(Decoration); Exit; end;
       S:=N.Text;
+      if S='\-' then begin
+        Decoration:=Leaf('-',N.ID,Size,0);
+        Decoration.HyphenWidth:=Decoration.LineAdvance;
+        Decoration.ReleaseRun; Decoration.Text:=''; Decoration.W:=0;
+        Decoration.BreakAfter:=True; Decoration.SetAtomicStops(Length(S));
+        Append(Decoration); Exit;
+      end;
+      if (S='\@') or (S='\nocorr') or (S='\/') then begin
+        if S='\@' then SpaceFactor:=1000 else if S='\/' then CorrectItalic(False);
+        Decoration:=Leaf('',N.ID,Size,0); Decoration.SetAtomicStops(UTF8Length(S));
+        AppendInsertion(Decoration); Exit;
+      end;
       if (S='\LaTeX') or (S='\LaTeX{}') or (S='\TeX') or (S='\TeX{}') then
       begin Append(LogoBox(N,Size)); Exit; end;
       if (S='\ ') or (S='\space') or (S='\space{}') then begin
-        Decoration:=Leaf(' ',N.ID,Size,0); Decoration.CharCount:=UTF8Length(N.Text);
-        SetLength(Decoration.Stops,Decoration.CharCount+1); Decoration.Stops[0]:=0;
-        for I:=1 to Decoration.CharCount do Decoration.Stops[I]:=Decoration.W;
+        Decoration:=Leaf(' ',N.ID,Size,0);
+        if S='\ ' then WordGlue(Decoration,1000) else WordGlue(Decoration,SpaceFactor);
+        Decoration.SetAtomicStops(UTF8Length(N.Text));
         Append(Decoration); Exit;
       end;
       Decoration:=TextSymbolBox(N,Size); if Decoration<>nil then begin Append(Decoration); Exit; end;
       Append(Leaf(S,N.ID,Size,0)); Exit;
     end;
     OldFont:=FDefaultFont; OldStyle:=FDefaultStyle; OldHeight:=FDefaultHeight; OldColor:=FDefaultColor;
-    Heading:=(N.Kind=mkGroup) and ((Pos('\section',N.Prefix)=1) or
-      (Pos('\subsection',N.Prefix)=1) or (Pos('\subsubsection',N.Prefix)=1) or
-      (Pos('\chapter',N.Prefix)=1) or (Pos('\part',N.Prefix)=1) or
-      (Pos('\paragraph',N.Prefix)=1) or (Pos('\subparagraph',N.Prefix)=1));
+    Heading:=(N.Kind=mkGroup) and N.SectionChange;
     if Heading then
     begin
-      EndDisplay; NewLine; IndentPending:=False; P:=1; HeadingName:=ReadTeXCommand(N.Prefix,P);
-      HeadingFormat:=FStyles.Heading(HeadingName,Copy(N.Prefix,P,1)='*');
-      HeadingStyle:=FStyles.Style(HeadingFormat.Format);
-      ApplyTextStyle(FTextStyle,HeadingFormat.Format,Directory);
-      SavedAlign:=TextAlign; SavedIndent:=LeftIndent; OldRight:=RightIndent; OldHang:=HeadingHang;
+      EndDisplay; NewLine; IndentPending:=False; P:=1; HeadingName:=ReadTeXCommand(N.Prefix,P); SkipTeXSpace(N.Prefix,P);
+      HeadingStarred:=Copy(N.Prefix,P,1)='*'; HeadingFormat:=FStyles.Heading(HeadingName,HeadingStarred);
+      SavedIndent:=LeftIndent; OldRight:=RightIndent; OldHang:=HeadingHang;
       OldUppercase:=HeadingUppercase;
-      OldHeadingSize:=FHeadingSize; OldHeadingPoints:=FHeadingPoints;
-      FDefaultStyle:=[]; if HeadingStyle.Bold then Include(FDefaultStyle,fsBold);
-      if HeadingStyle.Italic then Include(FDefaultStyle,fsItalic);
-      case HeadingStyle.Family of
-        'sf':FDefaultFont:='Latin Modern Sans'; 'tt':FDefaultFont:='Latin Modern Mono';
-        else FDefaultFont:=ResolveTeXFont('CMR10');
-      end;
-      if HeadingStyle.HasColor then FDefaultColor:=RGBToColor((HeadingStyle.Color shr 16) and 255,(HeadingStyle.Color shr 8) and 255,HeadingStyle.Color and 255);
-      FDefaultHeight:=0; TextAlign:=HeadingStyle.Alignment;
-      Em:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
+      WasHeading:=FInHeading;
+      ApplyHeading(HeadingFormat.Format);
+      FDefaultHeight:=0;
+      if HeadingStyle.HasAlignment then SetAlignment(HeadingStyle.Alignment);
+      Em:=FPointPixels;
       if Trim(HeadingFormat.Left)='\parindent' then
-        Inc(LeftIndent,Round(DocumentParagraphIndent(HeadingContext,OldTextStyle.Points)*Em))
+        Inc(LeftIndent,Round(OldTextStyle.Lengths.Width[llParIndent]*Em))
       else Inc(LeftIndent,Round(TeXStyleDimension(HeadingFormat.Left,HeadingStyle.Points)*Em));
       RightIndent:=Round(TeXStyleDimension(HeadingFormat.Right,HeadingStyle.Points)*Em);
-      if FRoot.Children.Count>0 then Inc(Y,Round(Abs(TeXStyleDimension(HeadingFormat.Above,MathFontPoints(0)))*Em));
+      if FRoot.Children.Count>0 then Inc(Y,Round(Abs(TeXStyleDimension(HeadingFormat.Above,DocumentFontSize))*Em));
       PreviousBaseline:=-1; PreviousDepth:=0; X:=10+LeftIndent; HeadingHang:=0; HeadingStart:=X;
       if (HeadingFormat.Shape='runin') and (LeftIndent<>SavedIndent) then begin
         { The run-in indent belongs to the heading's first line, not to the
@@ -4315,29 +6071,19 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         Decoration:=TDraftBox.Create; Decoration.W:=LeftIndent-SavedIndent;
         LeftIndent:=SavedIndent; X:=10+LeftIndent; Decoration.Nonbreaking:=True; Append(Decoration);
       end;
-      Size:=Max(1,Round(FMathBaseSize*HeadingStyle.Points/MathFontPoints(0)));
-      FHeadingSize:=Size; FHeadingPoints:=HeadingStyle.Points;
-      S:=''; if NumberedHeading(N) then S:=FStyles.HeadingLabel(HeadingFormat.LabelCode,Sections);
+      S:='';
+      if NumberedHeading(HeadingName,HeadingStarred) then begin
+        if SeedSectionState then S:=FStyles.HeadingLabel(HeadingFormat.LabelCode,Sections)
+        else S:=FStyles.HeadingLabel(HeadingFormat.LabelCode,Sections,Macros);
+      end;
       if S<>'' then begin
         Append(Leaf(S,-1,Size,0));
         Separator:=Round(TeXStyleDimension(HeadingFormat.Separator,HeadingStyle.Points)*Em);
         if HeadingFormat.Shape='display' then begin NewLine; Inc(Y,Separator); PreviousBaseline:=-1; end
         else begin Decoration:=TDraftBox.Create; Decoration.W:=Separator; Append(Decoration); end;
       end;
-      if (HeadingFormat.Shape='hang') and (TextAlign=0) then HeadingHang:=X-HeadingStart;
-      if HeadingFormat.BeforeCode<>'' then begin
-        HeadingStyle:=FStyles.Style(HeadingFormat.Format+HeadingFormat.BeforeCode);
-        ApplyTextStyle(FTextStyle,HeadingFormat.BeforeCode,Directory);
-        FDefaultStyle:=[]; if HeadingStyle.Bold then Include(FDefaultStyle,fsBold);
-        if HeadingStyle.Italic then Include(FDefaultStyle,fsItalic);
-        case HeadingStyle.Family of
-          'sf':FDefaultFont:='Latin Modern Sans'; 'tt':FDefaultFont:='Latin Modern Mono';
-          else FDefaultFont:=ResolveTeXFont('CMR10');
-        end;
-        if HeadingStyle.HasColor then FDefaultColor:=RGBToColor((HeadingStyle.Color shr 16) and 255,(HeadingStyle.Color shr 8) and 255,HeadingStyle.Color and 255);
-        Size:=Max(1,Round(FMathBaseSize*HeadingStyle.Points/MathFontPoints(0)));
-        FHeadingSize:=Size; FHeadingPoints:=HeadingStyle.Points;
-      end;
+      if (HeadingFormat.Shape='hang') and (TextAlign.Mode in [paJustified,paRaggedRight]) then HeadingHang:=X-HeadingStart;
+      if HeadingFormat.BeforeCode<>'' then ApplyHeading(HeadingFormat.BeforeCode);
       HeadingUppercase:=Pos('\MakeUppercase',HeadingFormat.BeforeCode)>0;
       BeforeHeading:=FStyles.Text(HeadingFormat.BeforeCode,'','');
       if BeforeHeading<>'' then Append(Leaf(BeforeHeading,-1,Size,0));
@@ -4355,17 +6101,20 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
           end;
         end;
         Decoration:=TDraftBox.Create;
-        Decoration.W:=Round(Abs(TeXStyleDimension(HeadingFormat.Below,MathFontPoints(0)))*Em);
+        Decoration.W:=Round(Abs(TeXStyleDimension(HeadingFormat.Below,DocumentFontSize))*Em);
         Decoration.InterCharacterGlue:=True; Decoration.MathGlue:=True; Append(Decoration);
         LastWasSpace:=True; RunInPending:=True;
       end else begin
-        NewLine; Inc(Y,Round(Max(0,TeXStyleDimension(HeadingFormat.Below,MathFontPoints(0)))*Em));
+        NewLine; Inc(Y,Round(Max(0,TeXStyleDimension(HeadingFormat.Below,DocumentFontSize))*Em));
         PreviousBaseline:=-1; PreviousDepth:=0;
       end;
-      TextAlign:=SavedAlign; LeftIndent:=SavedIndent; RightIndent:=OldRight; HeadingHang:=OldHang;
+      LeftIndent:=SavedIndent; RightIndent:=OldRight; HeadingHang:=OldHang;
       HeadingUppercase:=OldUppercase;
-      FHeadingSize:=OldHeadingSize; FHeadingPoints:=OldHeadingPoints;
-      if HeadingFormat.Shape<>'runin' then begin X:=10+LeftIndent; IndentPending:=AutoIndent; end;
+      FInHeading:=WasHeading;
+      if HeadingFormat.Shape<>'runin' then begin
+        X:=10+LeftIndent; SuppressNextIndent:=not HeadingFormat.IndentAfter;
+        IndentPending:=AutoIndent and not SuppressNextIndent;
+      end;
       FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; FDefaultColor:=OldColor; Exit;
     end;
     if (FLayout<>nil) and (Length(FLayout.Anchors)>0) and (N.Kind=mkGroup) and (FTextStyleDepth=0) and not DescriptionFlow then
@@ -4383,33 +6132,41 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
         end;
       end;
     end;
+    FontCommand:=(FormatName<>'') and (FormatName<>'\underline') and (FormatName<>'\textcolor') and
+      (Copy(N.Prefix,1,1)='\');
     if FormatName<>'' then begin
-      if fsBold in FDefaultStyle then FTextStyle.Series:='bx';
+      if (fsBold in FDefaultStyle) and (FTextStyle.Series='m') then FTextStyle.Series:='bx';
       if (fsItalic in FDefaultStyle) and (FTextStyle.Shape='n') then FTextStyle.Shape:='it';
       ApplyTextStyle(FTextStyle,N.Prefix,Directory);
-      FDefaultHeight:=0;
-      FDefaultFont:='Latin Modern Roman';
-      if FTextStyle.Family=FTextStyle.Sans then FDefaultFont:='Latin Modern Sans'
-      else if FTextStyle.Family=FTextStyle.Mono then FDefaultFont:='Latin Modern Mono';
+      UseTextFamily;
       Exclude(FDefaultStyle,fsBold); Exclude(FDefaultStyle,fsItalic);
       if (FTextStyle.Series='b') or (FTextStyle.Series='bx') then Include(FDefaultStyle,fsBold);
       if (Pos('it',FTextStyle.Shape)>0) or (Pos('sl',FTextStyle.Shape)>0) then Include(FDefaultStyle,fsItalic);
-      Size:=EnsureRange(Round(FTextStyle.Points*FMathBaseSize/MathFontPoints(0)),1,240);
+      if FontCommand then MaybeCorrect(FTextStyle,FDefaultStyle,False);
+      Size:=EnsureRange(Round(FTextStyle.Points*FMathBaseSize/DocumentFontSize),1,240);
     end;
     if Pos('\textcolor',N.Prefix)=1 then begin
       P:=1; ReadTeXCommand(N.Prefix,P); Key:=ReadTeXGroup(N.Prefix,P,'[',']');
       S:=ReadTeXGroup(N.Prefix,P,'{','}');
-      FDefaultColor:=DocumentColor(S,Key,HeadingContext+Copy(FSource,1,Max(0,MathSourceOffset(N)-Length(N.Prefix))));
+      FDefaultColor:=TextColorAt(N,S,Key);
     end;
     if (N.Kind=mkRaw) and ((N.Text='{') or (N.Text='}')) then GrayBrace(N.Text)
     else if (N.Kind=mkRaw) and (Trim(N.Text)<>'') then Prose(N,Size);
     if (N.Kind=mkGroup) and (N.Prefix='{') and (N.Text<>'@beamer:argument') then GrayBrace('{');
     for I:=0 to N.Children.Count-1 do Walk(TMathNode(N.Children[I]),Size);
+    if FontCommand then MaybeCorrect(OldTextStyle,OldStyle,True);
     if (N.Kind=mkGroup) and (N.Prefix='{') and (N.Suffix='}') and (N.Text<>'@beamer:argument') then GrayBrace('}');
     FDefaultFont:=OldFont; FDefaultStyle:=OldStyle; FDefaultHeight:=OldHeight; FDefaultColor:=OldColor;
     finally
       HideEditingMarks:=OldMarks;
-      if not Declaration then begin FTextStyleDepth:=OldTextDepth; FTextStyle:=OldTextStyle; end;
+      if Scoped then begin
+        Shape:=SavedShape; TextAlign:=SavedAlign; FLineWidth:=SavedLineWidth; LineSkipScope:=SkipScope.Parent;
+        if Width<>SavedWidth then begin Width:=SavedWidth; FMathWidth:=Width-20; end;
+      end;
+      if N.Kind=mkEnvironment then Dec(EnvironmentDepth);
+      { A row is a sequence of tokens, so its declarations remain in effect
+        until the surrounding TeX group closes or the paragraph is appended. }
+      if not Declaration and (N.Kind<>mkRow) then begin FTextStyleDepth:=OldTextDepth; FTextStyle:=OldTextStyle; end;
       if LocalScope<>nil then begin MacroScopes.Delete(MacroScopes.Count-1); Macros:=OuterScope; LocalScope.Free; end;
     end;
   end;
@@ -4417,11 +6174,12 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
   var Name,Role,ThemeFont:string; Caption:TDraftBox; First,I,OldDepth:Integer; State:TBeamerNodeState; OldColor:TColor;
       SavedTextStyle:TTeXTextStyle;
   begin
+    if TrackPageTimes then PageSourceCursor:=EnsureRange(MathSourceOffset(N)-SourceBase,0,Length(FSource));
     if (N.Kind=mkTextCommand) and (Copy(N.Text,1,6)='\color') then begin
       I:=1; Name:=ReadTeXCommand(N.Text,I);
       if Name='color' then begin
         Role:=ReadTeXGroup(N.Text,I,'[',']'); Name:=ReadTeXGroup(N.Text,I,'{','}');
-        FDefaultColor:=DocumentColor(Name,Role,HeadingContext); Exit;
+        FDefaultColor:=TextColorAt(N,Name,Role); Exit;
       end;
     end;
     if N.Hidden and (N.Kind=mkRaw) then Exit;
@@ -4433,7 +6191,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     State:=Default(TBeamerNodeState); if FBeamerProjection<>nil then State:=FBeamerProjection.State(N);
     if State.Visibility=bvAbsent then Exit;
     if (Role='titlepage') or (Role='maketitle') then begin
-      EndDisplay; NewLine; Caption:=BeamerTitlePage(N,Width-20-LeftIndent-RightIndent);
+      EndDisplay; NewLine; Caption:=BeamerTitlePage(Width-20-LeftIndent-RightIndent);
       Caption.X:=10+LeftIndent; Caption.Y:=Y; FRoot.Children.Add(Caption); Inc(Y,Caption.H);
       LineStart:=FRoot.Children.Count; X:=10+LeftIndent; PreviousBaseline:=-1; PreviousDepth:=0; Exit;
     end;
@@ -4444,7 +6202,7 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     else if Role='structure' then begin FDefaultColor:=PresentationTheme.Color('structure'); ThemeFont:=PresentationTheme.Font('structure'); end;
     SavedTextStyle:=FTextStyle; OldDepth:=FTextStyleDepth;
     if ThemeFont<>'' then begin ApplyTextStyle(FTextStyle,ThemeFont,Directory); Inc(FTextStyleDepth); end;
-    if FTextStyleDepth>0 then Size:=EnsureRange(Round(FTextStyle.Points*FMathBaseSize/MathFontPoints(0)),1,1920);
+    if FTextStyleDepth>0 then Size:=EnsureRange(Round(FTextStyle.Points*FMathBaseSize/DocumentFontSize),1,1920);
     try WalkContent(N,Size); finally
       FDefaultColor:=OldColor;
       if ThemeFont<>'' then begin FTextStyle:=SavedTextStyle; FTextStyleDepth:=OldDepth; end;
@@ -4487,39 +6245,60 @@ var X,Y,LineStart,Above,Below,LineBaseline,AnchorShift,AnchorLine,LeftIndent,Rig
     for I:=0 to N.Children.Count-1 do PageMarks(TMathNode(N.Children[I]));
   end;
 begin
-  if (Context<>nil) and not Context.NativePageLayout and HasPageReferences(Source) then begin
+  { Nested boxes use their enclosing paragraph's page map. Their local text
+    width does not change the pagination of the document. }
+  if (Context<>nil) and not Context.NativePageLayout and not FInheritedContext and
+    (((StyleSeed=nil) and (PreparedTextStyle=nil)) or
+     ((Context.NativePageWidth=0) and (Context.NativePageJob=nil))) and HasPageReferences(Source) then begin
     NativeEm:=PixelsPerEm; if NativeEm<=0 then NativeEm:=FontSize*Canvas.Font.PixelsPerInch/72;
     EnsureNativePages(Canvas,Context,Directory,Width,FontSize,Scale,NativeEm,TeXEngine);
   end;
+  PreviousRoot:=nil;
+  WordEdit:=WordEdit and (FRoot<>nil) and FReusableWords and (FScale=Scale) and
+    (Macros<>nil) and (Macros.Revision=FWordRegistryRevision);
   SourceIndex:=TMathSourceIndex.Create(Node);
   try
   if FBeamerThemeOwner and ((Macros=nil) or not Macros.Presentation) then begin
     FreeAndNil(FBeamerTheme); FBeamerThemeOwner:=False; FBeamerContext:='';
   end;
-  if FTextShapes=nil then begin FTextShapes:=TStringList.Create; FTextShapes.NameValueSeparator:=#2; FTextShapes.CaseSensitive:=True; end;
-  FTextShapes.Clear;
+  { Each batch shares font choices only for the lifetime of one layout pass. }
+  if PreparedShapes<>nil then FTextShapes:=PreparedShapes^;
   FDefaultFont:=ResolveTeXFont('CMR10');
   if Pos('12pt',HeadingContext)>0 then FDefaultFont:=ResolveTeXFont('CMR12');
   if FDefaultFont='' then FDefaultFont:='Latin Modern Roman';
   FDefaultStyle:=[]; FDefaultColor:=TextColorSeed; FDefaultHeight:=0; FMathLeaf:=False; FMathStyle:=''; FDisplayMath:=not Paragraph;
   FTextStyleDepth:=0;
-  FMathLevel:=0; FMathBaseSize:=FontSize; FHeadingSize:=0; FHeadingPoints:=0;
+  if DocumentFontSize<=0 then DocumentFontSize:=10;
+  if DocumentFontSize=11 then SetMathSizes(FMathSize,10.95,Directory,Macros)
+  else SetMathSizes(FMathSize,DocumentFontSize,Directory,Macros);
+  FMathSize.SingleSizeDelimiter:=TeXEngine='lualatex';
+  FMathSize.Level:=0; FMathBaseSize:=FontSize; FCramped:=False; FInHeading:=False;
+  FillChar(FSymbolMetrics,SizeOf(FSymbolMetrics),0);
   if TextStyleSeed.Points>0 then begin FTextStyle:=TextStyleSeed; FTextStyleDepth:=1; end
+  else if PreparedTextStyle<>nil then FTextStyle:=PreparedTextStyle^
   else FTextStyle:=InitialTextStyle(HeadingContext,Directory,TeXEngine,Macros);
-  FOpenTypeText:=FTextStyle.Encoding='TU';
-  ParagraphLineStyle:=FTextStyle;
-  FTextEncoding:=FTextStyle.Encoding; FTextRoman:=FTextStyle.Roman; FTextSans:=FTextStyle.Sans; FTextMono:=FTextStyle.Mono;
-  FCanvas:=Canvas;
+  FCanvas:=Canvas; FLayoutCanvas:=Canvas;
   { Native font changes can reset PixelsPerInch on Qt. Layout distances use
     the document's exact preview scale rather than a rounded native font size. }
   FEmFactor:=Canvas.Font.PixelsPerInch/72;
   if PixelsPerEm>0 then FEmFactor:=PixelsPerEm/Max(1,FontSize);
-  FMatrixGap:=Round(MeasureEm(FontSize));
-  if Pos('12pt',HeadingContext)>0 then FMatrixGap:=Round(FMatrixGap*10/12)
-  else if Pos('11pt',HeadingContext)>0 then FMatrixGap:=Round(FMatrixGap*10/11);
-  FLayout:=Previous; FSource:=Source; FScale:=Scale;
+  FPointPixels:=MeasureEm(FontSize)/DocumentFontSize;
+  FLayout:=Previous; FSource:=Source; FScale:=Scale; ColorScope:=-1;
+  SpaceFactor:=1000; LastPrinted:=Length(FSource); WordSkipRevision:=High(QWord);
+  while (LastPrinted>0) and (FSource[LastPrinted]<=' ') do Dec(LastPrinted);
+  FPageContributions:=nil; PageSourceCursor:=0;
+  FTextEdges:=Default(TPageTextEdges); FFirstTextBox:=-1; FLastTextBox:=-1; FLastTextBottom:=0;
+  SuppressInterline:=False; EnvironmentDepth:=0;
+  ListParagraph:=Default(TListParagraph);
+  ListLevels[False]:=0; ListLevels[True]:=0;
+  ParagraphOpen:=False; HadParagraph:=False;
+  { A repeated assignment can become effective after an edit in an earlier
+    block. Keep its paragraph positions even while the register value matches. }
+  TrackPageTimes:=PageLayout and ((Pos('\topskip',Source)>0) or ((Context<>nil) and
+    Context.PageTopSkipChanges(ContextOffset,ContextOffset+Length(Source))));
   if FStyles=nil then FStyles:=TTeXStyles.Create;
   if StyleSeed<>nil then FStyles.Assign(StyleSeed)
+  else if PreparedStyles<>nil then FStyles.Assign(PreparedStyles)
   else begin
     if FBaseStyles=nil then FBaseStyles:=TTeXStyles.Create;
     if (FStyleContext<>HeadingContext) or (FStyleDirectory<>Directory) or (FStyleContext='') or
@@ -4529,9 +6308,12 @@ begin
     end;
     FStyles.Assign(FBaseStyles);
   end;
-  if FNodes=nil then FNodes:=TList.Create; FNodes.Clear; MathFields(Node,FNodes);
-  if FFieldIndex=nil then FFieldIndex:=TMathFieldIndex.Create;
-  FFieldIndex.Build(FNodes);
+  if not WordEdit and (not MeasureOnly or PageLayout or (FLayout<>nil) or (Generated<>nil)) then begin
+    if FNodes=nil then FNodes:=TList.Create;
+    FNodes.Clear; MathFields(Node,FNodes);
+    if FFieldIndex=nil then FFieldIndex:=TMathFieldIndex.Create;
+    FFieldIndex.Build(FNodes);
+  end;
   { New words inherit the paragraph's compiled body face and exact pixel size.
     Otherwise an unmapped inserted word falls back to a different optical size. }
   if FLayout<>nil then for FieldIndex:=0 to FNodes.Count-1 do
@@ -4544,36 +6326,62 @@ begin
       end;
     end;
   RestoreEditingSpace;
-  FreeAndNil(FRoot); FRoot:=TDraftBox.Create; Regions:=nil; Links:=nil; SourceToggles:=nil;
-  TextAlign:=0; AlignDepth:=0; LeftIndent:=0; RightIndent:=0; HeadingHang:=0; HeadingUppercase:=False; Width:=Max(80,Width); X:=10; Y:=10; LineStart:=0; Above:=0; Below:=0; LineBaseline:=-1; AnchorShift:=0; AnchorLine:=-1; Reflow:=HasCodeObjects(Node) or ContainsCJK(FSource) or ((FLayout<>nil) and (FSource<>FLayout.Source)); LastWasSpace:=not HboxLayout;
-  { beamer.cls starts its document ragged right. Keep natural interword
-    glue instead of stretching slide text to article-style justification. }
-  if (Macros<>nil) and Macros.Presentation then TextAlign:=3;
+  NextPart:=0; NextRun:=0;
+  if WordEdit then begin PreviousRoot:=FRoot; FRoot:=nil; end
+  else begin
+    FreeAndNil(FRoot); FInlineRuns:=nil; SetLength(FInlineRuns,InlineRunCount);
+    FRegions:=nil; FRegionHint:=0;
+  end;
+  FRoot:=TDraftBox.Create;
+  FSourceMapPending:=False;
+  TextAlign:=DefaultParagraphAlignment((Macros<>nil) and Macros.Presentation);
+  LineSkipScope:=nil; ResetShape;
+  if not (HboxLayout or FVerticalBox) then FLineWidth:=0;
+  if FInheritedContext then Width:=Max(21,Width) else Width:=Max(80,Width);
+  AlignDepth:=0; LeftIndent:=0; RightIndent:=0; HeadingHang:=0; HeadingUppercase:=False; X:=10; Y:=10; LineStart:=0; Above:=0; Below:=0; LineBaseline:=-1; AnchorShift:=0; AnchorLine:=-1; Reflow:=HasCodeObjects(Node) or ContainsCJK(FSource) or ((FLayout<>nil) and (FSource<>FLayout.Source)); LastWasSpace:=not HboxLayout;
   VerticalGlue:=0; AfterDisplay:=False; PreviousBaseline:=-1; PreviousDepth:=0; DisplayBottom:=0; DisplayBelow:=0; CaptionFlow:=False; LabelFlow:=False; DescriptionFlow:=False; ListDepth:=0; ExplicitHorizontal:=False;
   Footnotes:=nil; FootnoteNumber:=0;
   FEquationCounter:=0; FMathWidth:=Width-20; FExpansionDepth:=0; FExpansionBudget:=256;
   WrapBottom:=0; WrapLeft:=0; WrapRight:=0;
-  AutoIndent:=Paragraph and not TableCellLayout and not SuppressParagraphIndent and
-    (Node.Parent=nil) and DocumentUsesCTeX(HeadingContext);
-  IndentPending:=AutoIndent; RunInPending:=False; ParagraphIndent:=0;
-  if AutoIndent then ParagraphIndent:=DocumentParagraphIndent(HeadingContext,FTextStyle.Points);
+  AutoIndent:=Paragraph and not TableCellLayout and not SuppressParagraphIndent and (Node.Parent=nil);
+  UseClassIndent:=AutoIndent and (PageLayout or FVerticalBox or
+    ((Pos('ctex',HeadingContext)>0) and DocumentUsesCTeX(HeadingContext)));
+  RunInPending:=False; ParagraphIndent:=0;
   Sections:=InitialSectionState(FStyles.HasChapters or HeadingWithChapter,FStyles.NumberDepth);
   if Context<>nil then begin
     Sections:=Context.SectionStateBefore(ContextOffset);
     FEquationCounter:=Context.CounterBefore('equation',ContextOffset);
+    if Paragraph and (Node.Parent=nil) and (StyleSeed=nil) and not (TableCellLayout or HboxLayout) then begin
+      TextAlign:=Context.ParagraphAlignmentAt(ContextOffset);
+      FTextStyle.Lengths:=TextAlign.Lengths;
+    end;
   end else if not TableCellLayout then begin
     if FCounterContext=nil then FCounterContext:=TTeXContext.Create;
     FCounterContext.Load(HeadingContext,Directory,TeXEngine);
     Sections:=FCounterContext.SectionStateBefore(Length(HeadingContext)+1);
     FEquationCounter:=FCounterContext.CounterBefore('equation',Length(HeadingContext)+1);
+    if Paragraph and (Node.Parent=nil) and (StyleSeed=nil) and not HboxLayout then begin
+      TextAlign:=FCounterContext.ParagraphAlignmentAt(Length(HeadingContext));
+      FTextStyle.Lengths:=TextAlign.Lengths;
+    end;
   end;
+  SuppressNextIndent:=TextAlign.SuppressIndent;
+  IndentPending:=AutoIndent and not SuppressNextIndent;
+  ParagraphLineStyle:=FTextStyle;
+  if (TextAlign.Mode<>paJustified) or not CompareMem(@TextAlign.Skips,@JustifiedParagraphSkips,SizeOf(TextAlign.Skips)) then Reflow:=True;
   if Context<>nil then FootnoteNumber:=Context.CounterBefore('footnote',ContextOffset)
   else if FCounterContext<>nil then FootnoteNumber:=FCounterContext.CounterBefore('footnote',Length(HeadingContext)+1);
   SavedMacros:=Macros; WorkingMacros:=nil;
   MacroScopes:=TList.Create; FMacroScopes:=MacroScopes;
-  if HasMacroDefinitions(Node) then begin
+  SeedSectionState:=False;
+  if (Context<>nil) and (Macros<>nil) and not FInheritedContext and (Node.Parent=nil) then begin
+    RegistrySections:=Macros.Sections;
+    SeedSectionState:=RegistrySections.Enabled and not CompareMem(@RegistrySections,@Sections,SizeOf(Sections));
+  end;
+  if SeedSectionState or HasMacroDefinitions(Node) then begin
     if Macros<>nil then WorkingMacros:=Macros.Clone else begin WorkingMacros:=TMacroRegistry.Create; WorkingMacros.Load('',Directory); end;
     Macros:=WorkingMacros;
+    if SeedSectionState then Macros.Sections:=Sections;
   end;
   MacroScopes.Add(Macros);
   try
@@ -4590,7 +6398,9 @@ begin
     end else if Paragraph then Walk(Node,FontSize)
     else begin Standalone:=MathBox(Node,FontSize); X:=Max(10,(Width-Standalone.W) div 2); Append(Standalone); end;
   finally FMacroScopes:=nil; MacroScopes.Free; Macros:=SavedMacros; WorkingMacros.Free; end;
-  NewLine; if AfterDisplay then Y:=DisplayBottom+DisplayBelow;
+  PageSourceCursor:=Length(Source); NewLine; if AfterDisplay then Y:=DisplayBottom+DisplayBelow;
+  FTextEdges.EndsText:=(FLastTextBox>=0) and ((PreviousBaseline>=0) or SuppressInterline) and (WrapBottom<=Y);
+  FTextEdges.SuppressAfter:=SuppressInterline;
   FieldIndex:=0; for NoteIndex:=0 to High(Footnotes) do if not Footnotes[NoteIndex].Marginal then Inc(FieldIndex);
   if FieldIndex>0 then begin
     Inc(Y,Round(MeasureEm(FontSize)*0.6)); NoteBox:=TDraftBox.Create; NoteBox.Shape:=22; NoteBox.W:=Max(30,Round((Width-20)*0.4)); NoteBox.H:=1; NoteBox.X:=10; NoteBox.Y:=Y;
@@ -4598,7 +6408,7 @@ begin
     for NoteIndex:=0 to High(Footnotes) do begin
       if Footnotes[NoteIndex].Marginal then Continue;
       NoteBox:=Footnotes[NoteIndex].Box; NoteBox.X:=30; NoteBox.Y:=Y; FRoot.Children.Add(NoteBox); Footnotes[NoteIndex].Box:=nil;
-      NoteMark:=NoteMarker(Footnotes[NoteIndex].Number,-1,MathFontPoints(0)-2);
+      NoteMark:=NoteMarker(Footnotes[NoteIndex].Number,-1,DocumentFontSize-2);
       NoteMark.X:=30-NoteMark.W; NoteMark.Y:=Y+NoteBox.Baseline-NoteMark.Baseline; FRoot.Children.Add(NoteMark);
       Inc(Y,NoteBox.H+2);
     end;
@@ -4607,6 +6417,7 @@ begin
   if Paragraph and (Generated<>nil) and GeneratedBlock(FSource) then Height:=Y;
   if (FLayout<>nil) and not Reflow then Height:=Max(Height,Round(FLayout.Height*FScale));
   MarginBottom:=-MaxInt;
+  FFirstMargin:=FRoot.Children.Count;
   for NoteIndex:=0 to High(Footnotes) do if Footnotes[NoteIndex].Marginal then begin
     NoteBox:=Footnotes[NoteIndex].Box; NoteMark:=Footnotes[NoteIndex].Anchor;
     NoteBox.Y:=Max(NoteMark.Y+NoteMark.Baseline-NoteBox.Baseline,MarginBottom);
@@ -4614,125 +6425,192 @@ begin
     FRoot.Children.Add(NoteBox); Footnotes[NoteIndex].Box:=nil;
   end;
   FBaseHeight:=Height; FPageLines:=nil; FPageOrigins:=nil; FPageGroups:=nil; FAppliedPageShifts:=nil;
-  FPageBody:=0; FPageFirst:=0; FPageGap:=0;
+  FPageSpaces:=nil; FTrailingPageSpace:=Default(TPageSpace);
   if PageLayout and not ((Generated<>nil) and Generated.IsNative and GeneratedBlock(FSource)) then begin
-    for FieldIndex:=0 to FRoot.Children.Count-1 do Dec(TDraftBox(FRoot.Children[FieldIndex]).Y,10);
+    FRoot.OffsetChildren(0,-10);
     Height:=Max(0,Height-20); FBaseHeight:=Height;
-    PageLines; PageMarks(Node);
+    PageLines;
+    if FTrailingPageSpace.Natural<>0 then FBaseHeight:=Max(0,Max(Y-FTrailingPageSpace.Natural,WrapBottom)-10);
+    if not MeasureOnly then PageMarks(Node);
   end;
-  Collect(FRoot,0,0); MergeWordRegions;
-  finally for NoteIndex:=0 to High(Footnotes) do Footnotes[NoteIndex].Box.Free; SourceIndex.Free; end;
+  UpdateSourceMap;
+  if PreparedShapes<>nil then PreparedShapes^:=FTextShapes;
+  finally
+    FTextShapes:=nil; FEmptyMetrics:=nil;
+    FreeAndNil(FExpansionTemplate); FExpansionSource:='';
+    for NoteIndex:=0 to High(Footnotes) do Footnotes[NoteIndex].Box.Free;
+    PreviousRoot.Free;
+    SourceIndex.Free;
+  end;
 end;
-procedure TParagraphDraft.Collect(Box:TDraftBox; X,Y:Integer; Slide:Integer);
+procedure TParagraphDraft.UpdateSourceMap;
+begin
+  FLinks:=nil; FSourceToggles:=nil;
+  FSourceMapPending:=not MeasureOnly and (FRoot<>nil);
+  if DeferSourceMap or not FSourceMapPending then FRegions:=nil
+  else BuildSourceMap;
+end;
+procedure TParagraphDraft.BuildSourceMap;
+var RegionCount,LinkCount,ToggleCount:Integer; SavedCanvas:TCanvas;
+begin
+  if not FSourceMapPending or (FRoot=nil) then Exit;
+  SavedCanvas:=FCanvas; FCanvas:=FLayoutCanvas;
+  RegionCount:=0; LinkCount:=0; ToggleCount:=0;
+  try
+    { Reuse storage on an edit. SetLength also detaches any shared snapshot. }
+    SetLength(FRegions,FRegionHint);
+    Collect(FRoot,0,0,0,RegionCount,LinkCount,ToggleCount);
+    FRegionHint:=RegionCount;
+    MergeWordRegions(RegionCount);
+    SetLength(FLinks,LinkCount); SetLength(FSourceToggles,ToggleCount);
+    FSourceMapPending:=False;
+  finally FCanvas:=SavedCanvas; end;
+end;
+function TParagraphDraft.GetRegions:TDraftRegions;
+begin BuildSourceMap; Result:=FRegions; end;
+function TParagraphDraft.GetLinks:TDraftLinks;
+begin BuildSourceMap; Result:=FLinks; end;
+function TParagraphDraft.GetSourceToggles:TDraftSourceToggles;
+begin BuildSourceMap; Result:=FSourceToggles; end;
+procedure TParagraphDraft.CodeStops(Box:TDraftBox; var Stops:TCharStops);
+var I,Count:Integer;
+begin
+  SetLength(Stops,Box.CharCount+1); Stops[0]:=0;
+  if Box.TextMonospaced then begin
+    Count:=Length(Box.Text);
+    for I:=1 to Count-1 do Stops[I]:=Round(I*Double(Box.W)/Count);
+    for I:=Max(1,Count) to Box.CharCount do Stops[I]:=Box.W;
+    Exit;
+  end;
+  SelectBoxFont(Box);
+  SourceTextStops(FCanvas,Box.Text,Box.W,Stops);
+end;
+procedure TParagraphDraft.Collect(Box:TDraftBox; X,Y,Slide:Integer; var RegionCount,LinkCount,ToggleCount:Integer);
 var I,N,J,K,Total,GlyphIndex,FirstRegion,FirstLink,FirstToggle:Integer; MeasureText:string; Em:Double; G:TTeXTextGlyph; Ink,Clip,VisibleBounds:TRect; Field:TMathNode;
-  procedure IncludeInk(Index,OriginX:Integer; OffsetY:Integer=0);
+  procedure IncludeInk(Index,OriginX:Integer; OffsetY:Integer=0; WidthScale:Double=1);
   begin
-    Ink:=TeXGlyphInkBounds(Index,OriginX,Y+Box.Baseline-OffsetY,Em);
-    Regions[N].Bounds.Left:=Min(Regions[N].Bounds.Left,Ink.Left);
-    Regions[N].Bounds.Right:=Max(Regions[N].Bounds.Right,Ink.Right);
-    Regions[N].Bounds.Top:=Min(Regions[N].Bounds.Top,Ink.Top);
-    Regions[N].Bounds.Bottom:=Max(Regions[N].Bounds.Bottom,Ink.Bottom);
+    Ink:=TeXGlyphInkBounds(Index,OriginX,Y+Box.Baseline-OffsetY,Em,WidthScale);
+    FRegions[N].Bounds.Left:=Min(FRegions[N].Bounds.Left,Ink.Left);
+    FRegions[N].Bounds.Right:=Max(FRegions[N].Bounds.Right,Ink.Right);
+    FRegions[N].Bounds.Top:=Min(FRegions[N].Bounds.Top,Ink.Top);
+    FRegions[N].Bounds.Bottom:=Max(FRegions[N].Bounds.Bottom,Ink.Bottom);
   end;
 begin
   if Box.Covered then Exit;
   if Box.Slide>0 then Slide:=Box.Slide;
-  FirstRegion:=Length(Regions); FirstLink:=Length(Links); FirstToggle:=Length(SourceToggles);
+  FirstRegion:=RegionCount; FirstLink:=LinkCount; FirstToggle:=ToggleCount;
   Inc(X,Box.X); Inc(Y,Box.Y);
   if Box.ToggleOffset>=0 then begin
-    N:=Length(SourceToggles); SetLength(SourceToggles,N+1);
-    SourceToggles[N].Bounds:=Rect(X+(Box.W-28) div 2,Y,X+(Box.W+28) div 2,Y+28);
-    SourceToggles[N].PreviewBounds:=Box.Anchor; OffsetRect(SourceToggles[N].PreviewBounds,X,Y);
-    SourceToggles[N].Offset:=Box.ToggleOffset; SourceToggles[N].Formula:=Box.ToggleFormula;
-    SourceToggles[N].Expanded:=Box.AccentVariant<>0;
+    N:=ToggleCount; Inc(ToggleCount);
+    if N=Length(FSourceToggles) then SetLength(FSourceToggles,Max(4,N*2));
+    FSourceToggles[N].Bounds:=Rect(X+(Box.W-28) div 2,Y,X+(Box.W+28) div 2,Y+28);
+    FSourceToggles[N].PreviewBounds:=Box.Art.Anchor; Types.OffsetRect(FSourceToggles[N].PreviewBounds,X,Y);
+    FSourceToggles[N].Offset:=Box.ToggleOffset; FSourceToggles[N].Formula:=Box.ToggleFormula;
+    FSourceToggles[N].Expanded:=Box.Art.AccentVariant<>0;
   end;
   if Box.LinkOffset>=0 then begin
-    N:=Length(Links); SetLength(Links,N+1); Links[N].Bounds:=Rect(X,Y,X+Box.W,Y+Box.H);
-    Links[N].Offset:=Box.LinkOffset; Links[N].ID:=Box.ID;
+    N:=LinkCount; Inc(LinkCount);
+    if N=Length(FLinks) then SetLength(FLinks,Max(4,N*2));
+    FLinks[N].Bounds:=Rect(X,Y,X+Box.W,Y+Box.H);
+    FLinks[N].Offset:=Box.LinkOffset; FLinks[N].ID:=Box.ID;
   end;
-  if (Box.ID>=0) or (Box.DefinitionArgument>=0) then
+  if ((Box.ID>=0) and not Box.VerticalAdjustment) or (Box.DefinitionArgument>=0) then
   begin
-    N:=Length(Regions); SetLength(Regions,N+1);
-    Regions[N].ID:=Box.ID; Regions[N].Slide:=Slide; Regions[N].Bounds:=Rect(X,Y,X+Max(3,Box.W),Y+Box.H);
-    Regions[N].SourceMapped:=Box.SourceMapped;
-    Regions[N].DefinitionArgument:=Box.DefinitionArgument; Regions[N].DefinitionOffset:=Box.DefinitionOffset;
-    Regions[N].Baseline:=Box.Baseline;
-    if (Box.TextRun.Valid or (Box.Shape=11)) and not Box.Cached and (Box.Text<>'') and (Trim(Box.Text)<>'') then begin
-      Regions[N].Bounds.Top:=Y+Box.Baseline-Box.InkAbove;
-      Regions[N].Bounds.Bottom:=Y+Box.Baseline+Max(1,Box.InkBelow);
+    N:=RegionCount; Inc(RegionCount);
+    if N=Length(FRegions) then SetLength(FRegions,Max(16,N*2));
+    FRegions[N].ID:=Box.ID; FRegions[N].Slide:=Slide; FRegions[N].Bounds:=Rect(X,Y,X+Max(3,Box.W),Y+Box.H);
+    FRegions[N].SourceMapped:=Box.SourceMapped;
+    FRegions[N].DefinitionArgument:=Box.DefinitionArgument; FRegions[N].DefinitionOffset:=Box.DefinitionOffset;
+    FRegions[N].Baseline:=Box.Baseline;
+    Field:=FieldByID(Box.ID);
+    { A code column has the same caret height for ink and whitespace. }
+    if (Box.TextRun.Valid or (Box.Shape=11)) and not Box.Cached and (Box.Text<>'') and
+      (Trim(Box.Text)<>'') and not ((Field<>nil) and (Field.Parent<>nil) and (Field.Parent.Kind=mkVerbatim)) then begin
+      FRegions[N].Bounds.Top:=Y+Box.Baseline-Box.InkAbove;
+      FRegions[N].Bounds.Bottom:=Y+Box.Baseline+Max(1,Box.InkBelow);
       Em:=MeasureEm(Box.Size); if Box.TextEm>0 then Em:=Box.TextEm;
       if Box.Shape=11 then IncludeInk(Box.Glyph,X)
-      else for G in Box.TextRun.Glyphs do begin
-        if G.Code=32 then Continue;
-        GlyphIndex:=TextGlyph(Box,G.Code,G.Count=1); if GlyphIndex<0 then Continue;
-        IncludeInk(GlyphIndex,X+Round(G.X*Em),Round(G.Y*Em));
+      else if OutlinesReady(Box) then for J:=0 to High(Box.TextRun.Glyphs) do begin
+        G:=Box.TextRun.Glyphs[J]; GlyphIndex:=G.Outline-1;
+        if GlyphIndex>=0 then IncludeInk(GlyphIndex,X+Round(G.X*Em),Round(G.Y*Em),GlyphWidthScale(Box,G,GlyphIndex));
       end;
-      Regions[N].Baseline:=Box.Baseline-(Regions[N].Bounds.Top-Y);
+      FRegions[N].Baseline:=Box.Baseline-(FRegions[N].Bounds.Top-Y);
     end;
     if Box.Shape=7 then begin
       Em:=MeasureEm(Box.Size);
-      Regions[N].Bounds:=Rect(X+Min(0,Box.W),Min(Y,Y+Box.Baseline-Round(Em*0.75)),
+      FRegions[N].Bounds:=Rect(X+Min(0,Box.W),Min(Y,Y+Box.Baseline-Round(Em*0.75)),
         X+Max(6,Box.W),Max(Y+Box.H,Y+Box.Baseline+4));
-      Regions[N].Baseline:=Y+Box.Baseline-Regions[N].Bounds.Top;
+      FRegions[N].Baseline:=Y+Box.Baseline-FRegions[N].Bounds.Top;
     end;
     if Box.SourceMapped then begin
       Em:=MeasureEm(Box.Size);
-      Regions[N].Bounds.Top:=Min(Regions[N].Bounds.Top,Y+Box.Baseline-Round(Em*0.75));
-      Regions[N].Bounds.Bottom:=Max(Regions[N].Bounds.Bottom,Y+Box.Baseline+Round(Em*0.2));
-      Regions[N].Baseline:=Y+Box.Baseline-Regions[N].Bounds.Top;
+      FRegions[N].Bounds.Top:=Min(FRegions[N].Bounds.Top,Y+Box.Baseline-Round(Em*0.75));
+      FRegions[N].Bounds.Bottom:=Max(FRegions[N].Bounds.Bottom,Y+Box.Baseline+Round(Em*0.2));
+      FRegions[N].Baseline:=Y+Box.Baseline-FRegions[N].Bounds.Top;
     end;
-    Regions[N].FirstChar:=Box.FirstChar; Regions[N].CharCount:=UTF8Length(Box.Text);
-    if Box.CharCount>=0 then Regions[N].CharCount:=Box.CharCount;
-    if Length(Box.Stops)>0 then Regions[N].Stops:=Copy(Box.Stops)
-    else if (Regions[N].CharCount<=1) or (Box.Shape=11) or (Box.Text='') then
+    FRegions[N].FirstChar:=Box.FirstChar; FRegions[N].CharCount:=Box.CharCount;
+    if Box.CharCount<0 then FRegions[N].CharCount:=UTF8Length(Box.Text);
+    if Box.CodeText and (Length(Box.Stops)=0) then CodeStops(Box,Box.Stops);
+    if Length(Box.Stops)>0 then begin
+      { Unshifted regions can share the box's measured caret stops. }
+      if FRegions[N].Bounds.Left<X then FRegions[N].Stops:=Copy(Box.Stops)
+      else FRegions[N].Stops:=Box.Stops;
+    end
+    else if (FRegions[N].CharCount=0) and (FRegions[N].Bounds.Left=X) then
+      FRegions[N].Stops:=nil
+    else if (FRegions[N].CharCount<=1) or (Box.Shape=11) or (Box.Text='') then
     begin
       { Glyphs and generated objects use their measured bounds. Measuring an
         empty Text for a nonempty source command would collapse every stop. }
-      SetLength(Regions[N].Stops,Regions[N].CharCount+1);
-      for J:=0 to Regions[N].CharCount do
-        Regions[N].Stops[J]:=Round(Box.W*J/Max(1,Regions[N].CharCount));
+      SetLength(FRegions[N].Stops,FRegions[N].CharCount+1);
+      for J:=0 to FRegions[N].CharCount do
+        FRegions[N].Stops[J]:=Round(Double(Box.W)*J/Max(1,FRegions[N].CharCount));
     end
     else
     begin
-      FCanvas.Font.Name:=Box.FontName; FCanvas.Font.Style:=Box.FontStyle;
-      if Box.PixelHeight>0 then FCanvas.Font.Height:=-Box.PixelHeight else FCanvas.Font.Size:=Box.Size;
+      SelectBoxFont(Box);
       MeasureText:=Box.Text; if Box.GlyphText<>'' then MeasureText:=Box.GlyphText;
       Total:=Max(1,TeXTextWidth(FCanvas,MeasureText));
-      SetLength(Regions[N].Stops,Regions[N].CharCount+1); Regions[N].Stops[0]:=0;
-      for J:=1 to Regions[N].CharCount do
-        Regions[N].Stops[J]:=Round(Box.W*TeXTextWidth(FCanvas,UTF8Copy(MeasureText,1,J))/Total);
+      SetLength(FRegions[N].Stops,FRegions[N].CharCount+1); FRegions[N].Stops[0]:=0;
+      SourceTextStops(FCanvas,MeasureText,Total,FRegions[N].Stops);
+      if Box.W<>Total then for J:=1 to FRegions[N].CharCount do
+        FRegions[N].Stops[J]:=Round(Double(Box.W)*FRegions[N].Stops[J]/Total);
     end;
-    if Regions[N].Bounds.Left<X then
-      for J:=0 to High(Regions[N].Stops) do Inc(Regions[N].Stops[J],X-Regions[N].Bounds.Left);
+    if FRegions[N].Bounds.Left<X then
+      for J:=0 to High(FRegions[N].Stops) do Inc(FRegions[N].Stops[J],X-FRegions[N].Bounds.Left);
     { A default is displayed without adding [value] to the document. Its
       source field remains empty until the user explicitly starts editing. }
-    Field:=FieldByID(Box.ID);
     if (Field<>nil) and (MissingOptionalArgument(Field)<>nil) then begin
-      Regions[N].FirstChar:=0; Regions[N].CharCount:=0; SetLength(Regions[N].Stops,1);
-      Regions[N].Stops[0]:=0;
+      FRegions[N].FirstChar:=0; FRegions[N].CharCount:=0; SetLength(FRegions[N].Stops,1);
+      FRegions[N].Stops[0]:=0;
     end;
   end;
-  for I:=0 to Box.Children.Count-1 do Collect(TDraftBox(Box.Children[I]),X,Y,Slide);
+  for I:=0 to Box.Children.Count-1 do Collect(TDraftBox(Box.Children[I]),X,Y,Slide,RegionCount,LinkCount,ToggleCount);
   if Box.ClipChildren then begin
     Clip:=Rect(X,Y,X+Box.W,Y+Box.H); K:=FirstRegion;
-    for J:=FirstRegion to High(Regions) do if IntersectRect(VisibleBounds,Regions[J].Bounds,Clip) then begin
-      Regions[K]:=Regions[J];
-      Dec(Regions[K].Baseline,VisibleBounds.Top-Regions[K].Bounds.Top);
-      for I:=0 to High(Regions[K].Stops) do
-        Regions[K].Stops[I]:=EnsureRange(Regions[K].Stops[I]+Regions[K].Bounds.Left-VisibleBounds.Left,0,VisibleBounds.Width);
-      Regions[K].Bounds:=VisibleBounds; Inc(K);
+    for J:=FirstRegion to RegionCount-1 do if IntersectRect(VisibleBounds,FRegions[J].Bounds,Clip) then begin
+      if K<>J then FRegions[K]:=FRegions[J];
+      Dec(FRegions[K].Baseline,VisibleBounds.Top-FRegions[K].Bounds.Top);
+      if (VisibleBounds.Left<>FRegions[K].Bounds.Left) or (VisibleBounds.Right<>FRegions[K].Bounds.Right) then begin
+        FRegions[K].Stops:=Copy(FRegions[K].Stops);
+        for I:=0 to High(FRegions[K].Stops) do
+          FRegions[K].Stops[I]:=EnsureRange(FRegions[K].Stops[I]+FRegions[K].Bounds.Left-VisibleBounds.Left,0,VisibleBounds.Width);
+      end;
+      FRegions[K].Bounds:=VisibleBounds; Inc(K);
     end;
-    SetLength(Regions,K); K:=FirstLink;
-    for J:=FirstLink to High(Links) do if IntersectRect(VisibleBounds,Links[J].Bounds,Clip) then begin
-      Links[K]:=Links[J]; Links[K].Bounds:=VisibleBounds; Inc(K);
+    for J:=K to RegionCount-1 do FRegions[J].Stops:=nil;
+    RegionCount:=K; K:=FirstLink;
+    for J:=FirstLink to LinkCount-1 do if IntersectRect(VisibleBounds,FLinks[J].Bounds,Clip) then begin
+      FLinks[K]:=FLinks[J]; FLinks[K].Bounds:=VisibleBounds; Inc(K);
     end;
-    SetLength(Links,K); K:=FirstToggle;
-    for J:=FirstToggle to High(SourceToggles) do if IntersectRect(VisibleBounds,SourceToggles[J].Bounds,Clip) then begin
-      SourceToggles[K]:=SourceToggles[J]; Inc(K);
+    LinkCount:=K; K:=FirstToggle;
+    for J:=FirstToggle to ToggleCount-1 do if IntersectRect(VisibleBounds,FSourceToggles[J].Bounds,Clip) then begin
+      FSourceToggles[K]:=FSourceToggles[J]; Inc(K);
     end;
-    SetLength(SourceToggles,K);
+    ToggleCount:=K;
   end;
 end;
-procedure TParagraphDraft.MergeWordRegions;
+procedure TParagraphDraft.MergeWordRegions(RegionCount:Integer);
 var I,J,K,Count,OldCount,TailID,TailChar:Integer; Last:TMathNode;
 begin
   TailID:=-1; TailChar:=0;
@@ -4743,46 +6621,47 @@ begin
       TailID:=Last.ID; TailChar:=UTF8Length(TrimRight(Last.Text));
     end;
   end;
-  Count:=0;
-  for I:=0 to High(Regions) do
-  begin
-    J:=Count-1;
-    if (J>=0) and (Regions[J].ID=Regions[I].ID) and (Regions[J].Slide=Regions[I].Slide) and
-       not Regions[J].SourceMapped and not Regions[I].SourceMapped and
-       (Regions[J].DefinitionArgument<0) and (Regions[I].DefinitionArgument<0) and
-       (Regions[J].FirstChar+Regions[J].CharCount=Regions[I].FirstChar) and
-       not ((Regions[I].ID=TailID) and (Regions[I].FirstChar>=TailChar)) and
-       (Abs(Regions[J].Bounds.Top-Regions[I].Bounds.Top)<=2) and
-       (Regions[I].Bounds.Left>=Regions[J].Bounds.Left) then
-    begin
-      OldCount:=Regions[J].CharCount;
-      Inc(Regions[J].CharCount,Regions[I].CharCount);
-      SetLength(Regions[J].Stops,Regions[J].CharCount+1);
-      for K:=1 to Regions[I].CharCount do
-        if K<Length(Regions[I].Stops) then
-          Regions[J].Stops[OldCount+K]:=Regions[I].Bounds.Left-Regions[J].Bounds.Left+Regions[I].Stops[K];
-      Regions[J].Bounds.Right:=Max(Regions[J].Bounds.Right,Regions[I].Bounds.Right);
-      Regions[J].Bounds.Bottom:=Max(Regions[J].Bounds.Bottom,Regions[I].Bounds.Bottom);
-    end
-    else
-    begin
-      if Count<>I then Regions[Count]:=Regions[I];
-      Inc(Count);
+  { Combine consecutive words on one baseline. Size the shared stop array
+    once even when the line contains thousands of tiny boxes. }
+  Count:=0; I:=0;
+  while I<RegionCount do begin
+    if Count<>I then FRegions[Count]:=FRegions[I];
+    Inc(I); J:=I;
+    with FRegions[Count] do begin
+      OldCount:=CharCount;
+      if not SourceMapped and (DefinitionArgument<0) then
+        while (J<RegionCount) and (FRegions[J].ID=ID) and (FRegions[J].Slide=Slide) and
+          not FRegions[J].SourceMapped and (FRegions[J].DefinitionArgument<0) and
+          (FirstChar+CharCount=FRegions[J].FirstChar) and
+          not ((ID=TailID) and (FRegions[J].FirstChar>=TailChar)) and
+          (Abs(Bounds.Top-FRegions[J].Bounds.Top)<=2) and (FRegions[J].Bounds.Left>=Bounds.Left) do begin
+          Inc(CharCount,FRegions[J].CharCount);
+          Bounds.Right:=Max(Bounds.Right,FRegions[J].Bounds.Right);
+          Bounds.Bottom:=Max(Bounds.Bottom,FRegions[J].Bounds.Bottom);
+          Inc(J);
+        end;
+      if J>I then SetLength(Stops,CharCount+1);
+      while I<J do begin
+        for K:=1 to Min(FRegions[I].CharCount,High(FRegions[I].Stops)) do
+          Stops[OldCount+K]:=FRegions[I].Bounds.Left-Bounds.Left+FRegions[I].Stops[K];
+        Inc(OldCount,FRegions[I].CharCount); Inc(I);
+      end;
     end;
+    Inc(Count);
   end;
-  SetLength(Regions,Count);
+  SetLength(FRegions,Count);
 end;
 function TParagraphDraft.PaintColor(Value:TColor):TColor;
 begin if PreserveColors then Result:=Value else Result:=ThemeText(Value); end;
 procedure TParagraphDraft.DrawBox(Box:TDraftBox; X,Y:Integer);
-var I,J,N,Stroke,GlyphIndex,T:Integer; Em:Double; G:TTeXTextGlyph; Ink:TRect; Metrics:TLCLTextMetric;
+var I,J,N,Stroke,GlyphIndex,T:Integer; Em,WidthScale:Double; G:TTeXTextGlyph; Ink:TRect; Metrics:TLCLTextMetric;
     SavedColors:Boolean; Points:array of TPoint; Header:TDraftBox; Hover:TPoint;
   function DisclosureVisible(Part:TDraftBox; Left,Top:Integer):Boolean;
   var Preview,Button:TRect;
   begin
-    Preview:=Part.Anchor; OffsetRect(Preview,Left,Top);
+    Preview:=Part.Art.Anchor; Types.OffsetRect(Preview,Left,Top);
     Button:=Rect(Left+(Part.W-28) div 2,Top,Left+(Part.W+28) div 2,Top+28);
-    Result:=(Part.AccentVariant<>0) or (PinnedSourceOffset=Part.ToggleOffset+1) or
+    Result:=(Part.Art.AccentVariant<>0) or (PinnedSourceOffset=Part.ToggleOffset+1) or
       ((PinnedSourceOffset=0) and (PtInRect(Preview,Hover) or PtInRect(Button,Hover)));
   end;
   procedure DrawText(const Text:string; Left:Integer);
@@ -4791,25 +6670,32 @@ var I,J,N,Stroke,GlyphIndex,T:Integer; Em:Double; G:TTeXTextGlyph; Ink:TRect; Me
     if Text='' then Exit;
     Top:=Y;
     if FCanvas.GetTextMetrics(Metrics) then Top:=Y+Box.Baseline-Metrics.Ascender;
+    {$IFDEF LCLwin32}
+    if ((Length(Box.MathGlyphs)>0) or Box.TextRun.Valid) and
+      DrawWidgetRun(FCanvas,Left,Top,Box.MathGlyphs,Text,Box.Stops) then Exit;
+    {$ENDIF}
     FCanvas.TextOut(Left,Top,Text);
   end;
   procedure Delimiter(const Token:string; LeftSide:Boolean);
-  var L,T,H,Mid,Sign,GlyphIndex:Integer; V:string;
+  var L,T,H,Mid,Sign,Span,Edge,Bend,GlyphIndex:Integer; V:string; SymbolEm:Double;
   begin
     V:=Token; if (V='') or (V='.') then Exit;
     if Box.Shape=5 then begin
       if LeftSide then GlyphIndex:=Box.LeftGlyph else GlyphIndex:=Box.RightGlyph;
       if GlyphIndex>=0 then begin
-        Ink:=TeXGlyphInkBounds(GlyphIndex,0,0,MeasureEm(Box.Size));
+        SymbolEm:=Box.TextEm; if SymbolEm<=0 then SymbolEm:=MeasureEm(Box.Size);
+        Ink:=TeXGlyphInkBounds(GlyphIndex,0,0,SymbolEm);
         H:=Max(1,Ink.Height); Mid:=Max(1,Ink.Width);
-        T:=Y+Box.Baseline-Round(MeasureEm(Box.Size)*0.25)-H div 2;
-        if LeftSide then L:=X+(Box.LeftWidth-Mid) div 2
-        else L:=X+Box.W-Box.RightWidth+(Box.RightWidth-Mid) div 2;
-        if DrawTeXGlyph(FCanvas,GlyphIndex,Rect(L,T,L+Mid,T+H),PaintColor(Box.Color),MeasureEm(Box.Size)) then Exit;
+        T:=Y+Box.Baseline-Round(SymbolEm*0.25)-H div 2;
+        if LeftSide then L:=X+(Box.Art.LeftWidth-Mid) div 2
+        else L:=X+Box.W-Box.Art.RightWidth+(Box.Art.RightWidth-Mid) div 2;
+        if DrawTeXGlyph(FCanvas,GlyphIndex,Rect(L,T,L+Mid,T+H),PaintColor(Box.Color),SymbolEm) then Exit;
       end;
     end;
-    L:=X+2; Sign:=1;
-    if not LeftSide then begin L:=X+Box.W-2; Sign:=-1; end;
+    L:=X+2; Sign:=1; Span:=Box.Art.LeftWidth;
+    if not LeftSide then begin L:=X+Box.W-2; Sign:=-1; Span:=Box.Art.RightWidth; end;
+    if Box.Shape=4 then Span:=9;
+    Span:=Max(1,Span-4); Edge:=L+Span*Sign; Bend:=L+Max(1,Span div 3)*Sign;
     T:=Y+1; H:=Max(8,Box.H-2);
     if Box.Children.Count>0 then begin
       T:=Y+Max(0,TDraftBox(Box.Children[0]).Y+InkTop(TDraftBox(Box.Children[0]))-2);
@@ -4817,30 +6703,37 @@ var I,J,N,Stroke,GlyphIndex,T:Integer; Em:Double; G:TTeXTextGlyph; Ink:TRect; Me
     end; Mid:=T+H div 2;
     if (V='\{') or (V='\}') or (V='\lbrace') or (V='\rbrace') then
     begin
-      FCanvas.Polyline([Point(L+6*Sign,T),Point(L+2*Sign,T+2),Point(L+2*Sign,Mid-2),
-        Point(L,Mid),Point(L+2*Sign,Mid+2),Point(L+2*Sign,T+H-2),Point(L+6*Sign,T+H)]);
+      FCanvas.PolyBezier([Point(Edge,T),Point(Bend,T),Point(Bend,T+2),Point(Bend,T+H div 4),
+        Point(Bend,Mid-2),Point(Bend,Mid-1),Point(L,Mid),
+        Point(Bend,Mid+1),Point(Bend,Mid+2),Point(Bend,T+3*H div 4),
+        Point(Bend,T+H-2),Point(Bend,T+H),Point(Edge,T+H)]);
     end
-    else if (V='[') or (V=']') or (V='\lbrack') or (V='\rbrack') then
-      FCanvas.Polyline([Point(L+6*Sign,T),Point(L,T),Point(L,T+H),Point(L+6*Sign,T+H)])
-    else if (V='\lfloor') or (V='\rfloor') then
-      FCanvas.Polyline([Point(L,T),Point(L,T+H),Point(L+6*Sign,T+H)])
-    else if (V='\lceil') or (V='\rceil') then
-      FCanvas.Polyline([Point(L+6*Sign,T),Point(L,T),Point(L,T+H)])
+    else if (V='[') or (V=']') or (V='\lbrack') or (V='\rbrack') or
+      (V='\llbracket') or (V='\rrbracket') or (Pos('floor',V)>0) or (Pos('ceil',V)>0) then begin
+      if Pos('floor',V)=0 then FCanvas.Line(Edge,T,L,T);
+      FCanvas.Line(L,T,L,T+H);
+      if Pos('ceil',V)=0 then FCanvas.Line(L,T+H,Edge,T+H);
+      if (Copy(V,1,3)='\ll') or (Copy(V,1,3)='\rr') then begin
+        Inc(L,Sign*Max(2,Span div 2)); FCanvas.Line(L,T,L,T+H);
+      end;
+    end
     else if (V='|') or (V='\vert') or (V='\lvert') or (V='\rvert') or (V='\lVert') or (V='\rVert') or (V='\Vert') or (V='\|') then
     begin
       FCanvas.Pen.Width:=1;
       FCanvas.MoveTo(L, T); FCanvas.LineTo(L,T+H);
-      if (V='\Vert') or (V='\lVert') or (V='\rVert') or (V='\|') then begin FCanvas.MoveTo(L+3*Sign,T); FCanvas.LineTo(L+3*Sign,T+H); end;
+      if (V='\Vert') or (V='\lVert') or (V='\rVert') or (V='\|') then begin
+        Inc(L,Min(3,Span)*Sign); FCanvas.Line(L,T,L,T+H);
+      end;
     end
     else if (V='\langle') or (V='\rangle') or (V='<') or (V='>') then
-      FCanvas.Polyline([Point(L+6*Sign,T),Point(L,Mid),Point(L+6*Sign,T+H)])
+      FCanvas.Polyline([Point(Edge,T),Point(L,Mid),Point(Edge,T+H)])
     else
-      FCanvas.Polyline([Point(L+6*Sign,T),Point(L+2*Sign,T+H div 4),Point(L,Mid),
-        Point(L+2*Sign,T+3*H div 4),Point(L+6*Sign,T+H)]);
+      FCanvas.PolyBezier([Point(Edge,T),Point(Bend,T+H div 9),Point(L,T+H div 4),Point(L,Mid),
+        Point(L,T+3*H div 4),Point(Bend,T+8*H div 9),Point(Edge,T+H)]);
   end;
 begin
   if Box.Covered then Exit;
-  if Box.InterCharacterGlue and (Box.Text='') and (Box.Children.Count=0) then Exit;
+  if Box.InterCharacterGlue and (Box.Shape<>7) and (Box.Text='') and (Box.Children.Count=0) then Exit;
   Inc(X,Box.X); Inc(Y,Box.Y);
   Hover:=Point(SourceHover.X+FPaintOrigin.X,SourceHover.Y+FPaintOrigin.Y);
   if (Box.W>0) and (Box.H>0) and (FPaintClip.Right>FPaintClip.Left) and (FPaintClip.Bottom>FPaintClip.Top) then begin
@@ -4855,6 +6748,22 @@ begin
     Every box starts with transparent text and an ordinary ink pen. }
   FCanvas.Brush.Style:=bsClear;
   FCanvas.Pen.Color:=PaintColor(Box.Color); FCanvas.Pen.Width:=1; FCanvas.Pen.Style:=psSolid;
+  if Box.Shape=CircledNumberShape then begin
+    SelectBoxFont(Box); FCanvas.Font.Color:=FCanvas.Pen.Color;
+    if Box.FillColor<>clNone then begin
+      FCanvas.Brush.Style:=bsSolid; FCanvas.Brush.Color:=FCanvas.Pen.Color;
+      I:=ColorToRGB(FCanvas.Pen.Color);
+      if 3*(I and 255)+6*((I shr 8) and 255)+((I shr 16) and 255)<1280 then
+        FCanvas.Font.Color:=clWhite else FCanvas.Font.Color:=clBlack;
+    end;
+    I:=X+(Box.W-Box.H) div 2;
+    FCanvas.Pen.Width:=Max(1,Round(Box.H*0.06));
+    FCanvas.Ellipse(I,Y,I+Box.H,Y+Box.H);
+    FCanvas.Brush.Style:=bsClear; FCanvas.Pen.Width:=1;
+    T:=Y+(Box.H-FCanvas.TextHeight(Box.GlyphText)) div 2;
+    FCanvas.TextOut(X+(Box.W-TeXTextWidth(FCanvas,Box.GlyphText)) div 2,T,Box.GlyphText);
+    Exit;
+  end;
   if (Box.Shape=25) and (Box.FillColor<>clNone) then begin
     FCanvas.Brush.Style:=bsSolid; FCanvas.Brush.Color:=PaintColor(Box.FillColor);
     FCanvas.FillRect(Rect(X,Y,X+Box.W,Y+Box.H)); FCanvas.Brush.Style:=bsClear;
@@ -4874,7 +6783,7 @@ begin
   if Box.Shape=20 then begin
     if DisclosureVisible(Box,X,Y) then begin
       FCanvas.Pen.Color:=clGray;
-      if Box.AccentVariant<>0 then begin
+      if Box.Art.AccentVariant<>0 then begin
         FCanvas.Pen.Style:=psDash; FCanvas.Line(X,Y+14,X+Box.W,Y+14); FCanvas.Pen.Style:=psSolid;
       end;
     end;
@@ -4884,13 +6793,13 @@ begin
       Header:=TDraftBox(Box.Children[I]); if Header.Shape<>20 then Continue;
       if not DisclosureVisible(Header,X+Header.X,Y+Header.Y) then Break;
       Ink:=Rect(X,Y,X+Box.W,Y+Box.H);
-      if Header.AccentVariant=0 then Ink.Bottom:=Y+Header.Y+1;
+      if Header.Art.AccentVariant=0 then Ink.Bottom:=Y+Header.Y+1;
       FCanvas.Pen.Color:=clGray; FCanvas.Pen.Style:=psDash; FCanvas.Rectangle(Ink); FCanvas.Pen.Style:=psSolid;
       Break;
     end;
   end;
   if Box.Shape=19 then begin DrawEditorSeparator(FCanvas,Rect(X,Y,X+Box.W,Y+Box.H),Box.Text); Exit; end;
-  if Box.Shape=16 then begin Box.Generated.Draw(FCanvas,Rect(X,Y,X+Box.W,Y+Box.H)); Exit; end;
+  if Box.Shape=16 then begin Box.Art.Generated.Draw(FCanvas,Rect(X,Y,X+Box.W,Y+Box.H)); Exit; end;
   if Box.Shape=12 then begin
     FCanvas.Pen.Color:=PaintColor(Box.Color); FCanvas.Rectangle(X,Y,X+Box.W,Y+Box.H);
     FCanvas.Pen.Color:=PaintColor(Box.Color);
@@ -4900,24 +6809,24 @@ begin
       corners and a double rule at the title join. Arc values are diameters. }
     FCanvas.Pen.Style:=psClear; FCanvas.Brush.Style:=bsSolid;
     FCanvas.Brush.Color:=PaintColor(Box.Color);
-    FCanvas.RoundRect(X,Y,X+Box.W,Y+Box.H,Box.AccentWidth,Box.AccentWidth);
-    I:=Box.AccentHeight;
+    FCanvas.RoundRect(X,Y,X+Box.W,Y+Box.H,Box.Art.AccentWidth,Box.Art.AccentWidth);
+    I:=Box.Art.AccentHeight;
     FCanvas.Brush.Color:=PaintColor(Box.FillColor);
-    FCanvas.RoundRect(X+I,Y+I,X+Box.W-I,Y+Box.H-I,Box.BoxInnerArc,Box.BoxInnerArc);
-    if (Box.BoxTitleHeight>I) and (Box.BoxTitleColor<>clNone) then begin
-      FCanvas.Brush.Color:=PaintColor(Box.BoxTitleColor);
-      FCanvas.RoundRect(X+I,Y+I,X+Box.W-I,Y+Box.BoxTitleHeight+Box.BoxInnerArc,
-        Box.BoxInnerArc,Box.BoxInnerArc);
+    FCanvas.RoundRect(X+I,Y+I,X+Box.W-I,Y+Box.H-I,Box.Art.BoxInnerArc,Box.Art.BoxInnerArc);
+    if (Box.Art.BoxTitleHeight>I) and (Box.Art.BoxTitleColor<>clNone) then begin
+      FCanvas.Brush.Color:=PaintColor(Box.Art.BoxTitleColor);
+      FCanvas.RoundRect(X+I,Y+I,X+Box.W-I,Y+Box.Art.BoxTitleHeight+Box.Art.BoxInnerArc,
+        Box.Art.BoxInnerArc,Box.Art.BoxInnerArc);
       FCanvas.Brush.Color:=PaintColor(Box.Color);
-      FCanvas.FillRect(Rect(X+I,Y+Box.BoxTitleHeight-I,X+Box.W-I,Y+Box.BoxTitleHeight));
+      FCanvas.FillRect(Rect(X+I,Y+Box.Art.BoxTitleHeight-I,X+Box.W-I,Y+Box.Art.BoxTitleHeight));
       FCanvas.Brush.Color:=PaintColor(Box.FillColor);
-      FCanvas.FillRect(Rect(X+I,Y+Box.BoxTitleHeight,X+Box.W-I,
-        Min(Y+Box.H-I-Box.BoxInnerArc div 2,Y+Box.BoxTitleHeight+Box.BoxInnerArc+1)));
+      FCanvas.FillRect(Rect(X+I,Y+Box.Art.BoxTitleHeight,X+Box.W-I,
+        Min(Y+Box.H-I-Box.Art.BoxInnerArc div 2,Y+Box.Art.BoxTitleHeight+Box.Art.BoxInnerArc+1)));
     end;
     FCanvas.Brush.Style:=bsClear; FCanvas.Pen.Style:=psSolid; FCanvas.Pen.Width:=1;
   end;
   if Box.Shape=15 then begin
-    FCanvas.Pen.Color:=PaintColor(Box.Color); FCanvas.Pen.Width:=Max(1,Box.AccentHeight);
+    FCanvas.Pen.Color:=PaintColor(Box.Color); FCanvas.Pen.Width:=Max(1,Box.Art.AccentHeight);
     FCanvas.Rectangle(X,Y,X+Box.W,Y+Box.H); FCanvas.Pen.Width:=1;
   end;
   if Box.Shape=18 then begin
@@ -4948,32 +6857,30 @@ begin
   end;
   if Box.Cached and (FSurface<>nil) and (FPicture<>nil) then
   begin
-    FSurface.DrawRegion(FCanvas,Rect(X-Box.ImagePadding,Y-Box.ImagePadding,
-      X+Box.ImageWidth+Box.ImagePadding,Y+Box.H+Box.ImagePadding),Box.ImageBounds,FPicture);
+    FSurface.DrawRegion(FCanvas,Rect(X,Y,X+Box.Art.ImageWidth,Y+Box.H),Box.Art.ImageBounds,FPicture);
     Exit;
   end;
   if (Box.Children.Count=0) and ((Box.Text<>'') or (Box.GlyphText<>'')) and
      not (Box.Shape in [5,8,9,10,11]) and not Box.TextRun.Valid then
   begin
-    FCanvas.Font.Name:=Box.FontName; FCanvas.Font.Style:=Box.FontStyle; FCanvas.Font.Color:=PaintColor(Box.Color);
-    if Box.PixelHeight>0 then FCanvas.Font.Height:=-Box.PixelHeight else FCanvas.Font.Size:=Box.Size;
+    SelectBoxFont(Box); FCanvas.Font.Color:=PaintColor(Box.Color);
     FCanvas.Brush.Style:=bsClear;
     if Box.CodeText then begin
       T:=Y; if FCanvas.GetTextMetrics(Metrics) then T:=Y+Box.Baseline-Metrics.Ascender;
-      PaintSourceLine(FCanvas,X,T,Box.Text,Box.CodeComment);
+      PaintSourceLine(FCanvas,X,T,Box.Text,Box.Stops,Box.CodeComment);
     end else if Box.GlyphText<>'' then DrawText(Box.GlyphText,X) else DrawText(Box.Text,X);
   end;
   if Box.TextRun.Valid then begin
     Em:=MeasureEm(Box.Size); if Box.TextEm>0 then Em:=Box.TextEm;
-    for G in Box.TextRun.Glyphs do begin
-      if G.Code=32 then Continue;
-      GlyphIndex:=TextGlyph(Box,G.Code,G.Count=1);
-      if GlyphIndex<0 then begin
-        FCanvas.Font.Name:=Box.FontName; FCanvas.Font.Height:=-Box.PixelHeight; FCanvas.Font.Style:=Box.FontStyle;
-        FCanvas.Font.Color:=PaintColor(Box.Color); DrawText(Box.Text,X); Break;
-      end;
-      Ink:=TeXGlyphInkBounds(GlyphIndex,X+Round(G.X*Em),Y+Box.Baseline-Round(G.Y*Em),Em);
-      DrawTeXGlyph(FCanvas,GlyphIndex,Ink,PaintColor(Box.Color),Em);
+    if not OutlinesReady(Box) then begin
+      SelectBoxFont(Box);
+      FCanvas.Font.Color:=PaintColor(Box.Color); DrawText(Box.Text,X);
+    end else for J:=0 to High(Box.TextRun.Glyphs) do begin
+      G:=Box.TextRun.Glyphs[J]; GlyphIndex:=G.Outline-1;
+      if GlyphIndex<0 then Continue;
+      WidthScale:=GlyphWidthScale(Box,G,GlyphIndex);
+      Ink:=TeXGlyphInkBounds(GlyphIndex,X+Round(G.X*Em),Y+Box.Baseline-Round(G.Y*Em),Em,WidthScale);
+      DrawTeXGlyph(FCanvas,GlyphIndex,Ink,PaintColor(Box.Color),Em,WidthScale);
     end;
   end;
   if Box.Hyphenated then begin
@@ -4984,7 +6891,7 @@ begin
       Ink:=TeXGlyphInkBounds(GlyphIndex,X+Box.W,Y+Box.Baseline,Em);
       DrawTeXGlyph(FCanvas,GlyphIndex,Ink,PaintColor(Box.Color),Em);
     end else begin
-      FCanvas.Font.Name:=Box.FontName; FCanvas.Font.Height:=-Box.PixelHeight; FCanvas.Font.Style:=Box.FontStyle;
+      SelectBoxFont(Box);
       FCanvas.Font.Color:=PaintColor(Box.Color); DrawText('-',X+Box.W);
     end;
   end;
@@ -4994,9 +6901,10 @@ begin
     DrawTeXGlyph(FCanvas,Box.Glyph,Ink,PaintColor(Box.Color),Em);
   end;
   if Box.Shape=8 then begin
-    Em:=MeasureEm(Box.Size); Ink:=TeXGlyphInkBounds(Box.Glyph,X,Y+Box.Baseline,Em);
+    Em:=MeasureEm(Box.Size); if Box.TextEm>0 then Em:=Box.TextEm;
+    Ink:=TeXGlyphInkBounds(Box.Glyph,X,Y+Box.Baseline,Em);
     if not DrawTeXGlyph(FCanvas,Box.Glyph,Ink,PaintColor(Box.Color),Em) then begin
-      FCanvas.Font.Name:='Latin Modern Math'; FCanvas.Font.Size:=Box.Size;
+      FCanvas.Font.Name:=MathFallbackFont; FCanvas.Font.Size:=Box.Size;
       FCanvas.Font.Color:=PaintColor(Box.Color); FCanvas.TextOut(X,Y,Box.Text);
     end;
   end;
@@ -5005,7 +6913,7 @@ begin
       endpoints when a shallow curve is rounded to screen coordinates. }
     SetLength(Points,Length(Box.Lines)+1); I:=0;
     while I<Length(Box.Lines) do begin
-      Stroke:=Box.Lines[I].Width; if Stroke<=0 then Stroke:=Max(1,Box.AccentHeight);
+      Stroke:=Box.Lines[I].Width; if Stroke<=0 then Stroke:=Max(1,Box.Art.AccentHeight);
       FCanvas.Pen.Width:=Stroke; N:=1; Points[0]:=Point(X+Box.Lines[I].A.X,Y+Box.Lines[I].A.Y);
       repeat
         Points[N]:=Point(X+Box.Lines[I].B.X,Y+Box.Lines[I].B.Y);
@@ -5040,14 +6948,13 @@ begin
     FCanvas.Pen.Color:=PaintColor(Box.Color); FCanvas.Pen.Width:=1;
     I:=Y+2;
     if Box.Children.Count>0 then I:=Y+TDraftBox(Box.Children[0]).Y+InkTop(TDraftBox(Box.Children[0]))-4;
-    if Box.Text='\underline' then I:=Y+Box.H-2;
     if (Box.Text='\hat') or (Box.Text='\widehat') or (Box.Text='\reallywidehat') then begin
-      I:=Y+TDraftBox(Box.Children[0]).Y+InkTop(TDraftBox(Box.Children[0]))-Box.AccentHeight-1;
-      GlyphIndex:=ChooseTeXGlyph('hat'+IntToStr(Box.AccentVariant));
-      if not DrawTeXGlyph(FCanvas,GlyphIndex,Rect(X+(Box.W-Box.AccentWidth) div 2,I,
-        X+(Box.W-Box.AccentWidth) div 2+Box.AccentWidth,I+Box.AccentHeight),PaintColor(Box.Color)) then
-        FCanvas.Polyline([Point(X+(Box.W-Box.AccentWidth) div 2,I+Box.AccentHeight),
-          Point(X+Box.W div 2,I),Point(X+(Box.W+Box.AccentWidth) div 2,I+Box.AccentHeight)]);
+      I:=Y+TDraftBox(Box.Children[0]).Y+InkTop(TDraftBox(Box.Children[0]))-Box.Art.AccentHeight-1;
+      GlyphIndex:=ChooseTeXGlyph('hat'+IntToStr(Box.Art.AccentVariant));
+      if not DrawTeXGlyph(FCanvas,GlyphIndex,Rect(X+(Box.W-Box.Art.AccentWidth) div 2,I,
+        X+(Box.W-Box.Art.AccentWidth) div 2+Box.Art.AccentWidth,I+Box.Art.AccentHeight),PaintColor(Box.Color)) then
+        FCanvas.Polyline([Point(X+(Box.W-Box.Art.AccentWidth) div 2,I+Box.Art.AccentHeight),
+          Point(X+Box.W div 2,I),Point(X+(Box.W+Box.Art.AccentWidth) div 2,I+Box.Art.AccentHeight)]);
     end
     else if (Box.Text='\check') or (Box.Text='\breve') then
       FCanvas.Polyline([Point(X,I),Point(X+Box.W div 2,I+3),Point(X+Box.W,I)])
@@ -5055,16 +6962,16 @@ begin
       FCanvas.Polyline([Point(X,I+2),Point(X+Box.W div 3,I),Point(X+2*Box.W div 3,I+3),Point(X+Box.W,I+1)])
     else if (Box.Text='\dot') or (Box.Text='\ddot') then
     begin
-      I:=Y+TDraftBox(Box.Children[0]).Y+InkTop(TDraftBox(Box.Children[0]))-Box.AccentHeight-1;
+      I:=Y+TDraftBox(Box.Children[0]).Y+InkTop(TDraftBox(Box.Children[0]))-Box.Art.AccentHeight-1;
       if Box.Glyph>=0 then I:=Y+TDraftBox(Box.Children[0]).Y+InkTop(TDraftBox(Box.Children[0]))-
         Round((TeXGlyphMetrics[Box.Glyph].Above-0.430556)*MeasureEm(Box.Size));
-      if not DrawTeXGlyph(FCanvas,Box.Glyph,Rect(X+(Box.W-Box.AccentWidth) div 2+Box.LeftWidth,I,
-          X+(Box.W-Box.AccentWidth) div 2+Box.LeftWidth+Box.AccentWidth,I+Box.AccentHeight),PaintColor(Box.Color)) then begin
+      if not DrawTeXGlyph(FCanvas,Box.Glyph,Rect(X+(Box.W-Box.Art.AccentWidth) div 2+Box.Art.LeftWidth,I,
+          X+(Box.W-Box.Art.AccentWidth) div 2+Box.Art.LeftWidth+Box.Art.AccentWidth,I+Box.Art.AccentHeight),PaintColor(Box.Color)) then begin
         FCanvas.Brush.Color:=PaintColor(Box.Color); FCanvas.Brush.Style:=bsSolid;
-        if Box.Text='\dot' then FCanvas.Ellipse(X+Box.W div 2-1,I,X+Box.W div 2+2,I+Box.AccentHeight)
+        if Box.Text='\dot' then FCanvas.Ellipse(X+Box.W div 2-1,I,X+Box.W div 2+2,I+Box.Art.AccentHeight)
         else begin
-          FCanvas.Ellipse(X+Box.W div 2-3,I,X+Box.W div 2-1,I+Box.AccentHeight);
-          FCanvas.Ellipse(X+Box.W div 2+1,I,X+Box.W div 2+3,I+Box.AccentHeight);
+          FCanvas.Ellipse(X+Box.W div 2-3,I,X+Box.W div 2-1,I+Box.Art.AccentHeight);
+          FCanvas.Ellipse(X+Box.W div 2+1,I,X+Box.W div 2+3,I+Box.Art.AccentHeight);
         end;
         FCanvas.Brush.Style:=bsClear;
       end;
@@ -5098,8 +7005,7 @@ begin
   end;
   if Box.Shape=5 then
   begin
-    FCanvas.Pen.Color:=PaintColor(Box.Color); FCanvas.Pen.Width:=1;
-    FCanvas.Pen.Width:=2;
+    FCanvas.Pen.Color:=PaintColor(Box.Color); FCanvas.Pen.Width:=Max(1,Round(MeasureEm(Box.Size)*0.065));
     I:=Pos(#1,Box.Text); Delimiter(Copy(Box.Text,1,I-1),True); Delimiter(Copy(Box.Text,I+1,MaxInt),False); FCanvas.Pen.Width:=1;
   end;
   if Box.Shape=4 then begin
@@ -5115,20 +7021,23 @@ begin
   end;
   if Box.Shape=1 then
   begin
-    I:=Box.RuleY;
-    FCanvas.MoveTo(X+Box.ImagePadding,Y+I); FCanvas.LineTo(X+Box.W-Box.ImagePadding,Y+I);
+    I:=Box.Art.RuleY;
+    FCanvas.Pen.Width:=Box.Art.AccentHeight;
+    FCanvas.MoveTo(X+Box.Art.LeftWidth,Y+I); FCanvas.LineTo(X+Box.W-Box.Art.RightWidth,Y+I);
+    FCanvas.Pen.Width:=1;
   end;
   if Box.Shape=2 then
   begin
-    if not DrawTeXGlyph(FCanvas,Box.Glyph,Rect(X+Box.RuleY,Y+Box.LeftWidth,
-       X+Box.RuleY+Box.AccentWidth,Y+Box.LeftWidth+Box.AccentHeight),PaintColor(Box.Color)) then begin
-      FCanvas.Polyline([Point(X+Box.RuleY,Y+Box.AccentHeight div 2),
-        Point(X+Box.RuleY+Box.AccentWidth div 3,Y+Box.AccentHeight-1),
-        Point(X+Box.RuleY+Box.AccentWidth,Y+Box.LeftWidth)]);
+    I:=X+Box.Art.RuleY; T:=Y+Box.Art.LeftWidth;
+    if not DrawTeXGlyph(FCanvas,Box.Glyph,Rect(I,T,I+Box.Art.AccentWidth,T+Box.Art.AccentHeight),PaintColor(Box.Color)) then begin
+      FCanvas.Polyline([Point(I,T+Box.Art.AccentHeight*3 div 5),
+        Point(I+Box.Art.AccentWidth div 5,T+Box.Art.AccentHeight div 2),
+        Point(I+Box.Art.AccentWidth*2 div 5,T+Box.Art.AccentHeight-1),
+        Point(I+Box.Art.AccentWidth,T)]);
     end;
     FCanvas.Pen.Width:=Max(1,Round(MeasureEm(Box.Size)*0.04));
     I:=TDraftBox(Box.Children[0]).X;
-    FCanvas.Line(X+I-1,Y+Box.LeftWidth,X+Box.W,Y+Box.LeftWidth); FCanvas.Pen.Width:=1;
+    FCanvas.Line(X+I-1,Y+Box.Art.LeftWidth,X+Box.W,Y+Box.Art.LeftWidth); FCanvas.Pen.Width:=1;
   end;
   if Box.ClipChildren then begin
     FCanvas.SaveHandleState;
@@ -5142,8 +7051,9 @@ end;
 procedure TParagraphDraft.PaintSourceControls(Canvas:TCanvas; OffsetX:Integer; OffsetY:Integer);
 var Toggle:TDraftSourceToggle; R:TRect;
 begin
-  for Toggle in SourceToggles do if SourceControlVisible(Toggle) then begin
-    R:=Toggle.Bounds; OffsetRect(R,OffsetX,OffsetY);
+  BuildSourceMap;
+  for Toggle in FSourceToggles do if SourceControlVisible(Toggle) then begin
+    R:=Toggle.Bounds; Types.OffsetRect(R,OffsetX,OffsetY);
     DrawSourceDisclosure(Canvas,R,Toggle.Expanded);
   end;
 end;

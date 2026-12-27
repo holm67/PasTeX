@@ -2,21 +2,51 @@ unit TextSelectionStyle;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, MathModel, TeXTextStyle, TeXStyles, TeXContext, SourceRanges;
+uses Classes, MathModel, TeXMacros, TeXTextStyle, TeXStyles, TeXContext, SourceRanges;
 type
+  { A read-only parse shared by source editing in both document layouts. }
+  TSourceFields=class
+    Content:string;
+    Root:TMathNode;
+    Fields:TList;
+    constructor Create(const Text:string; Registry:TMacroRegistry);
+    destructor Destroy; override;
+    function FieldAt(Offset:Integer):TMathNode;
+  end;
   TTeXTextSelection=record
     Style:TTeXTextStyle;
     Valid,Bold,Italic,SmallCaps,Slanted,Upright,Underlined:Boolean;
   end;
 function QueryTextSelectionStyle(Fields:TList; Current:TMathNode; A,B:Integer;
   const Base:TTeXTextStyle; Styles:TTeXStyles; Context:TTeXContext;
-  const Directory:string; const Ranges:TSourceRanges=nil):TTeXTextSelection;
+  const Directory:string; const Ranges:TSourceRanges=nil; Indexed:Boolean=False):TTeXTextSelection;
 function TextSelectionStyleActive(const Selection:TTeXTextSelection; const Command:string):Boolean;
 implementation
-uses SysUtils, Math, ParagraphModel, TeXMacros;
+uses SysUtils, TeXSectioning, ParagraphModel;
+constructor TSourceFields.Create(const Text:string; Registry:TMacroRegistry);
+begin
+  inherited Create;
+  Content:=Text; Root:=ParseParagraph(Text,Registry);
+  Fields:=TList.Create; MathFields(Root,Fields);
+  TMathSourceIndex.Create(Root).Free;
+end;
+destructor TSourceFields.Destroy;
+begin Fields.Free; Root.Free; inherited Destroy; end;
+function TSourceFields.FieldAt(Offset:Integer):TMathNode;
+var L,R,M:Integer;
+begin
+  Result:=nil; L:=0; R:=Fields.Count;
+  while L<R do begin
+    M:=(L+R) div 2;
+    if TMathNode(Fields[M]).SourceOffset<=Offset then L:=M+1 else R:=M;
+  end;
+  if L=0 then Exit;
+  Result:=TMathNode(Fields[L-1]);
+  if Offset>Result.SourceOffset+Length(Result.Text) then Result:=nil;
+end;
 function QueryTextSelectionStyle(Fields:TList; Current:TMathNode; A,B:Integer;
   const Base:TTeXTextStyle; Styles:TTeXStyles; Context:TTeXContext;
-  const Directory:string; const Ranges:TSourceRanges):TTeXTextSelection;
+  const Directory:string; const Ranges:TSourceRanges; Indexed:Boolean):TTeXTextSelection;
 var I,J,L,R:Integer; N:TMathNode; Style:TTeXTextStyle; Included,Underlined:Boolean; Index:TMathSourceIndex;
   procedure InheritedStyle(Node:TMathNode; var Value:TTeXTextStyle);
   var P,K:Integer; Command:string; Heading:THeadingFormat; Theorem:TTheoremInfo; Previous:TMathNode;
@@ -31,7 +61,7 @@ var I,J,L,R:Integer; N:TMathNode; Style:TTeXTextStyle; Included,Underlined:Boole
     end;
     if (Node.Kind=mkGroup) and (Copy(Node.Prefix,1,1)='\') and (Styles<>nil) then begin
       P:=1; Command:=ReadTeXCommand(Node.Prefix,P);
-      if HeadingIndex(Command)>=0 then begin
+      if SectionIndex(Command)>=0 then begin
         Heading:=Styles.Heading(Command,Copy(Node.Prefix,P,1)='*');
         ApplyTextStyle(Value,Heading.Format+Heading.BeforeCode,Directory);
       end;
@@ -40,24 +70,29 @@ var I,J,L,R:Integer; N:TMathNode; Style:TTeXTextStyle; Included,Underlined:Boole
       Theorem:=Context.Theorem(Node.Text);
       if (Theorem<>nil) and (Theorem.Style='plain') then ApplyTextStyle(Value,'\itshape',Directory);
     end;
-    if ProseFormatName(Node)='\underline' then Underlined:=True;
-    if ProseFormatName(Node)<>'' then ApplyTextStyle(Value,Node.Prefix,Directory);
+    Command:=ProseFormatName(Node);
+    if Command='\underline' then Underlined:=True
+    else if Command<>'' then ApplyTextStyle(Value,Node.Prefix,Directory);
   end;
 begin
   Result:=Default(TTeXTextSelection); Result.Style:=Base;
   Result.Bold:=True; Result.Italic:=True; Result.SmallCaps:=True;
   Result.Slanted:=True; Result.Upright:=True; Result.Underlined:=True;
   Index:=nil;
-  if (Fields.Count>0) and (A<>B) then begin
+  if not Indexed and (Fields.Count>0) and (A<>B) then begin
     N:=TMathNode(Fields[0]); while N.Parent<>nil do N:=N.Parent;
     Index:=TMathSourceIndex.Create(N);
   end;
   try
   for I:=0 to Fields.Count-1 do begin
-    N:=TMathNode(Fields[I]);
+    if (A=B) and (Current<>nil) then begin
+      if I>0 then Break;
+      N:=Current;
+    end else N:=TMathNode(Fields[I]);
+    if Indexed then L:=N.SourceOffset else L:=MathSourceOffset(N);
+    if Indexed and (L>B) then Break;
     if (N.Kind<>mkProse) or IsMathField(N) or IsCodeField(N) then Continue;
-    if (A=B) and (Current<>nil) and (N<>Current) then Continue;
-    L:=MathSourceOffset(N); R:=L+Length(N.Text);
+    R:=L+Length(N.Text);
     if A=B then begin if (Current=nil) and ((A<L) or (A>R)) then Continue; end
     else if (B<=L) or (A>=R) then Continue;
     if Length(Ranges)>0 then begin

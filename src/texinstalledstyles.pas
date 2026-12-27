@@ -5,7 +5,7 @@ interface
 uses Classes;
 procedure InstalledBibliographyStyles(const Directory:string; BibTeX,BibLaTeX,Citations:TStrings);
 implementation
-uses SysUtils, StrUtils, Process, Contnrs;
+uses SysUtils, StrUtils, TeXFileSearch, Contnrs;
 type
   TStylePath=class
     Base:string;
@@ -15,12 +15,10 @@ type
 procedure InstalledBibliographyStyles(const Directory:string; BibTeX,BibLaTeX,Citations:TStrings);
 var Paths:TObjectList; Databases,Visited,Names,BBX,CBX:TStringList; Path:TStylePath;
     Root,Value,Base:string; I,P:Integer;
-  procedure ReadPaths(const FormatName:string; ForBibTeX:Boolean);
-  var List:TStringList; Item:TStylePath; Entry,Text,ProgramName:string; Q,K:Integer;
+  procedure ReadPaths(ForBibTeX:Boolean);
+  var List:TStringList; Item:TStylePath; Entry,Text:string; Q,K:Integer;
   begin
-    Text:='';
-    ProgramName:='latex'; if ForBibTeX then ProgramName:='bibtex';
-    try RunCommand('kpsewhich',['--progname='+ProgramName,'--show-path='+FormatName],Text,[poNoConsole]); except end;
+    Text:=BibliographySearchPath(ForBibTeX);
     List:=TStringList.Create;
     try
       List.StrictDelimiter:=True; List.Delimiter:=PathSeparator; List.QuoteChar:=#0; List.DelimitedText:=Trim(Text);
@@ -39,7 +37,8 @@ var Paths:TObjectList; Databases,Visited,Names,BBX,CBX:TStringList; Path:TStyleP
   end;
   function Kind(const FileName:string):Integer;
   begin
-    case LowerCase(ExtractFileExt(FileName)) of
+    if (Length(FileName)<=4) or (FileName[Length(FileName)-3]<>'.') then Exit(-1);
+    case LowerCase(Copy(FileName,Length(FileName)-3,4)) of
       '.bst':Result:=0; '.bbx':Result:=1; '.cbx':Result:=2;
       else Result:=-1;
     end;
@@ -62,19 +61,42 @@ var Paths:TObjectList; Databases,Visited,Names,BBX,CBX:TStringList; Path:TStyleP
     case K of 0:Names.Add(StyleName); 1:BBX.Add(StyleName); 2:CBX.Add(StyleName); end;
   end;
   procedure Database(const DBRoot:string);
-  var DB:TextFile; Line,Folder:string;
+  var DB:TFileStream; Folder,Section,Line:string; Buffer:array[0..65535] of Char;
+      Count,Start,N,Stop:Integer; Partial,AtEnd:Boolean;
   begin
     if Databases.IndexOf(DBRoot)>=0 then Exit; Databases.Add(DBRoot);
-    AssignFile(DB,DBRoot+'ls-R'); try Reset(DB); except Exit; end;
+    try DB:=TFileStream.Create(DBRoot+'ls-R',fmOpenRead or fmShareDenyNone); except on EFOpenError do Exit; end;
     try
-      Folder:=DBRoot;
-      while not EOF(DB) do begin
-        ReadLn(DB,Line); if Line='' then Continue;
-        if (Line[Length(Line)]=':') and (Copy(Line,1,1)='.') then begin
-          Delete(Line,Length(Line),1); Folder:=IncludeTrailingPathDelimiter(ExpandFileName(DBRoot+Line));
-        end else if Kind(Line)>=0 then AddFile(Folder,Line);
-      end;
-    finally CloseFile(DB); end;
+      Folder:=DBRoot; Section:=''; Count:=0; Partial:=False;
+      { An ls-R index can contain millions of names. Allocate strings only
+        for directory headers and candidate .bst, .bbx and .cbx files. }
+      repeat
+        N:=DB.Read(Buffer[Count],SizeOf(Buffer)-Count);
+        AtEnd:=N=0; if AtEnd then begin Buffer[Count]:=#10; N:=1; end;
+        Inc(Count,N); Start:=0;
+        while Start<Count do begin
+          N:=IndexByte(Buffer[Start],Count-Start,10);
+          if N<0 then Break;
+          Stop:=Start+N+1;
+          if (N>0) and (Buffer[Start+N-1]=#13) then Dec(N);
+          if not Partial and (N>1) then begin
+            if (Buffer[Start]='.') and (Buffer[Start+N-1]=':') then begin
+              SetString(Section,@Buffer[Start],N-1); Folder:='';
+            end else if (N>4) and (Buffer[Start+N-4]='.') and
+                (Buffer[Start+N-3] in ['b','B','c','C']) then begin
+              SetString(Line,@Buffer[Start],N);
+              if Kind(Line)>=0 then begin
+                if Folder='' then Folder:=IncludeTrailingPathDelimiter(ExpandFileName(DBRoot+Section));
+                AddFile(Folder,Line);
+              end;
+            end;
+          end;
+          Start:=Stop; Partial:=False;
+        end;
+        if Start=0 then begin Count:=0; Partial:=True; end
+        else begin Dec(Count,Start); if Count>0 then Move(Buffer[Start],Buffer[0],Count); end;
+      until AtEnd;
+    finally DB.Free; end;
   end;
   procedure Scan(const Folder:string; Recursive:Boolean; Depth:Integer=0);
   var Entry:TSearchRec;
@@ -87,7 +109,7 @@ var Paths:TObjectList; Databases,Visited,Names,BBX,CBX:TStringList; Path:TStyleP
       repeat
         if (Entry.Name='.') or (Entry.Name='..') then Continue;
         if Entry.Attr and faDirectory<>0 then begin
-          if Recursive then Scan(IncludeTrailingPathDelimiter(Folder+Entry.Name),True,Depth+1);
+          if Recursive and (Entry.Attr and faSymLink=0) then Scan(IncludeTrailingPathDelimiter(Folder+Entry.Name),True,Depth+1);
         end else AddFile(Folder,Entry.Name);
       until FindNext(Entry)<>0;
     finally FindClose(Entry); end;
@@ -95,12 +117,11 @@ var Paths:TObjectList; Databases,Visited,Names,BBX,CBX:TStringList; Path:TStyleP
   function SortedNames:TStringList;
   begin Result:=TStringList.Create; Result.CaseSensitive:=True; Result.Sorted:=True; Result.Duplicates:=dupIgnore; end;
 begin
-  Paths:=TObjectList.Create(True); Databases:=TStringList.Create; Visited:=TStringList.Create;
+  Paths:=TObjectList.Create(True); Databases:=SortedNames; Visited:=SortedNames;
   Names:=SortedNames; BBX:=SortedNames; CBX:=SortedNames;
   try
-    ReadPaths('bst',True); ReadPaths('tex',False);
-    { Even without kpsewhich, document-local styles remain usable. No list
-      from the build machine is embedded in the executable. }
+    ReadPaths(True); ReadPaths(False);
+    { Document-local styles are available offline. }
     for P:=0 to 1 do begin
       Path:=TStylePath.Create; Path.BibTeX:=P=0;
       Base:=Directory; if Base='' then Base:=GetCurrentDir;

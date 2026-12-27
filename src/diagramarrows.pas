@@ -178,7 +178,7 @@ var Name,Code:string; Options:TDiagramOptions; Item:TDiagramOption;
   var Position,Start,I,J,K,N:Integer; Tip,Global,Local:string;
       Parts:TStringList; Contours:TArrowContours; Offset,Extent,Spacing,LineOffset:Double;
   begin
-    Result:=False; Parts:=TStringList.Create;
+    Result:=False; Tips:=nil; Parts:=TStringList.Create;
     try
       Position:=1; Global:='';
       if Copy(Code,Position,1)='[' then Global:=ReadTeXGroup(Code,Position,'[',']');

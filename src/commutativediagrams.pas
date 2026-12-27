@@ -2,7 +2,7 @@ unit CommutativeDiagrams;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, Types;
+uses Classes, SysUtils;
 type
   TCommutativeFieldKind=(cfCell,cfLabel);
   TCommutativeField=record
@@ -165,7 +165,7 @@ begin
     end;
     Q:=P; SkipTeXSpace(Source,Q);
     if Copy(Source,Q,1)='{' then begin
-      { The package retains its original \arrow{r}[options]{label} syntax. }
+      // The package also accepts \arrow{r}[options]{label}.
       P:=Q; Route:=ReadTeXGroup(Source,P,'{','}'); Direction(Route,Arrows[I].TargetRow,Arrows[I].TargetCol);
       repeat
         Q:=P; SkipTeXSpace(Source,Q); Style:='';

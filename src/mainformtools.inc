@@ -22,76 +22,46 @@ begin
   if (Added='') and (Removed='') then Exit('Change spacing');
   if B<A then Result:='Insert '+Added else if C<A then Result:='Delete '+Removed else Result:='Replace '+Added;
 end;
+const
+  GreekLetters='alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega '+
+    'Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega';
+  MathOperators='pm mp times div cdot cap cup setminus in notin subset subseteq supset supseteq leq geq neq approx sim equiv to mapsto leftarrow Rightarrow Leftrightarrow infty nabla partial forall exists emptyset sum prod int iint oint colon lVert rVert';
+  MathAccents='\hat|\widehat|\reallywidehat|\bar|\overline|\underline|\vec|\dot|\ddot|\tilde|\widetilde|\breve|\check|\acute|\grave|\overbrace|\underbrace';
+
 procedure TMainForm.SetupTools;
-const Titles:array[0..7] of string=('Symbols','Structures','Math fonts','Accents','Environments','Layout','References','Commands');
-var I,J:Integer; M,Group,ReferencesMenu:TMenuItem; RefTab:TTabSheet; Ini:TIniFile;
-  procedure Add(Category:Integer; const Caption,Code:string);
-  var A,C:TMenuItem;
+var I:Integer; M,Group,ReferencesMenu:TMenuItem; RefTab:TTabSheet; Ini:TIniFile;
+  function MenuGroup(Parent:TMenuItem; const Caption:string):TMenuItem;
   begin
-    A:=TMenuItem.Create(Self); A.Caption:=Caption; A.Hint:=Code;
-    A.OnClick:=@ToolCommandClick; ToolPopups[Category].Items.Add(A);
-    C:=TMenuItem.Create(Self); C.Caption:=Caption; C.Hint:=Code;
-    C.OnClick:=@ToolCommandClick; Group.Items[Category].Add(C);
+    Result:=TMenuItem.Create(Self); Result.Caption:=Caption; Parent.Add(Result);
   end;
-  procedure Words(Category:Integer; const List:string);
-  var L:TStringList; K:Integer; V:string;
+  procedure Add(const Caption,Code:string);
   begin
-    L:=TStringList.Create;
-    try L.Delimiter:=' '; L.StrictDelimiter:=True; L.DelimitedText:=List;
-      for K:=0 to L.Count-1 do begin V:=L[K]; Add(Category,V,'\'+V); end;
-    finally L.Free; end;
+    M:=MenuGroup(Group,Caption); M.Hint:=Code; M.OnClick:=@ToolCommandClick;
+  end;
+  procedure Symbols(const Title,Names:string);
+  var Name:string;
+  begin
+    Group:=MenuGroup(NavigateMenu,Title);
+    for Name in Names.Split([' ']) do Add(Name,'\'+Name);
   end;
 begin
-  { Contextual Equation ribbon: one compact row of categorized tools. }
-  for I:=0 to EquationTab.ControlCount-1 do EquationTab.Controls[I].Visible:=False;
-  Group:=TMenuItem.Create(Self); Group.Caption:='Equation tools'; InsertMenu.Add(Group);
   RefTab:=TTabSheet.Create(Self); RefTab.PageControl:=Ribbon; RefTab.Caption:='References';
-  for I:=0 to 7 do
-  begin
-    ToolPopups[I]:=TPopupMenu.Create(Self);
-    M:=TMenuItem.Create(Self); M.Caption:=Titles[I]; Group.Add(M);
-    if I=6 then Continue;
-  end;
-  Words(0,'alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega');
-  Words(0,'Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega');
-  Words(0,'pm mp times div cdot cap cup setminus in notin subset subseteq supset supseteq leq geq neq approx sim equiv to mapsto leftarrow Rightarrow Leftrightarrow infty nabla partial forall exists emptyset');
-  Words(0,'sin cos tan cot sec csc sinh cosh tanh arcsin arccos arctan log ln exp lim min max sup inf det gcd');
-  Add(0,'+','+'); Add(0,'−','-'); Add(0,'=','='); Words(0,'sum prod int iint oint colon lVert rVert');
-  Add(1,'Thin space','\,'); Add(1,'Medium space','\:'); Add(1,'Thick space','\;');
-  Add(1,'Quad space','\quad'); Add(1,'Double quad space','\qquad');
-  Add(1,'Fraction','\frac'); Add(1,'Square root','\sqrt');
-  Add(1,'Superscript','^{}'); Add(1,'Subscript','_{}');
-  Add(1,'Matrix…','@matrix'); Add(1,'Paired delimiters…','@delimiters');
-  for J:=0 to High(GridLabels) do begin M:=TMenuItem.Create(Self); M.Caption:=GridLabels[J]; M.Tag:=300+J; M.OnClick:=@EquationActionClick; ToolPopups[1].Items.Add(M);
-    M:=TMenuItem.Create(Self); M.Caption:=GridLabels[J]; M.Tag:=300+J; M.OnClick:=@EquationActionClick; Group.Items[1].Add(M); end;
-  Words(2,'mathrm mathit mathbf mathsf mathtt mathcal mathscr mathbb mathfrak');
-  Words(3,'hat widehat reallywidehat bar overline underline vec dot ddot tilde widetilde breve check acute grave overbrace underbrace');
-  Add(4,'align','@env:align'); Add(4,'align*','@env:align*'); Add(4,'aligned','@env:aligned');
-  Add(4,'gather','@env:gather'); Add(4,'gather*','@env:gather*'); Add(4,'cases','@env:cases');
-  Add(4,'gathered','@env:gathered'); Add(4,'eqnarray','@env:eqnarray');
-  Add(4,'equation','@env:equation'); Add(4,'equation*','@env:equation*');
-  Add(5,'Inline','@inline'); Add(5,'Displayed','@display');
-  Add(6,'Label…','@label'); Add(6,'Equation tag…','@tag');
-  Add(6,'Reference…','@ref'); Add(6,'Equation reference…','@eqref'); Add(6,'Named reference…','@autoref');
-  Add(6,'Edit label or reference…','@editref');
-  Add(6,'Bibliography…','@bibliography');
-  Add(7,'Edit command name…','@rename'); Add(7,'Custom command…','@custom');
-  ReferencesMenu:=Group.Items[6]; Group.Remove(ReferencesMenu); AppMenu.Items.Add(ReferencesMenu);
-  ToolPopups[7].Items[0].ShortCut:=ShortCut(VK_F2,[]);
-  Group.Items[6].Items[0].ShortCut:=ShortCut(VK_F2,[]);
-  M:=TMenuItem.Create(Self); M.Caption:='Bulleted list'; M.Hint:='@list:itemize'; M.OnClick:=@ToolCommandClick; InsertMenu.Add(M);
-  M:=TMenuItem.Create(Self); M.Caption:='Numbered list'; M.Hint:='@list:enumerate'; M.OnClick:=@ToolCommandClick; InsertMenu.Add(M);
-  M:=TMenuItem.Create(Self); M.Caption:='Theorem environment…'; M.Hint:='@theorem'; M.OnClick:=@ToolCommandClick; InsertMenu.Add(M);
-  M:=TMenuItem.Create(Self); M.Caption:='Edit theorem title…'; M.Hint:='@theoremtitle'; M.OnClick:=@ToolCommandClick; InsertMenu.Add(M);
-  { Keep existing document-specific field, macro and template menus available. }
-  HomeFileGroup.Visible:=False;
-  HomeEditingGroup.Left:=6; HomeEditingGroup.Caption:='Clipboard and history';
-  HomeTextGroup.Left:=HomeEditingGroup.Left+HomeEditingGroup.Width+6; HomeTextGroup.Caption:='Font and paragraph';
-  HomeModeGroup.Left:=HomeTextGroup.Left+HomeTextGroup.Width+6;
+  ReferencesMenu:=MenuGroup(AppMenu.Items,'References');
+  Group:=MenuGroup(ReferencesMenu,'Reference types');
+  Add('Reference…','@ref'); Add('Equation reference…','@eqref'); Add('Named reference…','@autoref');
+  Symbols('Greek letters',GreekLetters);
+  Symbols('Operators and relations',MathOperators);
+  Add('+','+'); Add('−','-'); Add('=','=');
+  Symbols('Functions and limits',CommonMathFunctions);
+  Group:=MenuGroup(NavigateMenu,'Commands');
+  Add('Edit command name…','@rename'); M.ShortCut:=ShortCut(VK_F2,[]);
+  Add('Custom command…','@custom');
+  FractionMenuItem.Hint:='\frac'; RootMenuItem.Hint:='\sqrt';
+  SuperscriptMenuItem.Hint:='^{}'; SubscriptMenuItem.Hint:='_{}';
+  for I:=0 to SymbolsMenu.Count-1 do SymbolsMenu.Items[I].Hint:=QuickSymbols[SymbolsMenu.Items[I].Tag];
   FormatMenu.Caption:='F&ormat'; NavigateMenu.Caption:='E&quation';
-  HistoryPopup:=TPopupMenu.Create(Self);
+  HistoryPopup:=TPopupMenu.Create(Self); HistoryPopup.Name:='EditHistoryPopup'; HistoryPopup.OnPopup:=@PrepareHistory;
   M:=TMenuItem.Create(Self); M.Caption:='Options…'; M.OnClick:=@PreferencesClick; FileMenu.Insert(FileMenu.Count-1,M);
-  M:=TMenuItem.Create(Self); M.Caption:='Appearance and settings…'; M.OnClick:=@PreferencesClick; ViewMenu.Add(M);
   Group:=TMenuItem.Create(Self); Group.Caption:='&Help'; AppMenu.Items.Add(Group);
   M:=TMenuItem.Create(Self); M.Caption:='About PasTeX…'; M.OnClick:=@AboutClick; Group.Add(M);
   M:=TMenuItem.Create(Self); M.Caption:='Check environment and dependencies…'; M.OnClick:=@EnvironmentCheckClick; Group.Insert(0,M);
@@ -117,40 +87,68 @@ begin
   ApplyAppearance; QueuePreview;
 end;
 
-procedure TMainForm.ReferenceToolClick(Sender:TObject);
-begin ToolPopups[6].Items[TComponent(Sender).Tag].Click; end;
-
-procedure TMainForm.ToolPopupClick(Sender:TObject);
-var P:TPoint; B:TSpeedButton;
-begin B:=TSpeedButton(Sender); P:=B.ClientToScreen(Point(0,B.Height)); ToolPopups[B.Tag].PopUp(P.X,P.Y); end;
+procedure TMainForm.RequirePackages(const Packages,Declaration:string);
+var Model:TPreambleModel; P,I:Integer; PackageName,Value,Header:string;
+begin
+  Model:=TPreambleModel.Create;
+  try
+    Model.Load(Document.Preamble); P:=1;
+    while P<=Length(Packages) do begin
+      PackageName:=NextTeXListItem(Packages,P); if PackageName='' then Continue;
+      I:=Model.PackageIndex(PackageName);
+      if PackageName='xy' then begin
+        Value:=''; if I>=0 then Value:=TPackageOption(Model.Packages[I]).Options;
+        if TeXListContains(Value,'all') then Continue;
+        if Trim(Value)<>'' then Value+=',';
+        Model.SetPackage(PackageName,Value+'all');
+      end else if I<0 then Model.SetPackage(PackageName,'');
+    end;
+    Header:=Model.Source;
+    if Declaration<>'' then InsertSourceLines(Header,PreambleInsertionPoint(Header),Declaration);
+    if Header=Document.Preamble then Exit;
+    RecordVisualEdit; Document.Preamble:=Header; Modified:=True;
+    FormulaEditor.SetContext(Header,DocumentDirectory,Engine.Text,'',False);
+  finally Model.Free; end;
+end;
 
 procedure TMainForm.ToolCommandClick(Sender:TObject);
+var History:TDocumentHistory;
+begin
+  FinishInput;
+  if FPreambleEditing and (Sender is TMenuItem) and
+    ((TMenuItem(Sender).Hint='@properties') or (TMenuItem(Sender).Hint='@command')) then begin PropertiesClick(Sender); Exit; end;
+  if (Sender is TMenuItem) and (TMenuItem(Sender).Hint='@formulasource') then begin
+    FormulaEditor.FormulaSourceMode:=not FormulaEditor.FormulaSourceMode;
+    FormulaSourceButton.Down:=FormulaEditor.FormulaSourceMode; Exit;
+  end;
+  if (Sender is TMenuItem) and ((TMenuItem(Sender).Hint='@clearformat') or (TMenuItem(Sender).Hint='@comment')) then begin FormattingAction(Sender); Exit; end;
+  if not BodyEditing then EquationModeClick(nil);
+  if not BodyEditing then Exit;
+  History:=Document.History; History.BeginAction;
+  try ExecuteTool(Sender); finally History.EndAction; end;
+end;
+
+procedure TMainForm.ExecuteTool(Sender:TObject);
 var Code,Value,S,L,R,SymbolPackage:string; Chosen:Boolean; D:TForm; Kind,LeftD,RightD:TComboBox;
-    B:TButton; Lab:TLabel; I,J,SourceAnchor,SourceFocus:Integer; WasSource:Boolean;
-    Matrix:TMatrixDialog; Commands:TStringList; ColorDialog:TColorDialog; Bibliography:TBibliographyForm;
+    B:TButton; Lab:TLabel; I,J:Integer;
+    Matrix:TMatrixDialog; Commands:TStringList; ColorDialog:TColorDialog; Bibliography:TBibliographyForm; Edited:TTeXDocument;
   procedure PrepareMathCommand(const Text:string; const RequiredPackage:string='');
-  var P,At:Integer; Name,PackageName,Header,Packages:string; Model:TPreambleModel; Names:TStringList;
+  var P:Integer; Name,Packages,Declaration:string; Names:TStringList;
   begin
-    P:=1; Name:=ReadTeXCommand(Text,P); Packages:=RequiredPackage; if Packages='' then Packages:=MathCommandPackages(Name); if Packages='' then Exit;
-    Model:=TPreambleModel.Create; Names:=TStringList.Create;
-    try
-      Names.CaseSensitive:=True; FormulaEditor.MacroNames(Names);
-      if (RequiredPackage='') and (Names.IndexOf('\'+Name)>=0) then Exit;
-      Model.Load(Document.Preamble); Names.CommaText:=Packages;
-      for PackageName in Names do if Model.PackageIndex(PackageName)<0 then Model.SetPackage(PackageName,'');
-      Header:=Model.Source;
-      if Name='reallywidehat' then begin
-        FormulaEditor.MacroNames(Names);
-        if Names.IndexOf('\reallywidehat')<0 then begin
-          At:=Pos('\begin{document}',Header); if At=0 then At:=Length(Header)+1;
-          Insert(ReallyWideHatDefinition,Header,At);
-        end;
-      end;
-      if Header<>Document.Preamble then begin
-        RecordVisualEdit; Document.Preamble:=Header; Modified:=True;
-        FormulaEditor.SetContext(Header,DocumentDirectory,Engine.Text,'',False);
-      end;
-    finally Names.Free; Model.Free; end;
+    P:=1; Name:=ReadTeXCommand(Text,P); Packages:=RequiredPackage;
+    if Packages='' then Packages:=MathCommandPackages(Name);
+    if Packages='' then Exit;
+    Declaration:='';
+    if (RequiredPackage='') or (Name='reallywidehat') then begin
+      Names:=TStringList.Create;
+      try
+        Names.CaseSensitive:=True; FormulaEditor.MacroNames(Names);
+        if Names.IndexOf('\'+Name)<0 then begin
+          if Name='reallywidehat' then Declaration:=ReallyWideHatDefinition;
+        end else if RequiredPackage='' then Exit;
+      finally Names.Free; end;
+    end;
+    RequirePackages(Packages,Declaration);
   end;
   procedure LabelAt(const Caption:string; Y:Integer);
   begin Lab:=TLabel.Create(D); Lab.Parent:=D; Lab.Caption:=Caption; Lab.SetBounds(12,Y,125,24); end;
@@ -165,37 +163,21 @@ var Code,Value,S,L,R,SymbolPackage:string; Chosen:Boolean; D:TForm; Kind,LeftD,R
     B:=TButton.Create(D); B.Parent:=D; B.SetBounds(245,145,78,30); B.Caption:='Cancel'; B.Cancel:=True; B.ModalResult:=mrCancel;
   end;
 begin
-  if DeferInput(@ToolCommandClick,Sender) then Exit;
-  if FPreambleEditing and (Sender is TMenuItem) and
-    ((TMenuItem(Sender).Hint='@properties') or (TMenuItem(Sender).Hint='@command')) then begin PropertiesClick(Sender); Exit; end;
-  if (Sender is TMenuItem) and (TMenuItem(Sender).Hint='@formulasource') then begin
-    FormulaEditor.FormulaSourceMode:=not FormulaEditor.FormulaSourceMode;
-    FormulaSourceButton.Down:=FormulaEditor.FormulaSourceMode; Exit;
-  end;
-  if (Sender is TMenuItem) and ((TMenuItem(Sender).Hint='@clearformat') or (TMenuItem(Sender).Hint='@comment')) then begin FormattingAction(Sender); Exit; end;
-  WasSource:=Editor.Visible; SourceAnchor:=0; SourceFocus:=0;
-  if WasSource then begin
-    SourceAnchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]);
-    SourceFocus:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockEnd]);
-    if Editor.LogicalCaretXY=Editor.BlockBegin then begin I:=SourceAnchor; SourceAnchor:=SourceFocus; SourceFocus:=I; end;
-  end;
-  if not BodyEditing then EquationModeClick(nil);
-  if not BodyEditing then Exit;
-  if WasSource then FormulaEditor.SetSourceSelection(SourceAnchor,SourceFocus);
   if Sender is TMenuItem then Code:=TMenuItem(Sender).Hint
   else if TComponent(Sender).Tag=8 then Code:='@theorem' else Code:='@theoremtitle';
   if ObjectTool(Code) then begin if FormulaEditor.CanFocus then FormulaEditor.SetFocus; Exit; end;
   if (Code<>'') and (Code[1]<>'@') and not FormulaEditor.MathActive then FormulaEditor.SetFormulaKind('inline',False);
-  if ((Code='@delimiters') or (Code='@matrix')) and not FormulaEditor.MathActive then FormulaEditor.SetFormulaKind('inline',False);
   PrepareMathCommand(Code);
   if Copy(Code,1,6)='@grid:' then FormulaEditor.EditGrid(StrToIntDef(Copy(Code,7,MaxInt),-1))
-  else if Copy(Code,1,11)='@textstyle:' then FormulaEditor.FormatText(Copy(Code,12,MaxInt))
   else if (Code='@symbols') or (Code='@arrows') or (Code='@functions') then begin
     Commands:=TStringList.Create;
     try
       if Code='@arrows' then TeXArrowNames(Commands)
       else if Code='@functions' then MathCommandNames(CommonMathFunctions,Commands)
-      else for I:=0 to ToolPopups[0].Items.Count-1 do Commands.Add(ToolPopups[0].Items[I].Hint);
+      else begin
+        MathCommandNames(GreekLetters+' '+MathOperators+' '+CommonMathFunctions,Commands);
+        Commands.Add('+'); Commands.Add('-'); Commands.Add('=');
+      end;
       SymbolPackage:='';
       if Code='@symbols' then Chosen:=ChooseInstalledSymbol(Self,Commands,Value,SymbolPackage)
       else Chosen:=ChooseSymbol(Self,Commands,Value,Code='@arrows');
@@ -228,28 +210,29 @@ begin
   end else if Copy(Code,1,12)='@bodyinsert:' then begin
     if FormulaEditor.MathActive then begin StatusText:='Place the caret outside an equation to insert a text environment.'; Exit; end;
     Value:=Copy(Code,13,MaxInt);
-    if (Value='proof') and (Pos('amsthm',Document.Preamble)=0) then begin
-      I:=Pos('\begin{document}',Document.Preamble); if I=0 then I:=Length(Document.Preamble)+1;
-      RecordVisualEdit; Insert('\usepackage{amsthm}'+LineEnding,Document.Preamble,I);
-      FormulaEditor.SetContext(Document.Preamble,ExtractFileDir(FileName),Engine.Text,'',False);
-    end;
+    if Value='proof' then RequirePackages('amsthm');
     FormulaEditor.WrapSelection('\begin{'+Value+'}'+LineEnding,LineEnding+'\end{'+Value+'}');
-  end else if Code='@textcolor:default' then begin
-    FormulaEditor.SetTextColor('');
-  end else if Code='@textcolor' then begin
-    ColorDialog:=TColorDialog.Create(Self);
-    try
-      if ColorDialog.Execute then begin
-        if Pos('{xcolor}',Document.Preamble)=0 then begin
-          RecordVisualEdit;
-          I:=Pos('\begin{document}',Document.Preamble);
-          Insert('\usepackage{xcolor}'+LineEnding,Document.Preamble,I);
-        end;
+  end else if Code='@textcolor:default' then FormulaEditor.SetTextColor('')
+  else if (Code='@textcolor') or (Copy(Code,1,12)='@namedcolor:') then begin
+    if FormulaEditor.MathActive then Exit;
+    if Code='@textcolor' then begin
+      ColorDialog:=TColorDialog.Create(Self);
+      try
+        if not ColorDialog.Execute then Exit;
         J:=ColorToRGB(ColorDialog.Color);
         Value:=IntToHex(J and 255,2)+IntToHex((J shr 8) and 255,2)+IntToHex((J shr 16) and 255,2);
-        FormulaEditor.SetTextColor(Value);
-      end;
-    finally ColorDialog.Free; end;
+      finally ColorDialog.Free; end;
+    end else if Code='@namedcolor:' then begin
+      Commands:=TStringList.Create;
+      try
+        DocumentPalette(FormulaEditor.ColorContext).ListNames(Commands,False);
+        I:=SearchEntry('Document colors',Commands,-1); if I<0 then Exit;
+        Value:=Commands[I];
+      finally Commands.Free; end;
+    end else Value:=Copy(Code,13,MaxInt);
+    S:=FormulaEditor.Formula;
+    FormulaEditor.SetTextColor(Value,Code<>'@textcolor');
+    if FormulaEditor.Formula<>S then RequirePackages('xcolor');
   end else if Code='@properties' then PropertiesClick(Sender)
   else if Code='@command' then begin
     Value:=CurrentVisualEditor.CurrentCommandSource;
@@ -273,11 +256,19 @@ begin
     Bibliography:=TBibliographyForm.Create(Self);
     try
       Bibliography.Load(Document.Source,DocumentDirectory);
+      if Document.PreambleOnly and (Bibliography.Backend.ItemIndex=0) then begin
+        Bibliography.Backend.ItemIndex:=1; Bibliography.Backend.OnChange(Bibliography.Backend);
+      end;
       if (Code='@bibliography') or not Bibliography.Configured then
         if Bibliography.ShowModal<>mrOK then Exit;
-      RecordVisualEdit;
-      try J:=Bibliography.Apply(Document,ActiveBlock+1,Code='@bibliographyinsert');
-      except on E:Exception do begin MessageDlg('Bibliography',E.Message,mtError,[mbOK],0); Exit; end; end;
+      Edited:=TTeXDocument.Create;
+      try
+        Edited.Assign(Document);
+        try J:=Bibliography.Apply(Edited,ActiveBlock+1,Code='@bibliographyinsert');
+        except on E:Exception do begin MessageDlg('Bibliography',E.Message,mtError,[mbOK],0); Exit; end; end;
+        if (Document.Preamble=Edited.Preamble) and Document.Blocks.Equals(Edited.Blocks) then Exit;
+        RecordVisualEdit; Document.Assign(Edited);
+      finally Edited.Free; end;
       Modified:=True; BuildCards; EditBlock(J); UpdateTitle; QueuePreview;
     finally Bibliography.Free; end;
   end else if Code='@editref' then FormulaEditor.EditAnnotation
@@ -291,20 +282,18 @@ begin
       Kind.Items.Add('proof'); Kind.ItemIndex:=0; ApplyTheme(D);
       if D.ShowModal<>mrOK then Exit;
       Value:=Kind.Text; S:=''; FormulaEditor.TheoremNames(Kind.Items);
-      if Pos('amsthm',Document.Preamble)=0 then S:='\usepackage{amsthm}'+LineEnding;
-      if (Value<>'proof') and (Kind.Items.IndexOf(Value)<0) then S:=S+'\newtheorem{'+Value+'}{Theorem}'+LineEnding;
-      if S<>'' then begin
-        I:=Pos('\begin{document}',Document.Preamble);
-        if I=0 then begin MessageDlg('Theorem insertion','Add amsthm and a newtheorem declaration in Document settings first.',mtInformation,[mbOK],0); Exit; end;
-        RecordVisualEdit; Insert(S,Document.Preamble,I);
-        if FileName='' then R:=GetCurrentDir else R:=ExtractFileDir(FileName);
-        FormulaEditor.SetContext(Document.Preamble,R,Engine.Text,'',False);
-      end;
+      if (Value<>'proof') and (Kind.Items.IndexOf(Value)<0) then S:='\newtheorem{'+Value+'}{Theorem}'+LineEnding;
+      RequirePackages('amsthm',S);
       FormulaEditor.WrapSelection('\begin{'+Value+'}'+LineEnding,LineEnding+'\end{'+Value+'}');
     finally D.Free; end;
   end else if Code='@matrix' then begin
     Matrix:=TMatrixDialog.Create(Self);
-    try if Matrix.ShowModal=mrOK then FormulaEditor.InsertTeX(Matrix.TeX); finally Matrix.Free; end;
+    try
+      if Matrix.ShowModal<>mrOK then Exit;
+      Value:=Matrix.TeX; PrepareMathCommand(Value,Matrix.RequiredPackage);
+      if not FormulaEditor.MathActive then FormulaEditor.SetFormulaKind('inline',False);
+      FormulaEditor.InsertTeX(Value);
+    finally Matrix.Free; end;
   end else if Code='@delimiters' then begin
     Dialog;
     try
@@ -312,6 +301,7 @@ begin
       LabelAt('Closing delimiter',54); RightD:=Choice(50,');];\};|;\|;\rangle;.;\rfloor;\rceil');
       ApplyTheme(D); if D.ShowModal<>mrOK then Exit;
       L:='\left'+LeftD.Text; R:='\right'+RightD.Text;
+      if not FormulaEditor.MathActive then FormulaEditor.SetFormulaKind('inline',False);
       FormulaEditor.WrapSelection(L+' ',R);
     finally D.Free; end;
   end else if Copy(Code,1,5)='@env:' then begin
@@ -336,11 +326,7 @@ begin
       Kind.ItemIndex:=-1; Kind.Text:=''; ApplyTheme(D);
       if D.ShowModal=mrOK then FormulaEditor.InsertAnnotation(S,Kind.Text);
     finally D.Free; end;
-  end else if (Pos('\math',Code)=1) or (TMenuItem(Sender).Parent=ToolPopups[3].Items) or
-    (Code='\hat') or (Code='\widehat') or (Code='\bar') or (Code='\vec') or
-    (Code='\dot') or (Code='\ddot') or (Code='\tilde') or (Code='\widetilde') or
-    (Code='\overline') or (Code='\underline') or (Code='\breve') or (Code='\check') or
-    (Code='\acute') or (Code='\grave') or (Code='\overbrace') or (Code='\underbrace') then
+  end else if (Pos('\math',Code)=1) or (Pos('|'+Code+'|','|'+MathAccents+'|')>0) then
     FormulaEditor.WrapSelection(Code+'{','}')
   else if (Code='^{}') or (Code='_{}') then FormulaEditor.WrapSelection(Copy(Code,1,2),'}')
   else if (Length(Code)>1) and (Code[1]='\') then FormulaEditor.InsertCommand(Code)
@@ -348,53 +334,82 @@ begin
   if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
 end;
 
-procedure TMainForm.HistoryClick(Sender:TObject);
-var L:TObjectList; I,N:Integer; M:TMenuItem; P:TPoint; S:TDocumentSnapshot; CaptionText,BeforeText,AfterText:string; Current:TDocumentSnapshot;
+function DescribeEdit(Before,After:TDocumentSnapshot):string;
+var I,OldEnd,NewEnd:Integer; OldText,NewText:string;
 begin
-  if DeferInput(@HistoryClick,Sender) then Exit;
+  I:=0; OldEnd:=Before.Count; NewEnd:=After.Count;
+  while (I<OldEnd) and (I<NewEnd) and (Before.Blocks[I]=After.Blocks[I]) do Inc(I);
+  if (I=OldEnd) and (I=NewEnd) then begin
+    if Before.Preamble<>After.Preamble then Exit('Preamble: '+DescribeChange(Before.Preamble,After.Preamble));
+    Exit('Document settings');
+  end;
+  while (OldEnd>I) and (NewEnd>I) and (Before.Blocks[OldEnd-1]=After.Blocks[NewEnd-1]) do begin
+    Dec(OldEnd); Dec(NewEnd);
+  end;
+  OldText:=''; NewText:='';
+  if I<OldEnd then OldText:=Before.Blocks[I];
+  if I<NewEnd then NewText:=After.Blocks[I];
+  Result:=DescribeChange(OldText,NewText);
+end;
+
+procedure TMainForm.UpdateHistoryControls;
+var Source:TSynEdit; UndoAvailable,RedoAvailable:Boolean;
+begin
+  if (QuickUndoList=nil) or (Document=nil) or (csDestroying in ComponentState) then Exit;
+  Source:=HistorySource;
+  if Source<>nil then begin
+    UndoAvailable:=not Source.ReadOnly and Source.CanUndo;
+    RedoAvailable:=not Source.ReadOnly and Source.CanRedo;
+  end else begin
+    UndoAvailable:=Document.History.Count(True)>0; RedoAvailable:=Document.History.Count(False)>0;
+  end;
+  QuickUndoButton.Enabled:=UndoAvailable; QuickUndoList.Enabled:=UndoAvailable; UndoMenuItem.Enabled:=UndoAvailable;
+  QuickRedoButton.Enabled:=RedoAvailable; QuickRedoList.Enabled:=RedoAvailable; RedoMenuItem.Enabled:=RedoAvailable;
+end;
+
+procedure TMainForm.PrepareHistory(Sender:TObject);
+var I,N:Integer; M:TMenuItem; Source:TSynEdit; Buffer:TSynEditStringList; Undoing:Boolean;
+    PriorDoc,Current,Latest:TDocumentSnapshot; CaptionText:string;
+begin
   HistoryPopup.Items.Clear;
-  if TComponent(Sender).Tag=0 then L:=FVisualUndo else L:=FVisualRedo;
-  N:=L.Count;
-  if Editor.Visible and not FPreambleEditing then begin
-    if TComponent(Sender).Tag=0 then N:=TSynEditStringList(TSourceEditorAccess(Editor).GetTextBuffer).UndoList.RealCount
-    else N:=TSynEditStringList(TSourceEditorAccess(Editor).GetTextBuffer).RedoList.RealCount;
-  end;
-  for I:=1 to Min(30,N) do begin
-    CaptionText:='Source edit '+IntToStr(I);
-    if not Editor.Visible or FPreambleEditing then begin
-      S:=TDocumentSnapshot(L[L.Count-I]); BeforeText:=S.Blocks.Text;
-      if I=1 then AfterText:=Document.Blocks.Text else begin Current:=TDocumentSnapshot(L[L.Count-I+1]); AfterText:=Current.Blocks.Text; end;
-      if TComponent(Sender).Tag=0 then CaptionText:=DescribeChange(BeforeText,AfterText)
-      else CaptionText:=DescribeChange(AfterText,BeforeText);
-      if BeforeText=AfterText then begin
-        BeforeText:=S.Preamble;
-        if I=1 then AfterText:=Document.Preamble else AfterText:=Current.Preamble;
-        if BeforeText=AfterText then CaptionText:='Document settings'
-        else if TComponent(Sender).Tag=0 then CaptionText:='Preamble: '+DescribeChange(BeforeText,AfterText)
-        else CaptionText:='Preamble: '+DescribeChange(AfterText,BeforeText);
+  Undoing:=HistoryPopup.Tag=0; Source:=HistorySource;
+  if Source<>nil then begin
+    Buffer:=TSynEditStringList(TSourceEditorAccess(Source).GetTextBuffer);
+    if Undoing then N:=Buffer.UndoList.RealCount else N:=Buffer.RedoList.RealCount;
+  end else N:=Document.History.Count(Undoing);
+  if N=0 then Exit;
+  Latest:=nil;
+  if Source=nil then Latest:=TDocumentSnapshot.Create(Document,Document.History.Previous(Undoing,1),0,0);
+  try
+    Current:=Latest;
+    for I:=1 to Min(30,N) do begin
+      if Source<>nil then CaptionText:='Source edit '+IntToStr(I)
+      else begin
+        PriorDoc:=Document.History.Previous(Undoing,I);
+        if Undoing then CaptionText:=DescribeEdit(PriorDoc,Current) else CaptionText:=DescribeEdit(Current,PriorDoc);
+        Current:=PriorDoc;
       end;
+      M:=TMenuItem.Create(HistoryPopup); M.Caption:=IntToStr(I)+'. '+StringReplace(CaptionText,'&','&&',[rfReplaceAll]);
+      if Undoing then M.Tag:=I else M.Tag:=-I;
+      M.OnClick:=@HistoryItemClick; HistoryPopup.Items.Add(M);
     end;
-    M:=TMenuItem.Create(Self); M.Caption:=IntToStr(I)+'. '+StringReplace(CaptionText,'&','&&',[rfReplaceAll]);
-    M.Tag:=I+TComponent(Sender).Tag*1000; M.OnClick:=@HistoryItemClick; HistoryPopup.Items.Add(M);
-  end;
-  if N=0 then begin M:=TMenuItem.Create(Self); M.Caption:='No history'; M.Enabled:=False; HistoryPopup.Items.Add(M); end;
+  finally Latest.Free; end;
+end;
+
+procedure TMainForm.HistoryClick(Sender:TObject);
+var P:TPoint;
+begin
+  FinishInput;
+  HistoryPopup.Tag:=TComponent(Sender).Tag;
   P:=TControl(Sender).ClientToScreen(Point(0,TControl(Sender).Height)); HistoryPopup.PopUp(P.X,P.Y);
 end;
 procedure TMainForm.HistoryItemClick(Sender:TObject);
-var I:Integer;
-begin
-  if DeferInput(@HistoryItemClick,Sender) then Exit;
-  for I:=1 to TComponent(Sender).Tag mod 1000 do
-    if Editor.Visible and not FPreambleEditing then begin
-      if TComponent(Sender).Tag<1000 then Editor.Undo else Editor.Redo;
-    end else RestoreVisualEdit(TComponent(Sender).Tag<1000);
-end;
+begin NavigateHistory(TComponent(Sender).Tag>0,Abs(TComponent(Sender).Tag)); end;
 procedure TMainForm.ApplyAppearance;
 var I:Integer; WasUpdating:Boolean;
 begin
-  ApplyTheme(Self);
+  ApplyTheme(Self); FStatusTextWidth:=0;
   if FPagedView<>nil then begin ApplyTheme(FPagedView); FPagedView.Invalidate; end;
-  UpdateFileTabCloseIcon;
   for I:=0 to Screen.FormCount-1 do if (Screen.Forms[I]<>Self) and (Screen.Forms[I]<>FFullSource) then ApplyTheme(Screen.Forms[I]);
   Scroll.Color:=PaperColor; FormulaBox.Color:=PaperColor;
   if FBodySeparator<>nil then FBodySeparator.Color:=PaperColor;
@@ -402,8 +417,10 @@ begin
   if FPreamblePanel<>nil then FPreamblePanel.Color:=PaperColor;
   ApplySourceStyle(WrappedEditor); ApplySourceStyle(PlainEditor);
   if FFullSource<>nil then FFullSource.ApplyAppearance(FSourceFontPreference,Editor.Font.Size);
-  for I:=0 to High(Cards) do begin Cards[I].Panel.Color:=PaperColor; Cards[I].Image.Invalidate; end;
-  RefreshRibbonIcons(Ribbon); RefreshRibbonIcons(QuickAccessBar);
+  for I:=0 to High(Cards) do if Cards[I].Panel<>nil then begin
+    Cards[I].Panel.Color:=PaperColor; Cards[I].Image.Invalidate;
+  end;
+  RefreshRibbonIcons(Ribbon); RefreshRibbonIcons(QuickAccessBar,True);
   RefreshRibbonIcons(Status);
   if SourceTools<>nil then begin ApplyTheme(SourceTools); RefreshRibbonIcons(SourceTools); end;
   FormulaEditor.Invalidate;
@@ -420,7 +437,7 @@ end;
 procedure TMainForm.PreferencesClick(Sender:TObject);
 var D:TSettingsForm;
 begin
-  if DeferInput(@PreferencesClick,Sender) then Exit;
+  FinishInput;
   D:=TSettingsForm.Create(Self);
   try
     D.Appearance.ItemIndex:=Ord(AppearanceMode); D.SourceWrap.Checked:=SourceWrapMenuItem.Checked;
@@ -570,7 +587,7 @@ end;
 procedure TMainForm.PropertiesClick(Sender:TObject);
 var Visual:TMathEditor; Definition:TDefinitionForm; Value,Command,Code:string;
 begin
-  if DeferInput(@PropertiesClick,Sender) then Exit;
+  FinishInput;
   Visual:=CurrentVisualEditor; if Visual=nil then Exit;
   if Visual.EditingDefinition then begin
     Definition:=TDefinitionForm.Create(Self);
@@ -591,20 +608,29 @@ end;
 procedure TMainForm.DocumentInfoClick(Sender:TObject);
 var D:TDocumentInfoForm;
 begin
-  if DeferInput(@DocumentInfoClick,Sender) then Exit;
+  FinishInput;
   D:=TDocumentInfoForm.Create(Self);
   try D.Load(Document,FileName,Engine.Text,Modified); D.ShowModal; finally D.Free; end;
 end;
 
+constructor TSourceParagraph.Create(const Text,Header,Directory:string; Registry:TMacroRegistry);
+begin
+  inherited Create(Text,Registry);
+  Styles:=TTeXStyles.Create; Styles.Load(Header,Directory,Registry);
+  Base:=InitialTextStyle(Header,Directory,Registry.Engine,Registry);
+end;
+destructor TSourceParagraph.Destroy;
+begin Styles.Free; inherited Destroy; end;
+
 procedure TMainForm.SourceSelectionChanged(Sender:TObject; Changes:TSynStatusChanges);
-var Root,N,Current:TMathNode; Fields:TList; I,A,B,L,R,Caret:Integer;
-    InEquation,InTable,InTheorem,InFigure:Boolean; Header,Directory:string;
+var Current:TMathNode; A,B,Anchor,Caret:Integer;
+    InEquation,InTable,InTheorem,InFigure:Boolean; Header,Directory,Content,Style:string;
     Selection:TTeXTextSelection;
   procedure ContextAt(N:TMathNode);
   var J,Start:Integer;
   begin
-    Start:=MathSourceOffset(N)-Length(N.Prefix);
-    if (Caret<Start) or (Caret>Start+Length(N.TeX)) then Exit;
+    Start:=N.SourceOffset-Length(N.Prefix);
+    if (Caret<Start) or (Caret>Start+N.SourceLength) then Exit;
     InTable:=InTable or (N.Kind=mkTable) or ((N.Kind=mkEnvironment) and ((N.Text='table') or (N.Text='table*')));
     InEquation:=InEquation or (N.Kind=mkFormula);
     InTheorem:=InTheorem or ((N.Kind=mkEnvironment) and ((N.Text='proof') or FSelectionRegistry.IsTheorem(N.Text)));
@@ -618,50 +644,31 @@ begin
     callers use [] when the editor or document context has been replaced. }
   if (Changes<>[]) and (Changes*[scCaretX,scCaretY,scSelection,scModified]=[]) then Exit;
   SyncFullSource;
-  A:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]);
-  B:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockEnd]);
-  Root:=nil; Fields:=TList.Create;
-  try
-    Directory:=DocumentDirectory;
-    if FSelectionRevision<>Revision then begin
-      FSelectionRegistry.Load(Document.Source,Directory,Engine.Text); FSelectionContext.Load(Document.Source,Directory,Engine.Text);
-      FSelectionRevision:=Revision;
-    end;
-    try Root:=ParseParagraph(Editor.Text,FSelectionRegistry); except Exit; end;
-    Caret:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]); InEquation:=False; InTable:=False; InTheorem:=False; InFigure:=False;
-    ContextAt(Root); MathFields(Root,Fields);
-    Header:=FEffectivePreamble+FProjectBefore;
-    for I:=0 to ActiveBlock-1 do Header:=Header+Document.Blocks[I];
-    if FSourceStyles=nil then FSourceStyles:=TTeXStyles.Create;
-    FSourceStyles.Load(Header,Directory,FSelectionRegistry);
-    Current:=nil;
-    if A=B then begin
-      A:=Caret; B:=Caret;
-      for I:=Fields.Count-1 downto 0 do begin
-        N:=TMathNode(Fields[I]); L:=MathSourceOffset(N); R:=L+Length(N.Text);
-        if (Caret>=L) and (Caret<=R) then begin Current:=N; Break; end;
-      end;
-    end;
-    Selection:=QueryTextSelectionStyle(Fields,Current,A,B,
-      InitialTextStyle(Header,Directory,Engine.Text,FSelectionRegistry),FSourceStyles,FSelectionContext,Directory);
-    UpdateFontControls(Selection);
-    if Current=nil then for I:=0 to Fields.Count-1 do begin
-      N:=TMathNode(Fields[I]); L:=MathSourceOffset(N); R:=L+Length(N.Text);
-      if (Caret>=L) and (Caret<=R) then begin Current:=N; Break; end;
-    end;
-    UpdateParagraphControl(ParagraphStyleName(Current,FSelectionRegistry));
-    FSourceCommandPath:=CommandPath(Current);
-    UpdateContextTabs(InEquation,InTable,InTheorem,False,InFigure); UpdateStatusBar;
-  finally Fields.Free; Root.Free; end;
+  ReadEditorSelection(Editor,Anchor,Caret); A:=Min(Anchor,Caret); B:=Max(Anchor,Caret);
+  Directory:=DocumentDirectory; LoadSelectionContext(Directory);
+  Content:=Editor.Text;
+  if (Changes=[]) or (FSourceParagraph=nil) or (Content<>FSourceParagraph.Content) then begin
+    FreeAndNil(FSourceParagraph);
+    Header:=FEffectivePreamble+FProjectBefore+Copy(FSelectionContext.Source,Length(Document.Preamble)+1,
+      Document.SourceOffset(ActiveBlock,0)-Length(Document.Preamble));
+    try FSourceParagraph:=TSourceParagraph.Create(Content,Header,Directory,FSelectionRegistry);
+    except FSourceCommandPath:=''; UpdateStatusBar; Exit; end;
+  end;
+  InEquation:=False; InTable:=False; InTheorem:=False; InFigure:=False;
+  ContextAt(FSourceParagraph.Root);
+  Current:=FSourceParagraph.FieldAt(Caret);
+  Selection:=QueryTextSelectionStyle(FSourceParagraph.Fields,Current,A,B,
+    FSourceParagraph.Base,FSourceParagraph.Styles,FSelectionContext,Directory,nil,True);
+  Style:=ParagraphStyleName(Current,FSelectionRegistry);
+  FSourceCommandPath:=CommandPath(Current);
+  UpdateFontControls(Selection); UpdateParagraphControl(Style);
+  UpdateContextTabs(InEquation,InTable,InTheorem,False,InFigure); UpdateStatusBar;
 end;
-
-procedure TMainForm.TheoremToolClick(Sender:TObject);
-begin ToolCommandClick(Sender); end;
 
 procedure TMainForm.ContextEditClick(Sender:TObject);
 var Visual:TMathEditor; P:TPoint; Bounds:TRect; CommandName:string;
 begin
-  if DeferInput(@ContextEditClick,Sender) then Exit;
+  FinishInput;
   Visual:=CurrentVisualEditor; P:=Visual.CaretPoint;
   if Visual.CommandContext(CommandName,Bounds) then P:=Bounds.CenterPoint;
   case TComponent(Sender).Tag of
@@ -697,8 +704,6 @@ var Item,MenuParent:TMenuItem; Visual:TMathEditor;
     Tool('Delete','@table:'+IntToStr(Operation+2)); MenuParent:=EditPopup.Items;
   end;
 begin
-  { A pending edit action can still refer to one of these menu items. }
-  if Assigned(FDeferredAction) then Exit;
   EditPopup.Items.Clear; MenuParent:=EditPopup.Items; Visual:=CurrentVisualEditor;
   Editing:=BodyEditing or FPreambleEditing or ((ActiveBlock>=0) and Editor.Visible);
   Selected:=False; Generated:=False;
@@ -710,12 +715,12 @@ begin
     if Editing and not Generated then ClipboardItem('Cut',VK_X);
     ClipboardItem('Copy',VK_C);
   end;
-  if not Generated then begin ClipboardItem('Paste',VK_V); Item.Enabled:=Editing and Clipboard.HasFormat(CF_TEXT); end;
+  if not Generated then begin ClipboardItem('Paste',VK_V); Item.Enabled:=Editing and HasClipboardText; end;
   ClipboardItem('Select all',VK_A); Item.Enabled:=Editing;
   if Editor.Visible then begin
     Separator; Add('Wrap source lines',@SourceWrapClick); SetMenuChecked(Item,Editor=WrappedEditor);
     if not PluginSourceActive then begin Tool('Comment / uncomment','@comment'); Add('Visual editing',@EquationModeClick); end;
-    if LinkedTeXInputAt(Editor.Text,FileName,Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]))<>'' then
+    if LinkedTeXInputAt(Editor.Text,FileName,EditorCaretOffset(Editor))<>'' then
       Add('Open file',@OpenSubfileClick);
     Exit;
   end;
@@ -779,6 +784,7 @@ begin
         Separator;
         Add('Bold',@FormatClick,0); SetMenuChecked(Item,Visual.TextStyleActive('\textbf'));
         Add('Italic',@FormatClick,1); SetMenuChecked(Item,Visual.TextStyleActive('\textit'));
+        Add('Underline',@FormatClick,0,TextStylePrefix+'\underline'); SetMenuChecked(Item,Visual.TextStyleActive('\underline'));
         Tool('Text color…','@textcolor'); Tool('Clear formatting','@clearformat');
       end;
       if (Copy(Visual.CurrentParagraphStyle,1,9)='@heading:') and (Visual.CurrentParagraphStyle<>'@heading:') then
@@ -793,8 +799,4 @@ begin
 end;
 
 procedure TMainForm.OpenBibliography(Sender:TObject);
-var I:Integer;
-begin
-  for I:=0 to ToolPopups[6].Items.Count-1 do
-    if ToolPopups[6].Items[I].Hint='@bibliography' then begin ToolCommandClick(ToolPopups[6].Items[I]); Exit; end;
-end;
+begin FBibliographyCommand.Click; end;

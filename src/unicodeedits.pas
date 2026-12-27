@@ -2,7 +2,7 @@ unit UnicodeEdits;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses StdCtrls
+uses StdCtrls{$IFDEF LCLgtk3}, Classes{$ENDIF}
   {$IFDEF LCLqt5}, Qt5{$ENDIF}{$IFDEF LCLqt6}, Qt6{$ENDIF};
 type
   {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
@@ -33,7 +33,29 @@ type
     procedure DestroyWnd; override;
   {$ENDIF}
   end;
+{$IFDEF LCLgtk3}
+function GTKPrintableKey(Shift:TShiftState; out Text:string):Boolean;
+{$ENDIF}
 implementation
+{$IFDEF LCLgtk3}
+uses LazGtk3, LazGdk3;
+function GTKPrintableKey(Shift:TShiftState; out Text:string):Boolean;
+var Event:PGdkEvent;
+begin
+  Result:=False; Text:='';
+  if Shift*[ssCtrl,ssAlt,ssMeta]<>[] then Exit;
+  Event:=gtk_get_current_event; if Event=nil then Exit;
+  try
+    { LCL GTK3 4.0 passes ASCII punctuation as virtual key codes: '(' is
+      VK_DOWN, '$' is VK_HOME, etc. Use the native text before navigation
+      sees those collisions; actual arrow/function keys have other keyvals. }
+    if (Event^.type_=GDK_KEY_PRESS) and
+       (Event^.key.keyval in [33..47,58..64,91..96,123..126]) then begin
+      Text:=Event^.key.string_; Result:=Text<>'';
+    end;
+  finally gdk_event_free(Event); end;
+end;
+{$ENDIF}
 {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
 uses SysUtils, QtWidgets, LCLType;
 procedure TUnicodeEdit.CreateWnd;

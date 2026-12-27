@@ -14,7 +14,7 @@ function ReplaceProseRange(Root:TMathNode; const Source:string; A,B:Integer;
 procedure CompactProseFormatting(var Source:string; var A,B:Integer);
 function ToggleSourceComment(const Source:string):string;
 implementation
-uses TeXTextStyle, TeXMacros;
+uses TeXTextStyle, TeXMacros, SourceRanges;
 function ProseFragment(Root:TMathNode; const Source:string; A,B:Integer;
   const StripCommand:string):string;
   function Slice(Node:TMathNode):string;
@@ -203,7 +203,7 @@ var Repair:Boolean; Other:Integer;
 begin
   Repair:=False; Check(Root);
   if not Repair then begin
-    Result:=Copy(Source,1,A)+Value+Copy(Source,B+1,MaxInt); Caret:=A+Length(Value); Exit;
+    Result:=ReplaceSourceRange(Source,A,B,Value); Caret:=A+Length(Value); Exit;
   end;
   Result:=ProseFragment(Root,Source,0,A)+Value; Caret:=Length(Result);
   Result:=Result+ProseFragment(Root,Source,B,Length(Source)); Other:=Caret;

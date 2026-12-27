@@ -8,6 +8,7 @@ begin
   Command(ViewMenu,'Paged layout','PagedEditorMenu',@PagedViewClick,ShortCut(VK_P,[ssCtrl,ssAlt]));
   Command(ViewMenu,'Continuous layout','ContinuousEditorMenu',@ContinuousViewClick);
   Command(ViewMenu,'Subfiles in place','InlineSubfilesMenu',@ToggleInlineSubfiles);
+  FInlineSubfilesMenu:=Item;
   Command(FileMenu,'Export as LaTeX…','ExportPluginTeXMenu',@ExportPluginTeX); Item.Visible:=False;
   FFormatMenu:=TMenuItem.Create(Self); FFormatMenu.Caption:='Other document formats'; FileMenu.Add(FFormatMenu);
   Command(FileMenu,'Import document…','ImportDocumentMenu',@ImportDocumentClick);
@@ -52,7 +53,7 @@ begin
 end;
 procedure TMainForm.PagedViewClick(Sender:TObject);
 begin
-  if DeferInput(@PagedViewClick,Sender) then Exit;
+  FinishInput;
   ExitSplitView;
   CurrentVisualEditor.FinishDefinitionEdit;
   if Document.PreambleOnly then begin StatusText:='Open a compilable document for paged layout.'; Exit; end;
@@ -61,21 +62,20 @@ begin
   if SourceTools<>nil then SourceTools.Visible:=False;
   if SourceGrip<>nil then SourceGrip.Visible:=False;
   if FPagedView=nil then begin
-    FPageHistoryStarted:=False;
     FPagedView:=TPagedEditor.Create(Self); FPagedView.Name:='PagedEditor'; FPagedView.Parent:=Self; FPagedView.Align:=alClient;
     FPagedView.OnChange:=@PagedSourceChanged; FPagedView.OnSelectionChange:=@PagedSelectionChanged;
     FPagedView.OnGeneratedAction:=@GeneratedAction;
     FPagedView.OnSourceLink:=@VisualLinkClick;
     FPagedView.PopupMenu:=EditPopup;
     FPagedView.ReadOnly:=PluginSourceActive;
-    FPagedView.ConfigureSourceFont(Editor.Font); FPagedView.Load(Document.Source,DocumentDirectory,Engine.Text);
+    FPagedView.ConfigureSourceFont(Editor.Font); FPagedView.Load(Document.Source,DocumentDirectory,Engine.Text,Document.History);
     UpdateLinkedBoundaries;
   end;
   FPagedView.SetZoom(FPreviewPercent,FFitWidth,FFitPage); FPagedView.Visible:=True;
   FUpdatingRibbon:=True; try SelectZoom(ZoomChoice,FPreviewPercent); finally FUpdatingRibbon:=False; end;
   Scroll.Visible:=False; Editor.Visible:=PluginSourceActive; Pending:=False; Inc(Revision); if Worker<>nil then Worker.Terminate;
   TOpenDocument(FSessions[FSessionIndex]).PageMode:=True; UpdateStatusBar;
-  StatusText:='Native paged layout · click text or formulas to edit';
+  StatusText:='Native paged layout';
 end;
 function TMainForm.RestoreContinuousWorkspace:Integer;
 var WasBusy:Boolean;
@@ -111,11 +111,8 @@ end;
 procedure TMainForm.PagedSourceChanged(Sender:TObject);
 begin
   if FLoading or PluginSourceActive then Exit;
-  if not FPageHistoryStarted then begin RecordVisualEdit; FPageHistoryStarted:=True; end;
-  if (FPagedView.ChangedBlock>=0) and (Document.Blocks.Count=FPagedView.BlockCount) then
-    Document.Blocks[FPagedView.ChangedBlock]:=FPagedView.ParagraphEditor(FPagedView.ChangedBlock).Formula
-  else Document.ParseFile(FPagedView.Source);
-  SyncLinkedSource;
+  FPagedView.CopyChangesTo(Document);
+  SyncLinkedSource; UpdateHistoryControls;
   Inc(Revision); Modified:=True; FDocumentRefreshDue:=GetTickCount64+150; UpdateTitle; SyncFullSource(True);
 end;
 procedure TMainForm.PagedSelectionChanged(Sender:TObject);
@@ -124,7 +121,7 @@ begin
   UpdateContextTabs(FormulaEditor.MathActive,FormulaEditor.EditingTable or
     (Pos('\begin{table',FormulaEditor.CurrentFloatSource)=1),FormulaEditor.EditingTheorem,
     not FormulaEditor.SelectionGesture,FormulaEditor.EditingFigure);
-  RefreshFields; RefreshFontControls; UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle); UpdateStatusBar; SyncFullSource;
+  RefreshFontControls; UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle); UpdateStatusBar; SyncFullSource;
 end;
 procedure TMainForm.ExportPluginTeX(Sender:TObject);
 var D:TSaveDialog; Lines:TStringList; Preview,Error:string;
@@ -151,7 +148,7 @@ var Spans:TMathSpans; Span:TMathSpan; Offset:Integer;
 begin
   if FPreambleEditing then Exit(False);
   if not Editor.Visible then Exit(FormulaEditor.MathActive);
-  Result:=False; Offset:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]); Spans:=FindMath(Editor.Text);
+  Result:=False; Offset:=EditorCaretOffset(Editor); Spans:=FindMath(Editor.Text);
   for Span in Spans do if (Offset>=Span.Start-1) and (Offset<=Span.Start+Span.Count-1) then Exit(True);
 end;
 procedure TMainForm.AddonsClick(Sender:TObject);
@@ -160,7 +157,7 @@ var Form:TAddonForm; Value,BeforeHooks:string; A,B:Integer;
   var Steps:TJSONArray;
   begin Steps:=ExtensionCompileSteps; try Result:=Steps.AsJSON; finally Steps.Free; end; end;
 begin
-  if DeferInput(@AddonsClick,Sender) then Exit;
+  FinishInput;
   BeforeHooks:=HookSignature;
   Form:=TAddonForm.Create(Self);
   try
@@ -186,7 +183,7 @@ begin Form:=TShortcutsForm.Create(Self); try Form.Load(AppMenu); Form.ShowModal;
 procedure TMainForm.ImportDataClick(Sender:TObject);
 var D:TOpenDialog; Form:TSpreadsheetForm;
 begin
-  if DeferInput(@ImportDataClick,Sender) then Exit;
+  FinishInput;
   if EditingMath or FPreambleEditing or Document.PreambleOnly then begin StatusText:='Insert a table in body text, outside an equation.'; Exit; end;
   D:=TOpenDialog.Create(Self);
   try
@@ -200,7 +197,7 @@ end;
 procedure TMainForm.ImportDocumentClick(Sender:TObject);
 var D:TOpenDialog; Save:TSaveDialog; Job:TToolJob; Lines:TStringList; SourcePath,Destination,Ext,Temp,Input,Report:string; G:TGUID; Entry:TSearchRec;
 begin
-  if DeferInput(@ImportDocumentClick,Sender) then Exit;
+  FinishInput;
   D:=TOpenDialog.Create(Self); Save:=TSaveDialog.Create(Self); Job:=TToolJob.Create; Lines:=TStringList.Create; Temp:='';
   try
   try
@@ -277,7 +274,7 @@ procedure TMainForm.FootnoteClick(Sender:TObject);
 const Commands:array[0..3] of string=('footnote','footnotemark','footnotetext','marginpar');
 var ID:Integer; Value:string;
 begin
-  if DeferInput(@FootnoteClick,Sender) then Exit;
+  FinishInput;
   if EditingMath or FPreambleEditing or Document.PreambleOnly then begin StatusText:='Insert notes in body text.'; Exit; end;
   ID:=EnsureRange(TComponent(Sender).Tag,0,3); Value:='\'+Commands[ID];
   if ID=1 then Value:=Value+'{}'

@@ -33,7 +33,7 @@ type
     function Changed:Boolean;
   end;
 implementation
-uses Math, UnicodeEdits, Dialogs;
+uses Math, UnicodeEdits, Dialogs, UITheme;
 constructor TDocumentFontsEditor.Create(AOwner:TComponent);
 var LeftPanel,Buttons:TPanel; Split:TSplitter; B:TButton; LabelControl:TLabel;
   function LabelAt(const Title:string; Y:Integer):TLabel;
@@ -75,7 +75,7 @@ var W:Integer;
 begin
   if Options=nil then Exit; W:=Max(240,FDetail.ClientWidth-154);
   Command.SetBounds(148,0,W,30); FontName.SetBounds(148,40,Max(120,W-96),30); FFile.SetBounds(148+W-90,40,90,30);
-  AppendFeatures.SetBounds(148,40,W,30);
+  if AppendFeatures.Visible then AppendFeatures.SetBounds(148,40,W,30);
   Family.SetBounds(148,80,W,30); Alias.SetBounds(148,120,W,30);
   Options.SetBounds(0,192,Max(480,FDetail.ClientWidth),Max(140,FDetail.ClientHeight-192));
 end;
@@ -119,7 +119,7 @@ var I:Integer; Title:string;
 begin
   FUpdating:=True; FontList.Items.BeginUpdate;
   try
-    FontList.Items.Clear;
+    ClearListBox(FontList);
     for I:=0 to High(FFonts) do if not FFonts[I].Deleted then begin
       Title:='\'+FFonts[I].Command;
       if FFonts[I].Family<>'' then Title:=Title+' ('+FFonts[I].Family+')';
@@ -150,6 +150,7 @@ begin
     FontName.Enabled:=Valid and not Defaults; FFile.Enabled:=FontName.Enabled;
     FontName.Visible:=not Defaults; FFile.Visible:=not Defaults; FFontLabel.Visible:=not Defaults;
     AppendFeatures.Visible:=Command.Text='defaultfontfeatures'; AppendFeatures.Enabled:=Valid;
+    if AppendFeatures.Visible then LayoutControls(nil);
     FFamilyLabel.Caption:='Family'; Family.Hint:='The CJK family name used with \CJKfamily.';
     if Command.Text='defaultfontfeatures' then begin
       FFamilyLabel.Caption:='Targets (optional)';

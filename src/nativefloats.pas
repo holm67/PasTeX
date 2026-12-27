@@ -2,38 +2,55 @@ unit NativeFloats;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses NativePagination;
+uses NativePagination, MathSpacing;
 type
+  TPageTextEdges=record
+    Spacing:TInterlineSpacing;
+    EndDepth,EndOffset:Integer;
+    StartsText,EndsText,SuppressBefore,SuppressAfter:Boolean;
+  end;
   TPageBlock=record
     Lines:TPageLines;
+    Spaces:TPageLineSpaces;
+    Contributions:TPageLineContributions;
     NativeHeight,Top,Height:Integer;
+    TrailingSpace:TPageSpace;
+    TextEdges:TPageTextEdges;
     FullPages:Boolean;
     FloatKind,Placement:string;
     Shifts:TPageShifts;
   end;
   TPageBlocks=array of TPageBlock;
   TFloatPageSettings=record
-    Body,Pitch,InTextSep,TextFloatSep,FloatSep,FloatPageSep:Integer;
+    Body,Pitch,TopSkip,InTextSep,TextFloatSep,FloatSep,FloatPageSep:Integer;
     TopNumber,BottomNumber,TotalNumber:Integer;
     TopFraction,BottomFraction,TextFraction,FloatPageFraction:Double;
+    PixelsPerPoint:Double;
   end;
 function FloatPageSettings(const Preamble:string; Body,Pitch:Integer; PixelsPerPoint:Double):TFloatPageSettings;
 procedure ReadPageFloat(const Source:string; out Kind,Placement:string);
-function LayoutPageBlocks(var Blocks:TPageBlocks; const Settings:TFloatPageSettings):Integer;
+function LayoutPageBlocks(var Blocks:TPageBlocks; const Settings:TFloatPageSettings;
+  const Sources:TSourcePages=nil; TopSkipAt:TPageTopSkipLookup=nil):Integer;
 function PageBlockFirstPage(const Block:TPageBlock; Pitch:Integer):Integer;
 function PageSourceMap(const Blocks:TPageBlocks; const BlockPages:TSourcePages; Pitch:Integer):TSourcePages;
 implementation
-uses Classes, SysUtils, Math, TeXMacros, TeXTables;
+uses Classes, SysUtils, Math, TeXMacros, TeXTables, TeXDocumentMetrics;
 type
   TIndices=array of Integer;
   TLineReference=record Block,Line:Integer; end;
-function PageBlockFirstPage(const Block:TPageBlock; Pitch:Integer):Integer;
-var Top:Integer;
+function PlacedLinePage(const Block:TPageBlock; Line,Pitch:Integer):Integer; inline;
 begin
-  Top:=Block.Top;
-  if (Length(Block.Lines)>0) and (Length(Block.Shifts)>0) then
-    Inc(Top,Block.Lines[0].Top+Block.Shifts[0]);
-  Result:=Max(0,Top div Max(1,Pitch))+1;
+  Result:=Max(0,(Block.Top+Block.Lines[Line].Top+Block.Shifts[Line]+
+    Ord(not Block.FullPages)*Block.Lines[Line].InkOffset) div Max(1,Pitch))+1;
+end;
+function PageBlockFirstPage(const Block:TPageBlock; Pitch:Integer):Integer;
+var J:Integer;
+begin
+  if (Length(Block.Lines)>0) and (Length(Block.Shifts)>0) then begin
+    J:=Ord(Block.Lines[0].BoundaryOnly and (Length(Block.Lines)>1) and (Length(Block.Shifts)>1));
+    Exit(PlacedLinePage(Block,J,Pitch));
+  end;
+  Result:=Max(0,Block.Top div Max(1,Pitch))+1;
 end;
 function PageSourceMap(const Blocks:TPageBlocks; const BlockPages:TSourcePages; Pitch:Integer):TSourcePages;
 var Count,I,J,N,Page:Integer; Ordered:Boolean;
@@ -62,7 +79,7 @@ begin
     Add(BlockPages[I].Offset,BlockPages[I].Page);
     for J:=0 to Min(High(Blocks[I].Lines),High(Blocks[I].Shifts)) do begin
       if (Blocks[I].Lines[J].SourceOffset<=0) or (Blocks[I].Lines[J].SourceOffset=MaxInt) then Continue;
-      Page:=Max(0,(Blocks[I].Top+Blocks[I].Lines[J].Top+Blocks[I].Shifts[J]) div Max(1,Pitch))+1;
+      Page:=PlacedLinePage(Blocks[I],J,Pitch);
       Add(BlockPages[I].Offset+Blocks[I].Lines[J].SourceOffset,Page);
     end;
   end;
@@ -78,9 +95,20 @@ begin
   SetLength(Result,N);
 end;
 function FloatPageSettings(const Preamble:string; Body,Pitch:Integer; PixelsPerPoint:Double):TFloatPageSettings;
-var P,Q,N:Integer; Command,Name,Value:string; V:Double; Format:TFormatSettings;
+var P,Q,N,FontPoints:Integer; Command,Name,Value:string; V,TopSkip:Double; Format:TFormatSettings;
+    Assignment:TLayoutLengthAssignment; Glue:TTeXGlue;
+  function ReadLength(const Source:string; var Offset:Integer; out Points:Double):Boolean;
+  var Space:THorizontalSpace; Glue:TTeXGlue;
+  begin
+    Result:=ReadVerticalSkip(Source,'vskip',Offset,Space);
+    if Result then begin
+      Glue:=GlueInPoints(Space,FontPoints,FontPoints*0.431); Points:=Glue.Width;
+    end;
+  end;
 begin
   Result:=Default(TFloatPageSettings); Result.Body:=Max(1,Body); Result.Pitch:=Max(Body,Pitch);
+  Result.PixelsPerPoint:=PixelsPerPoint;
+  FontPoints:=DocumentFontPoints(Preamble); TopSkip:=FontPoints;
   Result.InTextSep:=Round(12*PixelsPerPoint); Result.TextFloatSep:=Round(20*PixelsPerPoint);
   Result.FloatSep:=Round(12*PixelsPerPoint); Result.FloatPageSep:=Round(8*PixelsPerPoint);
   Result.TopNumber:=2; Result.BottomNumber:=1; Result.TotalNumber:=3;
@@ -90,7 +118,10 @@ begin
     SkipTeXSpace(Preamble,P); if P>Length(Preamble) then Break;
     if Preamble[P]<>'\' then begin Inc(P); Continue; end;
     Q:=P; Command:=ReadTeXCommand(Preamble,P);
-    if (Command='setcounter') or (Command='setlength') or (Command='renewcommand') then begin
+    if ReadLayoutLengthAssignment(Preamble,Command,P,Assignment,[llTopSkip]) then begin
+      Glue:=GlueInPoints(Assignment.Space,FontPoints,FontPoints*0.431);
+      if Assignment.Add then TopSkip:=TopSkip+Glue.Width else TopSkip:=Glue.Width;
+    end else if (Command='setcounter') or (Command='setlength') or (Command='renewcommand') then begin
       SkipTeXSpace(Preamble,P); if Copy(Preamble,P,1)='*' then Inc(P);
       SkipTeXSpace(Preamble,P);
       if Copy(Preamble,P,1)='\' then Name:='\'+ReadTeXCommand(Preamble,P) else Name:=ReadTeXGroup(Preamble,P,'{','}');
@@ -103,19 +134,13 @@ begin
         case Name of '\topfraction':Result.TopFraction:=V; '\bottomfraction':Result.BottomFraction:=V;
           '\textfraction':Result.TextFraction:=V; '\floatpagefraction':Result.FloatPageFraction:=V; end;
       end else begin
-        N:=1; while (N<=Length(Value)) and (Value[N] in ['0'..'9','+','-','.']) do Inc(N);
-        if not TryStrToFloat(Copy(Value,1,N-1),V,Format) then Continue;
-        Value:=Trim(Copy(Value,N,MaxInt));
-        if Copy(Value,1,2)='pt' then V:=V*PixelsPerPoint
-        else if Copy(Value,1,2)='bp' then V:=V*PixelsPerPoint*72.27/72
-        else if Copy(Value,1,2)='cm' then V:=V*PixelsPerPoint*72.27/2.54
-        else if Copy(Value,1,2)='mm' then V:=V*PixelsPerPoint*72.27/25.4
-        else if Copy(Value,1,2)='in' then V:=V*PixelsPerPoint*72.27 else Continue;
-        N:=EnsureRange(Round(V),0,Body);
+        Q:=1; if not ReadLength(Value,Q,V) then Continue;
+        N:=EnsureRange(Round(V*PixelsPerPoint),0,Body);
         case Name of '\intextsep':Result.InTextSep:=N; '\textfloatsep':Result.TextFloatSep:=N; '\floatsep':Result.FloatSep:=N; end;
       end;
     end else if ReadTeXDefinition(Preamble,Q) then P:=Q;
   end;
+  Result.TopSkip:=Round(EnsureRange(TopSkip,-16384,16384)*PixelsPerPoint);
 end;
 procedure ReadPageFloat(const Source:string; out Kind,Placement:string);
 var P,Q:Integer; Command,Name:string;
@@ -132,11 +157,27 @@ begin
   Kind:=StringReplace(Name,'*','',[]); if Placement='' then Placement:='tbp';
   if Trim(Placement)='h' then Placement:='ht';
 end;
-function LayoutPageBlocks(var Blocks:TPageBlocks; const Settings:TFloatPageSettings):Integer;
+function LayoutPageBlocks(var Blocks:TPageBlocks; const Settings:TFloatPageSettings;
+  const Sources:TSourcePages; TopSkipAt:TPageTopSkipLookup):Integer;
 var Page,Cursor,TopUsed,BottomUsed,Total,LastPage:Integer;
     Tops,Bottoms,Heres,Pending:TIndices;
     Text:array of TLineReference;
-    I,J,H,Y,Gap,Previous,Base:Integer; Forced:Boolean;
+    I,J,K,H,Y,Gap,Base,Limit,FirstLine,LineTop,TextCount,FollowingHeight,Origin,Advance:Integer;
+    Penalty:SmallInt;
+    PageHasBox:Boolean;
+    Space:TPageSpace;
+    PreviousText:TPageTextEdges;
+  function ParagraphInset(const Before,After:TPageTextEdges; const Line:TPageLine;
+    Origin,DefaultInset:Integer):Integer;
+  begin
+    Result:=DefaultInset;
+    if not (Before.EndsText and After.StartsText) then Exit;
+    { Line.Top already includes the offset from the ink top to the drawing
+      box. Keep that offset and add glue from the preceding ink bottom. }
+    Result:=Line.Top-Origin+Before.EndOffset;
+    if not (Before.SuppressAfter or After.SuppressBefore) then
+      Inc(Result,Round(InterlineGlue(After.Spacing,Before.EndDepth,Line.Ascent)));
+  end;
   procedure Add(var List:TIndices; Index:Integer);
   begin SetLength(List,Length(List)+1); List[High(List)]:=Index; end;
   function Allowed(Index:Integer; Position:Char):Boolean;
@@ -155,7 +196,7 @@ var Page,Cursor,TopUsed,BottomUsed,Total,LastPage:Integer;
   procedure Put(Index,Position:Integer);
   begin Blocks[Index].Top:=Page*Settings.Pitch+Position; LastPage:=Max(LastPage,Page); end;
   function Reserve(Index:Integer; AtTop:Boolean):Boolean;
-  var Extra,Limit,Required,OldUsed,N,Position:Integer; Ref:TLineReference;
+  var Extra,Limit,Required,OldUsed,N,R,Position:Integer; Ref:TLineReference;
   begin
     Result:=False;
     if AtTop then begin
@@ -174,7 +215,9 @@ var Page,Cursor,TopUsed,BottomUsed,Total,LastPage:Integer;
     if Required+BottomUsed+Extra>Settings.Body then Exit;
     if AtTop then begin
       Add(Tops,Index); TopUsed:=Used(Tops); Extra:=TopUsed-OldUsed;
-      for Ref in Text do Inc(Blocks[Ref.Block].Shifts[Ref.Line],Extra);
+      for R:=0 to TextCount-1 do begin
+        Ref:=Text[R]; Inc(Blocks[Ref.Block].Shifts[Ref.Line],Extra);
+      end;
       for N in Heres do Inc(Blocks[N].Top,Extra);
       Inc(Cursor,Extra); Position:=0;
       for N in Tops do begin Put(N,Position); Inc(Position,Blocks[N].NativeHeight+Settings.FloatSep); end;
@@ -193,11 +236,13 @@ var Page,Cursor,TopUsed,BottomUsed,Total,LastPage:Integer;
     for N:=0 to Count-1 do begin Put(Pending[N],Position); Inc(Position,Blocks[Pending[N]].NativeHeight+Settings.FloatPageSep+2*Stretch); end;
     Delete(Pending,0,Count); Inc(Page);
   end;
-  procedure NextPage(Flush:Boolean=False);
+  procedure NextPage(Flush:Boolean=False; Advance:Boolean=True);
   var N,Count,Height:Integer; Failed:TIndices;
   begin
-    Inc(Page); Cursor:=0; TopUsed:=0; BottomUsed:=0; Total:=0;
-    Tops:=nil; Bottoms:=nil; Heres:=nil; Text:=nil;
+    if Advance then Inc(Page);
+    Cursor:=0; TopUsed:=0; BottomUsed:=0; Total:=0; PageHasBox:=False;
+    PreviousText:=Default(TPageTextEdges);
+    Tops:=nil; Bottoms:=nil; Heres:=nil; TextCount:=0;
     while Length(Pending)>0 do begin
       Count:=0; Height:=0;
       for N in Pending do begin
@@ -217,20 +262,108 @@ var Page,Cursor,TopUsed,BottomUsed,Total,LastPage:Integer;
     H:=Blocks[Index].NativeHeight; Gap:=Settings.InTextSep;
     if Cursor=0 then Gap:=0;
     if Pinned and (Cursor>TopUsed) and (Cursor+H+2*Gap+BottomUsed>Settings.Body) then begin NextPage; Gap:=0; end;
-    Put(Index,Cursor+Gap); Inc(Cursor,H+2*Gap); Add(Heres,Index); Inc(Total);
+    Put(Index,Cursor+Gap); Inc(Cursor,H+2*Gap); Add(Heres,Index); Inc(Total); PageHasBox:=True;
+    PreviousText:=Default(TPageTextEdges);
+  end;
+  function ResolveTopSkip(Index,Line:Integer; const Space:TPageSpace):Integer;
+  var Offset,L,R,M:Integer;
+  begin
+    Result:=Settings.TopSkip;
+    if PageHasBox or not Assigned(TopSkipAt) or (Index>=Length(Sources)) then Exit;
+    Offset:=0;
+    if Space.ProtectedSkip then Offset:=Space.ProtectedOffset
+    else if Line>=0 then with Blocks[Index] do begin
+      Offset:=Lines[Line].SourceOffset;
+      L:=0; R:=Length(Contributions);
+      while L<R do begin
+        M:=L+(R-L) div 2;
+        if Contributions[M].First<=Line then L:=M+1 else R:=M;
+      end;
+      if (L>0) and (Line<Contributions[L-1].After) then Offset:=Contributions[L-1].SourceOffset;
+    end;
+    Result:=Round(TopSkipAt(Sources[Index].Offset+Offset)*Settings.PixelsPerPoint);
+  end;
+  function AddSpace(const Space:TPageSpace):Integer;
+  begin
+    Result:=Space.Advance(not PageHasBox,ResolveTopSkip(I,-1,Space));
+    Inc(Cursor,Result);
+    if Space.ProtectedSkip then begin PageHasBox:=True; LastPage:=Max(LastPage,Page); end;
+  end;
+  function HasPageLines(Index,First:Integer):Boolean;
+  begin
+    with Blocks[Index] do
+      Result:=(First<Length(Lines)) and ((NativeHeight>0) or
+        ((Length(Spaces)>0) and (Lines[First].Bottom>Lines[First].Top)));
+  end;
+  procedure ApplyPageBoundary(Value:SmallInt);
+  var HasPageContent:Boolean;
+  begin
+    if Value>PageEjectPenalty then Exit;
+    HasPageContent:=PageHasBox or (Total>0);
+    if HasPageContent or ((Value=PageClearPenalty) and (Length(Pending)>0)) then
+      NextPage(Value=PageClearPenalty,HasPageContent);
+  end;
+  function FollowingProtectedHeight(Index:Integer):Integer;
+  var N,First,Last,EndOfBlock,Extra,Prior,LineOrigin,Inset:Integer; KeepNext:Boolean;
+  begin
+    Result:=0; Last:=High(Blocks[Index].Lines);
+    if (Last<0) or Blocks[Index].FullPages or (Blocks[Index].FloatKind<>'') then Exit;
+    with Blocks[Index].Lines[Last] do begin
+      if BreakPenalty<=PageEjectPenalty then Exit;
+      KeepNext:=KeepWithNext or (BreakPenalty>=10000);
+      EndOfBlock:=Bottom;
+    end;
+    Extra:=Max(0,Blocks[Index].NativeHeight-EndOfBlock)+Blocks[Index].TrailingSpace.Natural;
+    Prior:=Index;
+    for N:=Index+1 to High(Blocks) do begin
+      if Blocks[N].FullPages or (Blocks[N].FloatKind<>'') or (Length(Blocks[N].Lines)=0) then Exit;
+      First:=0; LineOrigin:=0;
+      if Blocks[N].Lines[0].BoundaryOnly then begin
+        if Blocks[N].Lines[0].BreakPenalty<=PageEjectPenalty then Exit;
+        KeepNext:=KeepNext or (Blocks[N].Lines[0].BreakPenalty>=10000);
+        Inc(First); LineOrigin:=Blocks[N].Lines[0].Top;
+      end;
+      if First=Length(Blocks[N].Lines) then Continue;
+      if not KeepNext then Exit;
+      Last:=First;
+      while (Last<High(Blocks[N].Lines)) and (Blocks[N].Lines[Last].BreakPenalty>PageEjectPenalty) and
+        (Blocks[N].Lines[Last].KeepWithNext or (Blocks[N].Lines[Last].BreakPenalty>=10000)) do Inc(Last);
+      with Blocks[N].Lines[First] do begin
+        Inset:=ParagraphInset(Blocks[Prior].TextEdges,Blocks[N].TextEdges,Blocks[N].Lines[First],LineOrigin,Max(0,Top));
+        Inc(Extra,Blocks[N].Lines[Last].Bottom-Top+Inset);
+      end;
+      if Extra+EndOfBlock-Blocks[Index].Lines[High(Blocks[Index].Lines)].Top>Settings.Body then Exit(0);
+      Result:=Extra;
+      if (Last<High(Blocks[N].Lines)) or (Blocks[N].Lines[Last].BreakPenalty<=PageEjectPenalty) or
+        ((Blocks[N].Lines[Last].BreakPenalty<10000) and
+         not Blocks[N].Lines[Last].KeepWithNext) then Exit;
+      Inc(Extra,Max(0,Blocks[N].NativeHeight-Blocks[N].Lines[Last].Bottom)+Blocks[N].TrailingSpace.Natural);
+      Prior:=N;
+    end;
   end;
 begin
-  Page:=0; Cursor:=0; TopUsed:=0; BottomUsed:=0; Total:=0; LastPage:=0;
+  Page:=0; Cursor:=0; TopUsed:=0; BottomUsed:=0; Total:=0; LastPage:=0; Text:=nil; TextCount:=0; PageHasBox:=False;
+  PreviousText:=Default(TPageTextEdges);
   for I:=0 to High(Blocks) do begin
-    Blocks[I].Height:=Blocks[I].NativeHeight; SetLength(Blocks[I].Shifts,Length(Blocks[I].Lines));
-    if Blocks[I].NativeHeight=0 then begin
+    Blocks[I].Top:=0; Blocks[I].Height:=Blocks[I].NativeHeight; SetLength(Blocks[I].Shifts,Length(Blocks[I].Lines));
+    FirstLine:=0; Origin:=0;
+    if (Length(Blocks[I].Lines)>0) and Blocks[I].Lines[0].BoundaryOnly then begin
+      Origin:=Blocks[I].Lines[0].Top;
+      AddSpace(PageSpaceBefore(Blocks[I].Spaces,0));
+      ApplyPageBoundary(Blocks[I].Lines[0].BreakPenalty); Inc(FirstLine);
+    end;
+    if ((FirstLine>0) or (Blocks[I].NativeHeight=0)) and not HasPageLines(I,FirstLine) then begin
       for J:=0 to High(Blocks[I].Shifts) do Blocks[I].Shifts[J]:=0;
-      Blocks[I].Top:=Page*Settings.Pitch+Cursor; Continue;
+      Blocks[I].Top:=Page*Settings.Pitch+Cursor-Origin;
+      Blocks[I].Height:=Max(0,AddSpace(Blocks[I].TrailingSpace));
+      PreviousText.SuppressAfter:=PreviousText.SuppressAfter or Blocks[I].TextEdges.SuppressAfter;
+      Continue;
     end;
     if Blocks[I].FullPages and (Length(Blocks[I].Lines)>0) then begin
       { pdfpages ships complete sheets after flushing preceding text/floats. }
-      if (Cursor>0) or (Total>0) or (Length(Pending)>0) then NextPage(True);
-      for J:=0 to High(Blocks[I].Lines) do begin
+      ApplyPageBoundary(PageClearPenalty);
+      if FirstLine>0 then Blocks[I].Shifts[0]:=Page*Settings.Pitch;
+      for J:=FirstLine to High(Blocks[I].Lines) do begin
         Blocks[I].Shifts[J]:=Page*Settings.Pitch; LastPage:=Max(LastPage,Page); NextPage;
       end;
       Continue;
@@ -244,36 +377,52 @@ begin
       else if not (Reserve(I,True) or Reserve(I,False)) then Add(Pending,I);
       Continue;
     end;
-    Previous:=0; Forced:=False;
+    Penalty:=0;
     if Length(Blocks[I].Lines)=0 then begin
       if (Cursor>TopUsed) and (Cursor+Blocks[I].NativeHeight+BottomUsed>Settings.Body) then NextPage;
       Blocks[I].Top:=Page*Settings.Pitch+Cursor; Inc(Cursor,Blocks[I].Height); LastPage:=Max(LastPage,Page);
+      PageHasBox:=True; PreviousText:=Default(TPageTextEdges);
     end;
-    for J:=0 to High(Blocks[I].Lines) do begin
-      H:=Max(1,Blocks[I].Lines[J].Bottom-Blocks[I].Lines[J].Top);
-      Gap:=Max(0,Blocks[I].Lines[J].Top-Previous); Y:=Cursor+Gap;
-      while Forced or ((Y+H+BottomUsed>Settings.Body) and (H<=Settings.Body)) do begin
-        NextPage; Y:=Cursor; if J=0 then Inc(Y,Gap);
-        Forced:=False;
-        { An oversized object is displayed once rather than retrying forever. }
-        if (Cursor=0) and (BottomUsed=0) and (Y+H>Settings.Body) then Break;
+    J:=FirstLine; FollowingHeight:=FollowingProtectedHeight(I);
+    while J<Length(Blocks[I].Lines) do begin
+      LineTop:=Blocks[I].Lines[J].Top;
+      Space:=PageSpaceBefore(Blocks[I].Spaces,J);
+      Y:=PageLineInset(Blocks[I].Lines[J],Space,Origin,ResolveTopSkip(I,J,Space),J=FirstLine,not PageHasBox);
+      if J=FirstLine then Y:=ParagraphInset(PreviousText,Blocks[I].TextEdges,Blocks[I].Lines[J],Origin,Y);
+      Inc(Y,Cursor);
+      Limit:=PageLineLimit(Blocks[I].Lines,J,Settings.Body-BottomUsed-Y,Settings.Body,
+        PageHasBox or (TopUsed>0) or (BottomUsed>0),FollowingHeight);
+      if Limit=J then begin NextPage; Continue; end;
+      if J=FirstLine then begin
+        if FirstLine>0 then Blocks[I].Shifts[0]:=Page*Settings.Pitch+Y+Origin-LineTop;
+        { Store the local correction until the absolute line positions are normalized. }
+        with Space do if Natural<>0 then
+          Blocks[I].Top:=LineTop-Max(0,LineTop-Origin-Ord(not PageHasBox)*Discardable);
       end;
-      Blocks[I].Shifts[J]:=Page*Settings.Pitch+Y;
-      SetLength(Text,Length(Text)+1); Text[High(Text)].Block:=I; Text[High(Text)].Line:=J;
-      Cursor:=Y+H; LastPage:=Max(LastPage,Page); Previous:=Blocks[I].Lines[J].Bottom; Forced:=Blocks[I].Lines[J].ForceAfter;
+      for K:=J to Limit-1 do begin
+        Blocks[I].Shifts[K]:=Page*Settings.Pitch+Y+Blocks[I].Lines[K].Top-LineTop;
+        if TextCount=Length(Text) then SetLength(Text,Max(32,TextCount*2));
+        Text[TextCount].Block:=I; Text[TextCount].Line:=K; Inc(TextCount);
+      end;
+      Cursor:=Y+Max(1,Blocks[I].Lines[Limit-1].Bottom-LineTop); LastPage:=Max(LastPage,Page); PageHasBox:=True;
+      Penalty:=Blocks[I].Lines[Limit-1].BreakPenalty;
+      J:=Limit; if J<Length(Blocks[I].Lines) then NextPage(Penalty=PageClearPenalty);
     end;
-    if Length(Blocks[I].Lines)>0 then Inc(Cursor,Max(0,Blocks[I].NativeHeight-Previous));
-    if Forced then NextPage;
+    if J>0 then Inc(Cursor,Max(0,Blocks[I].NativeHeight-Blocks[I].Lines[J-1].Bottom));
+    if J>FirstLine then PreviousText:=Blocks[I].TextEdges;
+    ApplyPageBoundary(Penalty);
+    Advance:=AddSpace(Blocks[I].TrailingSpace);
+    if Penalty>PageEjectPenalty then Inc(Blocks[I].Height,Advance);
   end;
-  if Length(Pending)>0 then NextPage(True);
+  if Length(Pending)>0 then ApplyPageBoundary(PageClearPenalty);
   for I:=0 to High(Blocks) do begin
-    if Blocks[I].NativeHeight=0 then Continue;
     if Blocks[I].FloatKind<>'' then begin
       for J:=0 to High(Blocks[I].Shifts) do Blocks[I].Shifts[J]:=0;
-    end else if Length(Blocks[I].Lines)>0 then begin
-      Blocks[I].Top:=Blocks[I].Shifts[0]-Blocks[I].Lines[0].Top; Base:=Blocks[I].Top;
+    end else if (Length(Blocks[I].Lines)>0) and HasPageLines(I,Ord(Blocks[I].Lines[0].BoundaryOnly)) then begin
+      Inc(Blocks[I].Top,Blocks[I].Shifts[0]-Blocks[I].Lines[0].Top); Base:=Blocks[I].Top;
       for J:=0 to High(Blocks[I].Shifts) do Dec(Blocks[I].Shifts[J],Base+Blocks[I].Lines[J].Top);
-      Blocks[I].Height:=Blocks[I].NativeHeight+Blocks[I].Shifts[High(Blocks[I].Shifts)];
+      Inc(Blocks[I].Height,Blocks[I].Shifts[High(Blocks[I].Shifts)]);
+      Blocks[I].Height:=Max(Blocks[I].Height,Blocks[I].Lines[High(Blocks[I].Lines)].Bottom+Blocks[I].Shifts[High(Blocks[I].Shifts)]);
     end;
   end;
   Result:=LastPage+1;

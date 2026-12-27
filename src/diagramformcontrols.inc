@@ -220,7 +220,7 @@ begin
   SourceEditor.Highlighter:=TSynTeXSyn.Create(Self); UseNativeSourceFonts(SourceEditor); SourceEditor.SetDefaultKeystrokes; SourceEditor.OnChange:=@Changed;
   SourceEditor.Options:=SourceEditor.Options-[eoScrollPastEol]; SourceEditor.ScrollBars:=ssVertical;
   SourceEditor.Options2:=SourceEditor.Options2-[eoScrollPastEolAddPage,eoScrollPastEolAutoCaret];
-  TLazSynEditLineWrapPlugin.Create(SourceEditor);
+  TWrappedSource.Create(SourceEditor);
   Split:=TSplitter.Create(Self); Split.Parent:=Self; Split.Align:=alBottom; Split.MinSize:=90;
   FControlsPane:=TDiagramPanel.Create(Self); FControlsPane.Name:='DiagramControls'; FControlsPane.Parent:=Self;
   FControlsPane.Align:=alLeft; FControlsPane.Width:=400; FControlsPane.Constraints.MinWidth:=320; FControlsPane.BevelOuter:=bvNone;
@@ -286,7 +286,7 @@ begin
   Content:=TSynEdit.Create(Self); Content.Name:='PlotExpressionEditor'; Content.Parent:=FPlotFields;
   Content.Align:=alClient; Content.BorderSpacing.Around:=4; Content.Text:='x^2';
   Content.SetDefaultKeystrokes; Content.ResetMouseActions; UseNativeSourceFonts(Content);
-  TLazSynEditLineWrapPlugin.Create(Content); ApplySourceStyle(Content);
+  TWrappedSource.Create(Content); ApplySourceStyle(Content);
   PlotGrid:=TStringGrid.Create(Self); PlotGrid.Parent:=FPlotFields; PlotGrid.Align:=alClient; PlotGrid.BorderSpacing.Around:=4; GridSetup(PlotGrid,['x','y','z']); PlotGrid.Visible:=False;
   for I:=0 to 2 do PlotGrid.ColWidths[I]:=130;
   Body:=ControlsPage('Environments','DiagramEnvironmentTab');

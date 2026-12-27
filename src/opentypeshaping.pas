@@ -29,6 +29,7 @@ var LibraryHandle:TLibHandle; Loaded,Ready:Boolean; Faces:TStringList;
     FontCreate:function(Face:Pointer):Pointer; cdecl;
     FontFuncs:procedure(Font:Pointer); cdecl;
     FontScale:procedure(Font:Pointer; X,Y:LongInt); cdecl;
+    NominalGlyph:function(Font:Pointer; Code:LongWord; out Glyph:LongWord):LongInt; cdecl;
     GlyphExtents:function(Font:Pointer; Code:LongWord; out Extent:THBExtent):LongInt; cdecl;
     BufferCreate:function:Pointer; cdecl;
     BufferAdd:procedure(Buffer:Pointer; Code,Cluster:LongWord); cdecl;
@@ -49,6 +50,7 @@ begin
   {$ELSE}{$IFDEF DARWIN}LibraryHandle:=LoadOptionalLibrary(['libharfbuzz.0.dylib','libharfbuzz.dylib']);
   {$ELSE}LibraryHandle:=LoadOptionalLibrary(['libharfbuzz.so.0','libharfbuzz.so']);{$ENDIF}{$ENDIF}
   if LibraryHandle=NilHandle then Exit(False); Ready:=True;
+  Pointer(NominalGlyph):=GetProcedureAddress(LibraryHandle,'hb_font_get_nominal_glyph');
   Pointer(BlobFile):=GetProcedureAddress(LibraryHandle,'hb_blob_create_from_file_or_fail');
   Bind(BlobData,'hb_blob_create'); Bind(BlobDestroy,'hb_blob_destroy');
   Bind(FaceCreate,'hb_face_create'); Bind(FaceDestroy,'hb_face_destroy'); Bind(FaceUnits,'hb_face_get_upem');
@@ -89,7 +91,7 @@ end;
 function ShapeOpenType(const FileName,Text,Features:string):TTeXTextRun;
 var Face:TShapeFace; Buffer:Pointer; Info:PHBInfo; Positions:PHBPosition; Extent:THBExtent;
     Feature:THBFeature; Specs:array of THBFeature; Parts:TStringList; Spec:string;
-    N,Count,Code:LongWord; P,I,J,K,First,Last,Characters,Consumed:Integer; Pen,Start:Double; TeXLigatures:Boolean;
+    N,Count,Code,Index:LongWord; P,I,J,K,First,Last,Characters,Consumed:Integer; Pen,Start:Double; TeXLigatures:Boolean; Letters:ShortString;
 begin
   Result:=Default(TTeXTextRun); if (FileName='') or (Text='') then Exit;
   Face:=FontFace(FileName); if Face=nil then Exit; Buffer:=BufferCreate(); if Buffer=nil then Exit;
@@ -113,7 +115,11 @@ begin
           else if Code=96 then Code:=$2018 else Code:=$2019;
         end;
       end;
-      BufferAdd(Buffer,Code,Characters); Inc(Characters,Consumed);
+      Letters:=PresentationLetters(Code);
+      if (Letters='') or (Assigned(NominalGlyph) and (NominalGlyph(Face.Font,Code,Index)<>0)) then
+        BufferAdd(Buffer,Code,Characters)
+      else for J:=1 to Length(Letters) do BufferAdd(Buffer,Ord(Letters[J]),Characters);
+      Inc(Characters,Consumed);
     end;
     BufferGuess(Buffer); if Length(Specs)=0 then Shape(Face.Font,Buffer,nil,0)
     else Shape(Face.Font,Buffer,@Specs[0],Length(Specs));

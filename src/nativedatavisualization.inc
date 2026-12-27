@@ -96,7 +96,7 @@
       Options.Clear; ReadOptions(PlainLabel(Data.Options.Values['scientific axes']),Science);
       Code:=Data.Options.Values['scientific axes/width']; if Code='' then Code:=Science.Values['width'];
       if Code='' then Code:='5cm'; Options.Values['width']:=Code;
-      Number:=LengthPoints(Code,5*72/2.54,DocumentTextWidth(Context));
+      Number:=LengthPoints(Code,5*72/2.54);
       Code:=Data.Options.Values['scientific axes/height']; if Code='' then Code:=Science.Values['height'];
       if Code='' then begin Str(Number*0.618:0:6,Code); Code:=Trim(Code)+'bp'; end;
       Options.Values['height']:=Code; Options.Values['tick align']:='outside';

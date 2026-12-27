@@ -62,7 +62,7 @@
         Last:=Length(Text); while (Last>=First) and (Text[Last] in [' ',#9,#10,#13]) do Dec(Last);
         NodeStyle.Clear; ExpandStyle(FontOptions,NodeStyle);
         LabelPosition:=Position;
-        Distance:=LengthPoints(Style.Values['label distance'],0,DocumentTextWidth(Context));
+        Distance:=LengthPoints(Style.Values['label distance'],0);
         if IndexStr(Direction,Directions)>=0 then begin
           NodeStyle.Values[Direction]:='true';
           if Pos('left',Direction)>0 then LabelPosition.X:=LabelPosition.X-Distance;

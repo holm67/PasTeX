@@ -55,7 +55,7 @@
       Names:=DiagramOptions(PlainLabel(Options.Values[Key+'ticklabels']));
       Setting:=Options.Values['grid']; Grid:=(Setting='') or (Setting='major') or (Setting='both');
       if Options.IndexOfName(Key+'majorgrids')>=0 then Grid:=Options.Values[Key+'majorgrids']='true';
-      TickLength:=LengthPoints(Options.Values['major tick length'],0.15*72/2.54,DocumentTextWidth(Context));
+      TickLength:=LengthPoints(Options.Values['major tick length'],0.15*72/2.54);
       Setting:=Options.Values[Key+'tick align']; if Setting='' then Setting:=Options.Values['tick align'];
       Outside:=0; if Setting='outside' then Outside:=TickLength else if Setting='center' then Outside:=TickLength/2;
       for I:=0 to High(Values) do begin
@@ -82,14 +82,7 @@
         if Options.IndexOfName(Key+'ticklabels')>=0 then begin
           if I>=Length(Names) then Continue; Text:=PlainLabel(Names[I].Name); if Text='' then Continue;
         end;
-        Style.Clear; NodeStyle.Clear;
-        ReadOptions(PlainLabel(Options.Values['tick label style']),NodeStyle);
-        ReadOptions(PlainLabel(Options.Values[Key+' tick label style']),NodeStyle);
-        ReadOptions(PlainLabel(Options.Values[Key+'ticklabel style']),NodeStyle);
-        LabelAt(Text,PointAt(Position.X+Normal.X*(Outside+3),Position.Y+Normal.Y*(Outside+3))); BindOption(Key+'ticklabels',I);
-        if LabelItem<>nil then begin
-          LabelItem.AnchorX:=(1-Normal.X)/2; LabelItem.AnchorY:=(1-Normal.Y)/2; LabelOptions;
-        end;
+        TickLabel(Key,Text,Position,Normal,Outside,I);
       end;
     end;
     Style.Clear; NodeStyle.Clear;

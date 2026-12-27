@@ -80,7 +80,7 @@ var Selecting:Boolean; P:TPoint; Count:Integer;
 begin
   Result:=GeneratedTextActive; if not Result then Exit;
   Count:=UTF8Length(FGeneratedPreview.RenderedText);
-  if ssCtrl in Shift then begin
+  if (ssCtrl in Shift) and not (Key in [VK_LEFT,VK_RIGHT]) then begin
     if Key in [VK_A,VK_C,VK_X,VK_V] then begin ClipboardCommand(Key); Key:=0; end else Result:=False;
     Exit;
   end;
@@ -88,8 +88,9 @@ begin
   Selecting:=ssShift in Shift;
   if not Selecting then FGeneratedAnchor:=FGeneratedFocus;
   case Key of
-    VK_LEFT:FGeneratedFocus:=Max(0,FGeneratedFocus-1);
-    VK_RIGHT:FGeneratedFocus:=Min(Count,FGeneratedFocus+1);
+    VK_LEFT,VK_RIGHT:
+      if ssCtrl in Shift then FGeneratedFocus:=WordCaret(FGeneratedPreview.RenderedText,FGeneratedFocus,IfThen(Key=VK_LEFT,-1,1))
+      else FGeneratedFocus:=EnsureRange(FGeneratedFocus+IfThen(Key=VK_LEFT,-1,1),0,Count);
     VK_HOME:FGeneratedFocus:=0;
     VK_END:FGeneratedFocus:=Count;
     VK_UP,VK_DOWN:begin

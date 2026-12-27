@@ -16,18 +16,17 @@ Visit \href{https://www.latex-project.org/}{the \LaTeX{} project} or
 Use \hyperlink{start}{this link} or \hyperref[sec:links]{the Links section}.
 
 \section{Numbers and units}
-A distance is \qty{1.23e4}{\kilo\metre}.
-An acceleration is \qty{9.81}{\metre\per\second\squared}.
-Compare \qty[per-mode=fraction]{3.5}{\metre\per\second} with
-\qty[locale=DE]{12345.67}{\metre}.
-Custom units work too: \qty{4}{\widget}.
-Small time intervals use \qty{450}{\micro\second}.
-An argument-preserving wrapper gives \qtycm{10}, also inside mathematics:
-$d=\qtycm{25}$.
+A sensor records acceleration at \qty{1.23e4}{\hertz}.
+The reading is \qty{9.81(2)}{\metre\per\second\squared}.
+At \qty[per-mode=fraction]{3.5}{\metre\per\second}, the sensor covers
+\qtycm{10} in \qty[round-mode=figures,round-precision=3]{28.5714}{\milli\second}.
+The calibration distance is $d=\qtycm{25}$. A run lasts \qtyrange{1}{5}{\second}.
 
-A range is \qtyrange{1}{5}{\second}; a list is \numlist{1;2;3};
-an angle is \ang{30;15;20}.
-Legacy commands include \SI{10}{\kilogram} and \si{\newton\metre}.
+The test angles are \qtylist{15;30;45}{\degree}.
+The measured angle is \ang{30;15;20}.
+German notation gives \qty[locale=DE]{12345.67}{\micro\second}.
+The custom unit above gives \qty{4}{\widget}.
+Legacy syntax includes \SI{10}{\kilogram} and \si{\newton\metre}.
 
 \section{Derivatives}
 \begin{align*}
@@ -82,8 +81,8 @@ paragraph eventually continues underneath the illustration, leaving enough
 room for both its content and caption. See also \cref{fig:wrapped}.
 
 \section{Listings}
-Literal characters inside a listing remain editable as source code. Inline code such as \lstinline|WriteLn('\{Hello\}')|
-is editable too. Edit a word, insert a line, or copy part of the code.
+Listings preserve literal characters, including braces and backslashes.
+Edit either the inline code \lstinline|WriteLn('\{Hello\}')| or the program below.
 \begin{lstlisting}[language=Pascal,numbers=left]
 program Greeting;
 begin

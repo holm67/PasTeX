@@ -6,7 +6,7 @@ uses Classes, SysUtils;
 function StandaloneTeX(const Body:string):string;
 function WordToTeX(const FileName:string; out Report:string):string;
 implementation
-uses StrUtils, DOM, ArchiveXML, SpreadsheetData;
+uses DOM, ArchiveXML, SpreadsheetData;
 function StandaloneTeX(const Body:string):string;
 var S:UnicodeString; C:WideChar; Chinese:Boolean;
 begin

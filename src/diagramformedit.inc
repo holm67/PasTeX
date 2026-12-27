@@ -55,10 +55,7 @@ begin
     LoadPathGrid;
   end else begin Kind.ItemIndex:=9; Content.Text:=Code; end;
   KindChanged(nil);
-  if Sender=Objects then begin
-    SourceEditor.BlockBegin:=SourceBytePoint(Source,Entry.Source.First);
-    SourceEditor.BlockEnd:=SourceBytePoint(Source,Entry.Source.Last);
-  end;
+  if Sender=Objects then SetEditorSelection(SourceEditor,Source,Entry.Source.First,Entry.Source.Last);
   finally FUpdating:=WasUpdating; FElementDirty:=False; end;
   UpdateObjectOrder;
 end;
@@ -210,8 +207,23 @@ begin
   end;
   if Code<>Source then ReplaceCode(Code,0,Length(Source));
 end;
+function TDiagramForm.ConfigureOptions(const Command,Root:string; Context:TDiagramOptionContext; var Value:string):Boolean;
+var Form:TDiagramOptionsForm; Code:string;
+begin
+  Code:=Source;
+  if (FOptionCatalog=nil) or (FOptionSource<>Code) then begin
+    if FOptionCatalog=nil then FOptionCatalog:=TDiagramOptionCatalog.Create;
+    FOptionCatalog.LoadInstalled(FPreamble+LineEnding+Code,FDirectory); FOptionSource:=Code;
+  end;
+  Form:=TDiagramOptionsForm.Create(Self);
+  try
+    Form.Caption:=Command+' options'; Form.Load(Value,Root,'',FOptionCatalog,'',Context);
+    Result:=Form.ShowModal=mrOK;
+    if Result then Value:=Form.OptionsText;
+  finally Form.Free; end;
+end;
 procedure TDiagramForm.BrowseOptions(Sender:TObject);
-var Form:TDiagramOptionsForm; I,Target:Integer; OptionText,Root,Code,Command:string; Context:TDiagramOptionContext;
+var I,Target:Integer; OptionText,Root,Code,Command:string; Context:TDiagramOptionContext;
 begin
   FinishLabelEdit; Target:=TComponent(Sender).Tag; OptionText:=Options.Text; I:=Objects.Row;
   Command:=FCommand;
@@ -229,34 +241,26 @@ begin
   end;
   if Target=1 then Context:=DiagramEnvironmentOptions(Command,Root)
   else Context:=DiagramCommandOptions(Command,Root);
-  Form:=TDiagramOptionsForm.Create(Self);
-  try
-    Form.Caption:=Command+' options';
-    Form.Load(OptionText,Root,FPreamble+LineEnding+Source,nil,FDirectory,Context);
-    if Form.ShowModal<>mrOK then Exit; OptionText:=Form.OptionsText;
-    if Target=2 then begin SketchOptions.Text:=OptionText; Exit; end;
-    if Target=1 then Code:=FModel.SetEnvironmentOptions(I,OptionText)
-    else begin
-      Options.Text:=OptionText;
-      if Kind.ItemIndex=3 then begin PathGrid.Cells[2,1]:=OptionText; ReadPathGrid; end;
-      if (I<0) or (I>=Length(FModel.Commands)) then Exit;
-      Action(FindComponent('UpdateDiagramElement')); Exit;
-    end;
-    if Code<>Source then ReplaceCode(Code,0,Length(Source));
-  finally Form.Free; end;
+  if not ConfigureOptions(Command,Root,Context,OptionText) then Exit;
+  if Target=2 then begin SketchOptions.Text:=OptionText; Exit; end;
+  if Target=1 then Code:=FModel.SetEnvironmentOptions(I,OptionText)
+  else begin
+    Options.Text:=OptionText;
+    if Kind.ItemIndex=3 then begin PathGrid.Cells[2,1]:=OptionText; ReadPathGrid; end;
+    if (I<0) or (I>=Length(FModel.Commands)) then Exit;
+    Action(FindComponent('UpdateDiagramElement')); Exit;
+  end;
+  if Code<>Source then ReplaceCode(Code,0,Length(Source));
 end;
 procedure TDiagramForm.PathOptions(Sender:TObject; ACol,ARow:Integer);
-var Form:TDiagramOptionsForm; Command,Root:string; Context:TDiagramOptionContext;
+var Command,Root,Value:string; Context:TDiagramOptionContext;
 begin
   if (ACol<>2) or (ARow<1) then Exit;
   Command:=PathGrid.Cells[0,ARow]; if (Command<>'node') and (Command<>'to') then Exit;
   Context:=DiagramCommandOptions(Command,Root);
-  Form:=TDiagramOptionsForm.Create(Self);
-  try
-    Form.Caption:=Command+' options'; Form.Load(PathGrid.Cells[ACol,ARow],Root,FPreamble+LineEnding+Source,nil,FDirectory,Context);
-    if Form.ShowModal=mrOK then begin
-      PathGrid.Cells[ACol,ARow]:=Form.OptionsText; ReadPathGrid;
-      if Kind.ItemIndex=3 then Options.Text:=Form.OptionsText;
-    end;
-  finally Form.Free; end;
+  Value:=PathGrid.Cells[ACol,ARow];
+  if ConfigureOptions(Command,Root,Context,Value) then begin
+    PathGrid.Cells[ACol,ARow]:=Value; ReadPathGrid;
+    if Kind.ItemIndex=3 then Options.Text:=Value;
+  end;
 end;

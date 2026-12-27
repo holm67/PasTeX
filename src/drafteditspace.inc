@@ -3,7 +3,8 @@ procedure TParagraphDraft.RestoreEditingSpace;
 var I:Integer;
 begin
   for I:=0 to High(FEditingGeometry) do with FEditingGeometry[I] do begin
-    Box.Y:=Y; Box.H:=H; Box.Baseline:=Baseline; Box.BoxTitleHeight:=TitleHeight;
+    Box.Y:=Y; Box.H:=H; Box.Baseline:=Baseline;
+    if TitleHeight>0 then Box.FArtwork.BoxTitleHeight:=TitleHeight;
   end;
   FEditingGeometry:=nil; FEditingSpaceHeight:=0; FEditingSpaceID:=-1;
   FEditingSpaceSlide:=0;
@@ -27,7 +28,8 @@ var Path:array of TDraftBox; Origins:array of TPoint;
     I:=Length(FEditingGeometry); SetLength(FEditingGeometry,I+1);
     with FEditingGeometry[I] do begin
       Box:=Part; Y:=Part.Y; H:=Part.H;
-      Baseline:=Part.Baseline; TitleHeight:=Part.BoxTitleHeight;
+      Baseline:=Part.Baseline;
+      if Part.FArtwork<>nil then TitleHeight:=Part.FArtwork.BoxTitleHeight;
     end;
   end;
 begin
@@ -67,12 +69,13 @@ begin
       end;
       Inc(Parent.H,Space);
       if Parent.Baseline>=Cut then Inc(Parent.Baseline,Space);
-      if (Parent.BoxTitleHeight>0) and (Parent.BoxTitleHeight>=Cut) then Inc(Parent.BoxTitleHeight,Space);
+      if Parent.FArtwork<>nil then with Parent.FArtwork do
+        if (BoxTitleHeight>0) and (BoxTitleHeight>=Cut) then Inc(BoxTitleHeight,Space);
     end;
     Index:=FRoot.Children.IndexOf(Path[1]);
     if (Index>=0) and (Index<Length(FPageGroups)) then FEditingSpaceLine:=FPageGroups[Index];
     FEditingSpaceID:=AnchorID; FEditingSpaceHeight:=Space; Result:=True;
   finally
-    if Result then begin Regions:=nil; Links:=nil; SourceToggles:=nil; Collect(FRoot,0,0); MergeWordRegions; end;
+    if Result then UpdateSourceMap;
   end;
 end;

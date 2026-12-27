@@ -61,12 +61,13 @@ end;
 destructor TSymbolBrowser.Destroy;
 begin FDraft.Free; FRegistry.Free; FPackageMap.Free; FCommon.Free; FAll.Free; inherited Destroy; end;
 function TSymbolBrowser.PackageName:string;
-var P:Integer;
+var P:Integer; Code:string;
 begin
   Result:=''; if PackageList.ItemIndex>=2 then Result:=PackageList.Text
   else if PackageList.ItemIndex=1 then begin
-    Result:=FPackageMap.Values[Command];
-    if Result='' then begin P:=1; Result:=FPackageMap.Values['\'+ReadTeXCommand(Command,P)]; end;
+    Code:=Command; if Code='' then Exit;
+    Result:=FPackageMap.Values[Code];
+    if Result='' then begin P:=1; Result:=FPackageMap.Values['\'+ReadTeXCommand(Code,P)]; end;
   end;
 end;
 function TSymbolBrowser.Command:string;
@@ -74,48 +75,58 @@ begin Result:=''; if Symbols.ItemIndex>=0 then Result:=Symbols.Items[Symbols.Ite
 procedure TSymbolBrowser.LoadCommon(Commands:TStrings);
 begin FCommon.Assign(Commands); LoadPackage(nil); end;
 procedure TSymbolBrowser.LoadPackage(Sender:TObject);
-var I:Integer; Value:string;
+var I:Integer; Value:string; Checked:TStringList;
 begin
   case PackageList.ItemIndex of
     0:begin FAll.Assign(FCommon); FRegistry.Load('\documentclass{article}\usepackage{amsmath,amssymb}',GetCurrentDir); end;
     1:begin
       ComprehensiveSymbolNames(FAll,FPackageMap);
-      for I:=0 to FPackageMap.Count-1 do begin
-        Value:=FPackageMap.ValueFromIndex[I];
-        if (Value<>'') and (PackageList.Items.IndexOf(Value)<0) and (FindTeXFile(Value+'.sty')<>'') then PackageList.Items.Add(Value);
-      end;
+      Checked:=TStringList.Create;
+      try
+        Checked.CaseSensitive:=True; Checked.Sorted:=True; Checked.Duplicates:=dupIgnore;
+        Checked.AddStrings(PackageList.Items);
+        for I:=0 to FPackageMap.Count-1 do begin
+          Value:=FPackageMap.ValueFromIndex[I];
+          if (Value='') or (Checked.IndexOf(Value)>=0) then Continue;
+          Checked.Add(Value);
+          if SymbolPackageAvailable(Value) then PackageList.Items.Add(Value);
+        end;
+      finally Checked.Free; end;
       FRegistry.Load('\documentclass{article}\usepackage{amsmath,amssymb}',GetCurrentDir);
     end;
     else PackageSymbolNames(PackageName,FRegistry,FAll);
   end;
-  FPreviewPackage:=PackageName; Filter(nil);
+  if PackageList.ItemIndex>=2 then FPreviewPackage:=PackageList.Text else FPreviewPackage:='';
+  Filter(nil);
 end;
 procedure TSymbolBrowser.Filter(Sender:TObject);
-var SymbolName,Needle:string; I:Integer;
+var SymbolName,Needle:string;
 begin
   Needle:=LowerCase(Trim(Search.Text)); Symbols.Items.BeginUpdate;
   try
-    {$IFDEF LCLgtk3}
-    { GTK3's Clear autosizes rows before invalidating its cached iterators. }
-    for I:=Symbols.Count-1 downto 0 do Symbols.Items.Delete(I);
-    {$ELSE}
-    Symbols.Items.Clear;
-    {$ENDIF}
+    ClearListBox(Symbols);
     for SymbolName in FAll do if (Needle='') or (Pos(Needle,LowerCase(SymbolName))>0) then Symbols.Items.Add(SymbolName);
     if Symbols.Count>0 then Symbols.ItemIndex:=0;
   finally Symbols.Items.EndUpdate; end;
   SelectSymbol(nil);
 end;
 procedure TSymbolBrowser.SelectSymbol(Sender:TObject);
+var Code,Package,Packages:string;
 begin
-  FInsert.Enabled:=Command<>'';
-  FStatus.Caption:=Format('%d commands',[Symbols.Count])+LineEnding+Command;
-  if PackageName<>'' then FStatus.Caption:=FStatus.Caption+LineEnding+'Package: '+PackageName;
-  if PackageName<>FPreviewPackage then begin
-    FRegistry.Load('\documentclass{article}\usepackage{amsmath,amssymb,'+PackageName+'}',GetCurrentDir);
-    FPreviewPackage:=PackageName;
+  Code:=Command; FInsert.Enabled:=Code<>'';
+  if not FInsert.Enabled then begin
+    FStatus.Caption:='No matching symbols'; FPreview.Invalidate; Exit;
   end;
-  if (PackageName<>'') and (FindTeXFile(PackageName+'.sty')='') then begin
+  Package:=PackageName;
+  FStatus.Caption:=Format('%d commands',[Symbols.Count])+LineEnding+Code;
+  if Package<>'' then FStatus.Caption:=FStatus.Caption+LineEnding+'Package: '+Package;
+  if Package<>FPreviewPackage then begin
+    Packages:='amsmath,amssymb';
+    if (Package<>'') and (Package<>'amsmath') and (Package<>'amssymb') then Packages:=Packages+','+Package;
+    FRegistry.Load('\documentclass{article}\usepackage{'+Packages+'}',GetCurrentDir);
+    FPreviewPackage:=Package;
+  end;
+  if (Package<>'') and not SymbolPackageAvailable(Package) then begin
     FStatus.Caption:=FStatus.Caption+LineEnding+'This package is not installed.'; FInsert.Enabled:=False;
   end;
   if PackageList.ItemIndex=1 then FStatus.Caption:=FStatus.Caption+LineEnding+

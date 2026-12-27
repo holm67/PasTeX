@@ -19,9 +19,6 @@ type TQuickAccessForm=class(TForm)
     procedure GetOrder(Order:TStrings);
   end;
 implementation
-{$IFDEF LCLgtk3}
-uses Gtk3Widgets, LazGtk3, LazGObject2;
-{$ENDIF}
 constructor TQuickAccessForm.Create(AOwner:TComponent);
 var B:TButton; L:TLabel; I:Integer;
 const Actions:array[0..3] of string=('Add','Delete','Move up','Move down');
@@ -44,30 +41,13 @@ begin inherited Destroy; FOrder.Free; FKeys.Free; end;
 procedure TQuickAccessForm.AddCommand(const Key,Title:string);
 begin if FKeys.IndexOf(Key)>=0 then Exit; FKeys.Add(Key); Available.Items.Add(Title); end;
 procedure TQuickAccessForm.RefreshItems(SelectionIndex:Integer);
-var Captions:TStringList; Key:string;
-    {$IFDEF LCLgtk3}View:PGtkTreeView; Model:PGtkTreeModel;{$ENDIF}
+var Key:string;
 begin
-  Captions:=TStringList.Create;
-  {$IFDEF LCLgtk3}
-  View:=nil; Model:=nil;
-  if Items.HandleAllocated then begin
-    View:=PGtkTreeView(TGtk3ListBox(Items.Handle).GetContainerWidget); Model:=gtk_tree_view_get_model(View);
-    if Model<>nil then begin
-      { GTK3 LCL measures rows during Clear/Move using cached iterators.
-        Retain the store and detach the view until the replacement is complete. }
-      g_object_ref(PGObject(Model)); gtk_tree_view_set_model(View,nil);
-    end;
-  end;
-  {$ENDIF}
+  Items.Items.BeginUpdate;
   try
-    for Key in FOrder do Captions.Add(Available.Items[FKeys.IndexOf(Key)]);
-    Items.Items.Assign(Captions);
-  finally
-    {$IFDEF LCLgtk3}
-    if Model<>nil then begin gtk_tree_view_set_model(View,Model); g_object_unref(PGObject(Model)); end;
-    {$ENDIF}
-    Captions.Free;
-  end;
+    ClearListBox(Items);
+    for Key in FOrder do Items.Items.Add(Available.Items[FKeys.IndexOf(Key)]);
+  finally Items.Items.EndUpdate; end;
   if SelectionIndex>=Items.Count then SelectionIndex:=Items.Count-1;
   Items.ItemIndex:=SelectionIndex;
 end;

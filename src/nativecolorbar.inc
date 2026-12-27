@@ -20,12 +20,12 @@
       Style.Clear; ApplyStyle(Palette);
       if not Palette.HasMetaMin then Palette.MetaMin:=MetaMin;
       if not Palette.HasMetaMax then Palette.MetaMax:=MetaMax;
-      Palette.ColorMap:=LoadPlotColorMap(Palette.ColorMapName,Palette.ColorMapDefinition,Context,Directory);
+      Palette.ColorMap:=LoadPlotColorMap(Palette.ColorMapName,Palette.ColorMapDefinition,Context,Directory,Colors);
       Minimum:=Palette.MetaMin; Maximum:=Palette.MetaMax; if Maximum<=Minimum then Maximum:=Minimum+1;
-      Gap:=0.3*72/2.54; W:=LengthPoints(Options.Values['colorbar/width'],0.5*72/2.54,DocumentTextWidth(Context)); H:=PlotHeight;
+      Gap:=0.3*72/2.54; W:=LengthPoints(Options.Values['colorbar/width'],0.5*72/2.54); H:=PlotHeight;
       if Horizontal then begin H:=W; W:=PlotWidth; end;
-      W:=Max(1.0,LengthPoints(Settings.Values['width'],W,DocumentTextWidth(Context)));
-      H:=Max(1.0,LengthPoints(Settings.Values['height'],H,DocumentTextWidth(Context)));
+      W:=Max(1.0,LengthPoints(Settings.Values['width'],W));
+      H:=Max(1.0,LengthPoints(Settings.Values['height'],H));
       LeftEdge:=0; RightEdge:=PlotWidth; BottomEdge:=0;
       { PGFPlots places the scale beyond the parent axis descriptions. }
       for I:=0 to Scene.Items.Count-1 do begin
@@ -41,8 +41,8 @@
       X:=RightEdge+Gap; Y:=PlotHeight-H;
       if LeftSide then X:=LeftEdge-Gap-W;
       if Horizontal then begin X:=0; Y:=BottomEdge-Gap-H; end;
-      X:=X+LengthPoints(Settings.Values['xshift'],0,DocumentTextWidth(Context));
-      Y:=Y+LengthPoints(Settings.Values['yshift'],0,DocumentTextWidth(Context));
+      X:=X+LengthPoints(Settings.Values['xshift'],0);
+      Y:=Y+LengthPoints(Settings.Values['yshift'],0);
       N:=Length(Palette.ColorMap)-1; if N<1 then N:=64;
       for I:=0 to N-1 do begin
         T0:=I/N; T1:=(I+1)/N;
@@ -60,7 +60,7 @@
       Corner(Part,0,0); Corner(Part,1,0); Corner(Part,1,1); Corner(Part,0,1);
       if Horizontal then begin AxisKey:='x'; Distance:=W; end else begin AxisKey:='y'; Distance:=H; end;
       Numeric(Settings.Values[AxisKey+'min'],Minimum); Numeric(Settings.Values[AxisKey+'max'],Maximum);
-      TickWidth:=LengthPoints(Settings.Values['major tick length'],0.15*72/2.54,DocumentTextWidth(Context));
+      TickWidth:=LengthPoints(Settings.Values['major tick length'],0.15*72/2.54);
       Outside:=0; Value:=Settings.Values[AxisKey+'tick align']; if Value='' then Value:=Settings.Values['tick align'];
       if Value='outside' then Outside:=TickWidth else if Value='center' then Outside:=TickWidth/2;
       Position:=0; Numeric(Settings.Values[AxisKey+'tick distance'],Position); Ticks:=PlotTicks(Minimum,Maximum,Distance,Position);

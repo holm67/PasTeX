@@ -5,15 +5,17 @@ interface
 uses Classes, SysUtils, Contnrs;
 type
   TPackageOption=class
-    Name,Options:string;
+    private FSlot:Integer;
+    public Name,Options:string;
     constructor Create(const AName,AOptions:string);
   end;
   TPreambleModel=class
   private
     FSource:string;
-    FOriginalSignature:string;
-    FSpans:array of record Start,Finish,Kind,PackageCount:Integer; end;
-    function Signature:string;
+    FSpans:array of record
+      Start,Finish,Count:Integer;
+      Command,Names,Options:string;
+    end;
   public
     DocumentClassName,ClassOptions:string;
     Packages:TObjectList;
@@ -26,75 +28,90 @@ type
     procedure RemovePackage(const Name:string);
   end;
 implementation
-uses TeXMacros;
+uses TeXMacros, SourceRanges;
 constructor TPackageOption.Create(const AName,AOptions:string);
-begin inherited Create; Name:=AName; Options:=AOptions; end;
+begin inherited Create; FSlot:=MaxInt; Name:=AName; Options:=AOptions; end;
 constructor TPreambleModel.Create;
 begin inherited Create; Packages:=TObjectList.Create(True); end;
 destructor TPreambleModel.Destroy;
 begin Packages.Free; inherited Destroy; end;
 procedure TPreambleModel.Load(const Source:string);
-var P,A,N,Depth:Integer; Command,Options,Names:string; Parts:TStringList; Name:string;
+var P,N,Q:Integer; Name,Names:string; Item:TTeXPreambleItem;
+  procedure AddPackage(const Value:string);
+  var Package:TPackageOption;
+  begin
+    Package:=TPackageOption.Create(Value,Item.Options); Package.FSlot:=N; Packages.Add(Package);
+    if FSpans[N].Count>0 then FSpans[N].Names:=FSpans[N].Names+',';
+    FSpans[N].Names:=FSpans[N].Names+Value;
+    Inc(FSpans[N].Count);
+  end;
 begin
-  FSource:=Source; Packages.Clear; FSpans:=nil; DocumentClassName:=''; ClassOptions:=''; P:=1; Depth:=0;
-  Parts:=TStringList.Create;
-  try
-    Parts.Delimiter:=','; Parts.StrictDelimiter:=True;
-    while P<=Length(Source) do begin
-      if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-      if Source[P]='{' then Inc(Depth) else if Source[P]='}' then Dec(Depth);
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      A:=P; if ReadTeXDefinition(Source,P) then Continue;
-      if SkipTeXBibResource(Source,P) then Continue;
-      Command:=ReadTeXCommand(Source,P);
-      if (Depth<>0) or ((Command<>'documentclass') and (Command<>'usepackage') and (Command<>'RequirePackage')) then Continue;
-      SkipTeXSpace(Source,P); Options:='';
-      if Copy(Source,P,1)='[' then Options:=ReadTeXGroup(Source,P,'[',']');
-      SkipTeXSpace(Source,P); if Copy(Source,P,1)<>'{' then Continue;
-      Names:=ReadTeXGroup(Source,P,'{','}'); N:=Length(FSpans); SetLength(FSpans,N+1);
-      FSpans[N].Start:=A; FSpans[N].Finish:=P; FSpans[N].Kind:=1;
-      if Command='documentclass' then begin DocumentClassName:=Names; ClassOptions:=Options; FSpans[N].Kind:=0; end
-      else begin Parts.DelimitedText:=Names; FSpans[N].PackageCount:=0;
-        for Name in Parts do if Trim(Name)<>'' then begin Packages.Add(TPackageOption.Create(Trim(Name),Options)); Inc(FSpans[N].PackageCount); end;
-        if Trim(Names)='' then begin
-          Packages.Add(TPackageOption.Create('',Options)); FSpans[N].PackageCount:=1;
-        end;
+  FSource:=Source; Packages.Clear; FSpans:=nil; DocumentClassName:=''; ClassOptions:=''; P:=1;
+  while NextPreambleItem(Source,P,Item) do begin
+    if Item.Name='begin' then Break;
+    if not Item.Complete or ((Item.Name<>'documentclass') and not IsPackageCommand(Item.Name)) then Continue;
+    N:=Length(FSpans); SetLength(FSpans,N+1);
+    FSpans[N].Start:=Item.Start; FSpans[N].Finish:=P; FSpans[N].Command:=Item.Name; FSpans[N].Options:=Item.Options;
+    if Item.Name='documentclass' then begin
+      DocumentClassName:=Trim(StripTeXComments(Item.Argument)); ClassOptions:=Item.Options; FSpans[N].Names:=DocumentClassName;
+    end else begin
+      Names:=StripTeXComments(Item.Argument); Q:=1;
+      while Q<=Length(Names) do begin
+        Name:=NextTeXListItem(Names,Q); if Name<>'' then AddPackage(Name);
       end;
+      if FSpans[N].Count=0 then AddPackage('');
     end;
-  finally Parts.Free; end;
-  FOriginalSignature:=Signature;
-end;
-function TPreambleModel.Signature:string;
-var I:Integer; Package:TPackageOption;
-begin
-  Result:=DocumentClassName+#0+ClassOptions;
-  for I:=0 to Packages.Count-1 do begin Package:=TPackageOption(Packages[I]); Result:=Result+#0+Package.Name+#0+Package.Options; end;
+  end;
 end;
 function TPreambleModel.Source:string;
-var I,P,K,Slots,Remaining,First:Integer; Package:TPackageOption; S:string; HadClass:Boolean;
-  function ClassSource:string;
-  begin Result:='\documentclass'; if Trim(ClassOptions)<>'' then Result:=Result+'['+ClassOptions+']'; Result:=Result+'{'+DocumentClassName+'}'; end;
-  function PackageSource(Index:Integer):string;
-  begin Package:=TPackageOption(Packages[Index]); Result:='\usepackage'; if Trim(Package.Options)<>'' then Result:=Result+'['+Package.Options+']'; Result:=Result+'{'+Package.Name+'}'; end;
+var I,J,P,K,First:Integer; Added,EOL,Names:string; Ordered,Unchanged,HadClass:Boolean;
+  function Package(Index:Integer):TPackageOption;
+  begin Result:=TPackageOption(Packages[Index]); end;
+  function Declaration(const Command,Value,Options:string):string;
+  begin
+    Result:='\'+Command;
+    if Trim(Options)<>'' then Result:=Result+'['+Options+']';
+    Result:=Result+'{'+Value+'}';
+  end;
 begin
-  if Signature=FOriginalSignature then Exit(FSource);
-  Result:=''; P:=1; K:=0; HadClass:=False; Slots:=0;
-  for I:=0 to High(FSpans) do if FSpans[I].Kind=1 then Inc(Slots);
+  { Keep packages at their original declarations across additions and deletions.
+    An explicit reordering distributes them over the existing slots. }
+  Ordered:=True;
+  for I:=1 to Packages.Count-1 do if Package(I-1).FSlot>Package(I).FSlot then begin Ordered:=False; Break; end;
+  Result:=''; P:=1; K:=0; HadClass:=False; EOL:=SourceLineBreak(FSource);
   for I:=0 to High(FSpans) do begin
     Result:=Result+Copy(FSource,P,FSpans[I].Start-P);
-    if FSpans[I].Kind=0 then begin if DocumentClassName<>'' then Result:=Result+ClassSource; HadClass:=True; end
-    else begin
-      Dec(Slots); Remaining:=FSpans[I].PackageCount; if Slots=0 then Remaining:=Packages.Count-K; First:=K;
-      while (Remaining>0) and (K<Packages.Count) do begin
-        if K>First then Result:=Result+LineEnding;
-        Result:=Result+PackageSource(K); Inc(K); Dec(Remaining);
+    if FSpans[I].Command='documentclass' then begin
+      HadClass:=True;
+      Unchanged:=(DocumentClassName=FSpans[I].Names) and (ClassOptions=FSpans[I].Options);
+      if not Unchanged and (DocumentClassName<>'') then
+        Result:=Result+Declaration('documentclass',DocumentClassName,ClassOptions);
+    end else begin
+      First:=K; Names:=''; Unchanged:=True;
+      while K<Packages.Count do begin
+        if Ordered then begin if Package(K).FSlot<>I then Break; end
+        else if K-First=FSpans[I].Count then Break;
+        if K>First then Names:=Names+',';
+        Names:=Names+Package(K).Name;
+        if Package(K).Options<>FSpans[I].Options then Unchanged:=False;
+        Inc(K);
+      end;
+      Unchanged:=Unchanged and (K-First=FSpans[I].Count) and (Names=FSpans[I].Names);
+      if not Unchanged then for J:=First to K-1 do begin
+        if J>First then Result:=Result+EOL;
+        Result:=Result+Declaration(FSpans[I].Command,Package(J).Name,Package(J).Options);
       end;
     end;
     P:=FSpans[I].Finish;
+    if Unchanged then Result:=Result+Copy(FSource,FSpans[I].Start,P-FSpans[I].Start);
   end;
-  S:=''; while K<Packages.Count do begin S:=S+PackageSource(K)+LineEnding; Inc(K); end;
-  if not HadClass and (DocumentClassName<>'') then Result:=ClassSource+LineEnding+Result;
-  Result:=Result+S+Copy(FSource,P,MaxInt);
+  Result:=Result+Copy(FSource,P,MaxInt);
+  if not HadClass and (DocumentClassName<>'') then
+    Result:=Declaration('documentclass',DocumentClassName,ClassOptions)+EOL+Result;
+  if K>=Packages.Count then Exit;
+  Added:='';
+  for J:=K to Packages.Count-1 do Added:=Added+Declaration('usepackage',Package(J).Name,Package(J).Options)+EOL;
+  InsertSourceLines(Result,PreambleInsertionPoint(Result),Added);
 end;
 function TPreambleModel.PackageIndex(const Name:string):Integer;
 var I:Integer;

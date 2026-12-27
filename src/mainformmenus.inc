@@ -51,12 +51,8 @@ begin
     Move(SourceWrapMenuItem,Group);
   end;
   for I:=FileMenu.Count-1 downto 0 do if Title(FileMenu.Items[I])='Options…' then Move(FileMenu.Items[I],Tools);
-  for I:=ViewMenu.Count-1 downto 0 do if Title(ViewMenu.Items[I])='Appearance and settings…' then ViewMenu.Items[I].Visible:=False;
   Lists:=Find(InsertMenu,'Lists'); if Lists=nil then Lists:=Submenu(InsertMenu,'Lists');
   MoveContents(Find(InsertMenu,'Commands'),Submenu(EditMenu,'Commands'));
-  for I:=InsertMenu.Count-1 downto 0 do if (InsertMenu.Items[I].Hint='@list:itemize') or
-    (InsertMenu.Items[I].Hint='@list:enumerate') or (InsertMenu.Items[I].Hint='@theorem') or
-    (InsertMenu.Items[I].Hint='@theoremtitle') then InsertMenu.Items[I].Visible:=False;
   Group:=Submenu(InsertMenu,'Cross-references'); MoveContents(Find(InsertMenu,'Cross reference'),Group);
   if References<>nil then begin
     for I:=References.Count-1 downto 0 do begin
@@ -76,7 +72,6 @@ begin
     Move(StructuresMenu,MathMenu); Move(TemplatesMenu,MathMenu); Move(SymbolsMenu,MathMenu);
   end;
   Group:=Find(InsertMenu,'Formula layouts'); if Group<>nil then Group.Visible:=False;
-  Group:=Find(InsertMenu,'Equation tools'); if Group<>nil then Move(Group,NavigateMenu);
   if TableMenu<>nil then begin
     Group:=Find(TableMenu,'Rows and columns');
     if Group<>nil then while Group.Count>0 do begin
@@ -95,16 +90,17 @@ begin
   Order('File',0); Order('Edit',1); Order('View',2); Order('Insert',3); Order('Format',4);
   Order('Table',5); Order('Tools',6); Order('Help',AppMenu.Items.Count-1);
   Item:=TMenuItem.Create(Self); Item.Caption:='Find a command…'; Item.ShortCut:=ShortCut(VK_Q,[ssAlt]); Item.OnClick:=@FindCommandClick;
-  EditMenu.Insert(0,Item);
+  Item.Name:='FindCommandMenu'; EditMenu.Insert(0,Item);
   Item:=TMenuItem.Create(Self); Item.Caption:='Collapse ribbon'; Item.ShortCut:=ShortCut(VK_F1,[ssCtrl]); Item.OnClick:=@ToggleRibbon;
   Item.Name:='CollapseRibbonMenu'; ViewMenu.Add(Item);
   Item:=TMenuItem.Create(Self); Item.Caption:='Go to preview position in full source'; Item.OnClick:=@LocateSourceFromPreview; ViewMenu.Add(Item);
   Item:=TMenuItem.Create(Self); Item.Caption:='Show source position in preview'; Item.OnClick:=@LocatePreviewFromSource; ViewMenu.Add(Item);
 end;
 procedure TMainForm.FindCommandClick(Sender:TObject);
-var Form:TCommandSearchForm; Command:TMenuItem;
+var Form:TCommandSearchForm; Command,Group:TMenuItem;
 begin
-  if DeferInput(@FindCommandClick,Sender) then Exit;
+  FinishInput;
+  for Group in [FormulaMenu,FieldMenu,MacrosMenu,TemplatesMenu,EngineMenu] do PopulateSelectorMenu(Group);
   Command:=nil; Form:=TCommandSearchForm.Create(Self);
   try Form.Load(AppMenu); if Form.ShowModal=mrOK then Command:=Form.SelectedCommand;
   finally Form.Free; end;

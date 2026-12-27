@@ -2,20 +2,43 @@ unit TeXFontShapes;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
+type
+  TFontChange=record
+    Series,Forced:Boolean;
+    Value:string;
+  end;
+  TFontChanges=array of TFontChange;
+function MathDesignSize(Points:Double; const Directory:string):Double;
+function LatinModernFamily(const Family:string):string;
 function UnicodeFontShape(const Family,Series,Shape:string; Points:Double; const Directory:string=''):string;
-function MetricFontShape(const Family,Series,Shape:string; Points:Double; const Directory:string=''; const Encoding:string='OT1'):string;
-function MergeFontShape(const Encoding,Family,Series,Current,Requested:string; const Directory:string=''):string;
+function MetricFontShape(const Family,Series,Shape:string; Points:Double; const Directory:string=''; const Encoding:string='OT1'; Effective:PDouble=nil):string;
+procedure SelectFontAxes(const Encoding,Family,Directory:string; var Series,Shape:string; const Changes:array of TFontChange);
 function OT1Unicode(Code:Integer):Integer;
 implementation
-uses Classes, SysUtils, Math, Contnrs, TeXMacros, TeXPackageSources, TeXFontData, BundledTeX;
+uses Classes, SysUtils, Contnrs, StrUtils, TeXMacros, TeXPackageSources, TeXFontData, BundledTeX, TeXDimensions;
 type TShapeDefinitions=class
   Path,Source:string;
   Definitions:TStringList;
   destructor Destroy; override;
 end;
-var DefinitionsCache:TObjectList; ShapeRules,BundledShapes:TStringList; ShapeRuleSource:string;
+var DefinitionsCache:TObjectList; FontRules,BundledShapes:TStringList; RuleSource:string;
 destructor TShapeDefinitions.Destroy;
 begin Definitions.Free; inherited Destroy; end;
+function TableValue(Table:TStringList; const Key:string):string;
+var I:Integer;
+begin
+  Result:=''; Table.Find(Key,I);
+  if (I<Table.Count) and StartsStr(Key,Table[I]) then Result:=Copy(Table[I],Length(Key)+1,MaxInt);
+end;
+function LatinModernFamily(const Family:string):string;
+begin
+  case Family of
+    'cmr':Result:='lmr';
+    'cmss':Result:='lmss';
+    'cmtt':Result:='lmtt';
+    else Result:=Family;
+  end;
+end;
 function FontDefinition(const WantedEncoding,Family,Series,Shape,Directory:string):string;
 var Path,Source,Command,Encoding,FontFamily,FontSeries,FontShape,Name,Expanded:string;
     Entry:TShapeDefinitions; I,P,Q,J:Integer; Registry:TMacroRegistry; Macro:TMacroInfo;
@@ -29,14 +52,20 @@ var Path,Source,Command,Encoding,FontFamily,FontSeries,FontShape,Name,Expanded:s
   end;
 begin
   if BundledShapes=nil then begin
-    BundledShapes:=TStringList.Create; BundledShapes.CaseSensitive:=True; BundledShapes.NameValueSeparator:=#9;
-    Path:=BundledTeXFile('font-shapes.tsv'); if Path<>'' then BundledShapes.LoadFromFile(Path);
+    BundledShapes:=TStringList.Create; BundledShapes.CaseSensitive:=True; BundledShapes.UseLocale:=False;
+    LoadBundledText('font-shapes.tsv',BundledShapes); BundledShapes.Sorted:=True;
   end;
   Name:=LowerCase(WantedEncoding+Family)+'.fd';
-  if not FileExists(IncludeTrailingPathDelimiter(Directory)+Name) then begin
-    Result:=BundledShapes.Values[WantedEncoding+'/'+Family+'/'+Series+'/'+Shape]; if Result<>'' then Exit;
+  Path:=LocalTeXSource(Name,Directory);
+  if Path='' then begin
+    Command:=WantedEncoding+'/'+Family+'/';
+    Result:=TableValue(BundledShapes,Command+Series+'/'+Shape+#9);
+    if Result<>'' then Exit;
+    BundledShapes.Find(Command,I);
+    if (I<BundledShapes.Count) and StartsStr(Command,BundledShapes[I]) then Exit;
+    Path:=ResolveTeXSource(Name,Directory);
   end;
-  Result:=''; Path:=ResolveTeXSource(LowerCase(WantedEncoding+Family)+'.fd',Directory); Source:=ReadTeXSource(Path);
+  Result:=''; Source:=ReadTeXSource(Path);
   if Source='' then Exit;
   for I:=0 to DefinitionsCache.Count-1 do begin
     Entry:=TShapeDefinitions(DefinitionsCache[I]);
@@ -45,15 +74,11 @@ begin
       DefinitionsCache.Delete(I); Break;
     end;
   end;
-  Entry:=TShapeDefinitions.Create; Entry.Path:=Path; Entry.Source:=Source; Entry.Definitions:=TStringList.Create;
+  Entry:=TShapeDefinitions.Create; Entry.Path:=Path; Entry.Source:=Source; Entry.Definitions:=TStringList.Create; Entry.Definitions.CaseSensitive:=True;
   Registry:=TMacroRegistry.Create;
   try
   Registry.ApplyDefinitions(Source); P:=1;
-  while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) then begin P:=Q; Continue; end;
-    Command:=ReadTeXCommand(Source,P);
+  while NextTeXCommand(Source,P,Command) do begin
     if Command='DeclareFontShape' then Declaration(Source,P)
     else begin
       Macro:=Registry.Find(Command);
@@ -68,68 +93,109 @@ begin
   if (Length(Source)>65536) then Entry.Free
   else begin if DefinitionsCache.Count>=16 then DefinitionsCache.Delete(0); DefinitionsCache.Add(Entry); end;
 end;
-function MergeFontShape(const Encoding,Family,Series,Current,Requested:string; const Directory:string):string;
-var Source,Command,FromShape,ToShape,Primary,Alternate,Rule:string; P,Split:Integer;
+procedure LoadFontRules(const Directory:string);
+var Source,Command,FromName,ToName,Primary,Alternate:string; P:Integer;
 begin
-  Source:=ReadTeXSource(ResolveTeXSource('latex.ltx',Directory));
-  if (ShapeRuleSource<>Source) or (ShapeRules.Count=0) then begin
-    ShapeRuleSource:=Source; ShapeRules.Clear; P:=1;
-    if Source='' then begin Rule:=BundledTeXFile('shape-rules.tsv'); if Rule<>'' then ShapeRules.LoadFromFile(Rule); end;
-    while P<=Length(Source) do begin
-      if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      Command:=ReadTeXCommand(Source,P); if Command<>'DeclareFontShapeChangeRule' then Continue;
-      FromShape:=ReadTeXGroup(Source,P,'{','}'); ToShape:=ReadTeXGroup(Source,P,'{','}');
-      Primary:=ReadTeXGroup(Source,P,'{','}'); Alternate:=ReadTeXGroup(Source,P,'{','}');
-      if (FromShape<>'') and (ToShape<>'') then ShapeRules.Values[FromShape+'/'+ToShape]:=Primary+'|'+Alternate;
+  Source:=ReadTeXSource(LocalTeXSource('latex.ltx',Directory));
+  if (RuleSource=Source) and (FontRules.Count>0) then Exit;
+  RuleSource:=Source; FontRules.Sorted:=False; FontRules.Clear;
+  if Source='' then LoadBundledText('font-rules.tsv',FontRules)
+  else begin
+    P:=1;
+    while NextTeXCommand(Source,P,Command) do begin
+      case Command of
+        'DeclareFontShapeChangeRule':Command:='Shape/';
+        'DeclareFontSeriesChangeRule':Command:='Series/';
+        else Continue;
+      end;
+      FromName:=ReadTeXArgument(Source,P); ToName:=ReadTeXArgument(Source,P);
+      Primary:=ReadTeXArgument(Source,P); Alternate:=ReadTeXArgument(Source,P);
+      if (FromName<>'') and (ToName<>'') then FontRules.Values[Command+FromName+'/'+ToName]:=Primary+'|'+Alternate;
     end;
   end;
-  Result:=Requested; Rule:=ShapeRules.Values[Current+'/'+Requested]; Split:=Pos('|',Rule);
-  if Split=0 then Exit;
-  Primary:=Copy(Rule,1,Split-1); Alternate:=Copy(Rule,Split+1,MaxInt);
-  { selectfont first tries the combined shape; merge@font@shape then tries
-    the rule's alternate, and finally the requested shape. }
-  if FontDefinition(Encoding,Family,Series,Primary,Directory)<>'' then Result:=Primary
-  else if (Alternate<>'') and (FontDefinition(Encoding,Family,Series,Alternate,Directory)<>'') then Result:=Alternate;
+  FontRules.Sorted:=True;
 end;
-function SizeDefinition(const Definition:string; Points:Double; out DesignSize:Double):string;
-var Clean,Name,Range:string; P,A,I,Dash:Integer; Ranges:TStringList;
-    Low,High,Distance,Best:Double; Format:TFormatSettings;
-begin
-  Result:=''; DesignSize:=Points; Clean:=''; P:=1;
-  while P<=Length(Definition) do begin
-    if Definition[P]='%' then while (P<=Length(Definition)) and (Definition[P]<>#10) do Inc(P)
-    else begin Clean:=Clean+Definition[P]; Inc(P); end;
-  end;
-  Format:=DefaultFormatSettings; Format.DecimalSeparator:='.'; P:=1; Best:=1e9;
-  Ranges:=TStringList.Create;
-  try
-    while P<=Length(Clean) do begin
-      if Clean[P]<>'<' then begin Inc(P); Continue; end;
-      Ranges.Clear;
-      repeat
-        Inc(P); A:=P; while (P<=Length(Clean)) and (Clean[P]<>'>') do Inc(P);
-        Ranges.Add(Trim(Copy(Clean,A,P-A))); Inc(P); SkipTeXSpace(Clean,P);
-      until Copy(Clean,P,1)<>'<';
-      A:=P; while (P<=Length(Clean)) and (Clean[P]<>'<') do Inc(P);
-      Name:=Trim(Copy(Clean,A,P-A)); if Name='' then Continue;
-      for I:=0 to Ranges.Count-1 do begin
-        Range:=Ranges[I]; Dash:=Pos('-',Range);
-        if Dash>0 then begin
-          Low:=StrToFloatDef(Copy(Range,1,Dash-1),0,Format);
-          High:=StrToFloatDef(Copy(Range,Dash+1,MaxInt),1e9,Format);
-          if (Points>=Low) and (Points<High) then begin DesignSize:=Points; Exit(Name); end;
-        end else begin
-          Low:=StrToFloatDef(Range,-1,Format); if Low<0 then Continue;
-          Distance:=Abs(Points-Low);
-          if Distance<0.001 then begin DesignSize:=Low; Exit(Name); end;
-          if Distance<Best then begin Best:=Distance; Result:=Name; DesignSize:=Low; end;
+
+procedure SelectFontAxes(const Encoding,Family,Directory:string; var Series,Shape:string; const Changes:array of TFontChange);
+var OldShape,OldSeries:string;
+  procedure Apply(Fallback:Boolean);
+  var Change:TFontChange; Key,Rule,Value:string; P:Integer;
+    function Available(const Name:string):Boolean;
+    begin
+      if Change.Series then Result:=((Name=OldSeries) and (Shape=OldShape)) or (FontDefinition(Encoding,Family,Name,Shape,Directory)<>'')
+      else Result:=((Series=OldSeries) and (Name=OldShape)) or (FontDefinition(Encoding,Family,Series,Name,Directory)<>'');
+    end;
+  begin
+    for Change in Changes do begin
+      Value:=Change.Value;
+      if not Change.Forced then begin
+        if Change.Series then Key:='Series/'+Series else Key:='Shape/'+Shape;
+        Rule:=TableValue(FontRules,Key+'/'+Value+#9); P:=Pos('|',Rule);
+        if P>0 then begin
+          Value:=Copy(Rule,1,P-1);
+          if Fallback and not Available(Value) then begin
+            Value:=Copy(Rule,P+1,MaxInt);
+            if (Value='') or not Available(Value) then Value:=Change.Value;
+          end;
         end;
       end;
+      if Change.Series then Series:=Value else Shape:=Value;
     end;
-  finally Ranges.Free; end;
+  end;
+begin
+  if Length(Changes)=0 then Exit;
+  LoadFontRules(Directory);
+  OldSeries:=Series; OldShape:=Shape;
+  if Length(Changes)=1 then begin Apply(True); Exit; end;
+  { NFSS tests the complete request before substituting individual axes. }
+  Apply(False);
+  if FontDefinition(Encoding,Family,Series,Shape,Directory)='' then begin
+    Series:=OldSeries; Shape:=OldShape; Apply(True);
+  end;
 end;
-function ShapeFile(const Encoding,Family,Series,Shape:string; Points:Double; const Directory:string; Depth:Integer):string;
+
+function SizeDefinition(const Definition:string; Points:Double; out DesignSize:Double):string;
+var Clean,Range:string; P,A,Dash:Integer; Match,Closest:Boolean;
+    Low,High,Distance,Best:Double;
+begin
+  Result:=''; DesignSize:=Points; Clean:=Definition;
+  P:=Pos('%',Clean);
+  while P>0 do begin
+    A:=P; while (P<=Length(Clean)) and not (Clean[P] in [#10,#13]) do Inc(P);
+    Delete(Clean,A,P-A); P:=PosEx('%',Clean,A);
+  end;
+  Best:=1e9;
+  P:=Pos('<',Clean);
+  while (P>0) and (P<=Length(Clean)) do begin
+    Match:=False; Closest:=False;
+    repeat
+      Inc(P); A:=P; P:=PosEx('>',Clean,P); if P=0 then Exit;
+      if not Match then begin
+        Range:=Trim(Copy(Clean,A,P-A)); Dash:=Pos('-',Range);
+        if Dash>0 then begin
+          Low:=TeXDecimal(Copy(Range,1,Dash-1),0);
+          High:=TeXDecimal(Copy(Range,Dash+1,MaxInt),1e9);
+          Match:=(Points>=Low) and (Points<High);
+          if Match then DesignSize:=Points;
+        end else begin
+          Low:=TeXDecimal(Range,-1); Distance:=Abs(Points-Low);
+          if (Low>0) and (Distance<Best) then begin
+            Best:=Distance; DesignSize:=Low; Closest:=True; Match:=Distance<0.001;
+          end;
+        end;
+      end;
+      Inc(P); SkipTeXSpace(Clean,P);
+    until (P>Length(Clean)) or (Clean[P]<>'<');
+    A:=P; while (P<=Length(Clean)) and (Clean[P]<>'<') do Inc(P);
+    if Match or Closest then Result:=Trim(Copy(Clean,A,P-A));
+    if Match then Exit;
+  end;
+end;
+function MathDesignSize(Points:Double; const Directory:string):Double;
+begin
+  SizeDefinition(FontDefinition('OT1','cmr','m','n',Directory),Points,Result);
+end;
+function ShapeFile(const Encoding,Family,Series,Shape:string; Points:Double; const Directory:string; Depth:Integer; Effective:PDouble):string;
 var FontFamily,FontSeries,FontShape,Definition,Name,Substitution:string;
     A,Slash:Integer; Format:TFormatSettings; DesignSize:Double;
 begin
@@ -149,6 +215,7 @@ begin
   end;
   if Definition='' then Exit;
   Name:=SizeDefinition(Definition,Points,DesignSize);
+  if Effective<>nil then Effective^:=DesignSize;
   if Encoding='TU' then begin
     A:=Pos('\UnicodeFontFile',Name);
     if A>0 then begin
@@ -162,7 +229,7 @@ begin
     Substitution:=Trim(Copy(Name,A,MaxInt)); Slash:=Pos('/',Substitution);
     if Slash>0 then begin
       FontFamily:=Copy(Substitution,1,Slash-1); Delete(Substitution,1,Slash); Slash:=Pos('/',Substitution);
-      if Slash>0 then Exit(ShapeFile(Encoding,FontFamily,Copy(Substitution,1,Slash-1),Trim(Copy(Substitution,Slash+1,MaxInt)),Points,Directory,Depth+1));
+      if Slash>0 then Exit(ShapeFile(Encoding,FontFamily,Copy(Substitution,1,Slash-1),Trim(Copy(Substitution,Slash+1,MaxInt)),Points,Directory,Depth+1,Effective));
     end;
     Exit;
   end;
@@ -181,9 +248,9 @@ begin
   if (Name<>'') and (Pos('\',Name)=0) and (Pos('*',Name)=0) and (FindTeXFile(Name+'.tfm')<>'') then Result:=Name;
 end;
 function UnicodeFontShape(const Family,Series,Shape:string; Points:Double; const Directory:string):string;
-begin Result:=ShapeFile('TU',Family,Series,Shape,Points,Directory,0); end;
-function MetricFontShape(const Family,Series,Shape:string; Points:Double; const Directory,Encoding:string):string;
-begin Result:=ShapeFile(Encoding,Family,Series,Shape,Points,Directory,0); end;
+begin Result:=ShapeFile('TU',Family,Series,Shape,Points,Directory,0,nil); end;
+function MetricFontShape(const Family,Series,Shape:string; Points:Double; const Directory,Encoding:string; Effective:PDouble):string;
+begin Result:=ShapeFile(Encoding,Family,Series,Shape,Points,Directory,0,Effective); end;
 function OT1Unicode(Code:Integer):Integer;
 const LowSlots:array[0..31] of Integer=($393,$394,$398,$39B,$39E,$3A0,$3A3,$3A5,
   $3A6,$3A8,$3A9,$FB00,$FB01,$FB02,$FB03,$FB04,$131,$237,$60,$B4,$2C7,$2D8,
@@ -199,10 +266,10 @@ begin
 end;
 initialization
   DefinitionsCache:=TObjectList.Create(True);
-  ShapeRules:=TStringList.Create; ShapeRules.CaseSensitive:=True;
-  ShapeRules.NameValueSeparator:=#9;
+  FontRules:=TStringList.Create; FontRules.CaseSensitive:=True;
+  FontRules.NameValueSeparator:=#9; FontRules.UseLocale:=False;
 finalization
   BundledShapes.Free;
-  ShapeRules.Free;
+  FontRules.Free;
   DefinitionsCache.Free;
 end.

@@ -9,16 +9,19 @@ type
   TDiagramOptionContexts=set of TDiagramOptionContext;
   TDiagramOptionInfo=class
     Path,DefaultValue,Choices,Origin,ChildrenRoot,ForwardTo:string;
-    TakesValue,Choice,Family,ValueRequired,ValueForbidden:Boolean;
+    TakesValue,Choice,Family,ValueRequired,ValueForbidden,ChoiceValue,HasDefault,InheritValue:Boolean;
     Contexts:TDiagramOptionContexts;
   end;
   TDiagramOptionCatalog=class
   private
-    FKeys,FSearchRoots,FSetters:TStringList;
+    FKeys:TStringList;
+    procedure ReadIndex(const Origin:string; Lines:TStrings);
     function GetCount:Integer;
     function GetItem(Index:Integer):TDiagramOptionInfo;
     function DefineKey(const Path,Origin:string):TDiagramOptionInfo;
     procedure ReadKeys(const Text,Root,Origin:string);
+  protected
+    FSearchRoots,FSetters:TStringList;
   public
     constructor Create;
     destructor Destroy; override;
@@ -27,6 +30,7 @@ type
     procedure CompleteChoices;
     function Find(const Path:string):TDiagramOptionInfo;
     function Available(Info:TDiagramOptionInfo; const Root:string; Context:TDiagramOptionContext=ocGeneral):Boolean;
+    function FindOptions(const Root:string; Context:TDiagramOptionContext; Dest:TList=nil):Boolean;
     function ChildRoot(const Key,Root:string):string;
     function ChildContext(const Key,Root:string; Parent:TDiagramOptionContext):TDiagramOptionContext;
     property Count:Integer read GetCount;
@@ -36,8 +40,14 @@ function DiagramOptionPath(const Name,Root:string):string;
 function DiagramOptionName(const Path,Root:string):string;
 function DiagramCommandOptions(const Command:string; out Root:string):TDiagramOptionContext;
 function DiagramEnvironmentOptions(const Name:string; out Root:string):TDiagramOptionContext;
+procedure DiagramImports(const Text:string; Files:TStrings);
+function DiagramStamp(const Text:string):string;
 implementation
-uses SysUtils, StrUtils, TeXMacros, TeXPackageSources, TikZModel;
+uses SysUtils, StrUtils, PasZLib, TeXMacros, TeXPackageSources, TikZModel, BundledTeX, TeXColors;
+const
+  DocumentStyles='Document styles';
+  ColorScopes=[ocLineStyle,ocNodeStyle,ocPath,ocPlot,ocPic,ocPicture,ocScope,ocAxis,ocGroupPlot];
+
 function DiagramOptionPath(const Name,Root:string):string;
 begin Result:=Trim(Name); if (Result<>'') and (Result[1]<>'/') then Result:=Root+'/'+Result; end;
 function DiagramOptionName(const Path,Root:string):string;
@@ -86,6 +96,18 @@ begin Result:=TDiagramOptionInfo(FKeys.Objects[Index]); end;
 function TDiagramOptionCatalog.Find(const Path:string):TDiagramOptionInfo;
 var I:Integer;
 begin Result:=nil; if FKeys.Find(Path,I) then Result:=Items[I]; end;
+function OptionLine(const S:string):string;
+var I,J:Integer;
+begin
+  if (Pos(#10,S)=0) and (Pos(#9,S)=0) and (Pos(#13,S)=0) then Exit(S);
+  SetLength(Result,Length(S)); J:=0;
+  for I:=1 to Length(S) do
+    if S[I]>' ' then begin Inc(J); Result[J]:=S[I]; end
+    else if (J>0) and (Result[J]<>' ') then begin Inc(J); Result[J]:=' '; end;
+  if (J>0) and (Result[J]=' ') then Dec(J);
+  SetLength(Result,J);
+end;
+
 function TDiagramOptionCatalog.DefineKey(const Path,Origin:string):TDiagramOptionInfo;
 begin
   Result:=nil;
@@ -93,7 +115,7 @@ begin
     (Pos('{',Path)>0) or (Pos('}',Path)>0) or (Pos(',',Path)>0) or (Pos('=',Path)>0) or (Pos('/.',Path)>0) then Exit;
   if (Copy(Path,1,6)<>'/tikz/') and (Copy(Path,1,10)<>'/pgfplots/') and (Copy(Path,1,5)<>'/pgf/') then Exit;
   Result:=Find(Path);
-  if Result=nil then begin Result:=TDiagramOptionInfo.Create; Result.Path:=Path; Result.TakesValue:=True; FKeys.AddObject(Path,Result); end;
+  if Result=nil then begin Result:=TDiagramOptionInfo.Create; Result.Path:=Path; Result.TakesValue:=True; Result.InheritValue:=True; FKeys.AddObject(Path,Result); end;
   Result.Origin:=Origin;
 end;
 procedure TDiagramOptionCatalog.ReadKeys(const Text,Root,Origin:string);
@@ -112,7 +134,7 @@ begin
       end;
       Continue;
     end;
-    Name:=Trim(Field.Name); P:=Pos('/.',Name);
+    Name:=OptionLine(Trim(Field.Name)); P:=Pos('/.',Name);
     if P>0 then begin Handler:=Trim(Copy(Name,P+2,MaxInt)); Name:=Trim(Copy(Name,1,P-1)); end
     else if Copy(Name,1,1)='.' then begin Handler:=Copy(Name,2,MaxInt); Name:=''; end
     else Continue;
@@ -133,6 +155,8 @@ begin
     Name:=DiagramOptionPath(Name,Base);
     if (Handler='pic') and (Copy(Name,1,6)='/tikz/') then Insert('pics/',Name,7);
     Info:=DefineKey(Name,Origin); if Info=nil then Continue;
+    if (Pos('append ',Handler)<>1) and (Pos('prefix ',Handler)<>1) and (Handler<>'add code') then
+      Info.InheritValue:=False;
     if Handler='is family' then begin Info.Family:=True; Continue; end;
     Info.Family:=False;
     if Handler='value required' then begin Info.ValueRequired:=True; Info.ValueForbidden:=False; Info.TakesValue:=True; Continue; end;
@@ -154,39 +178,40 @@ begin
         else Child:=FSetters.Values[Command];
       end;
       if Child='' then Continue;
+      Q:=P; SkipTeXSpace(Value,Q);
+      if Copy(Value,Q,1)<>'{' then Continue;
+      Inc(Q); SkipTeXSpace(Value,Q);
+      if Copy(Value,Q,1)<>'#' then Continue;
       Arguments:=ReadTeXGroup(Value,P,'{','}');
       if (Trim(Arguments)='#1') and (Child[1]='/') and (Pos('\',Child)=0) then Info.ChildrenRoot:=Child;
     end;
     if (Pos('store in',Handler)>0) or (Handler='expression') then Info.TakesValue:=True;
     if (Handler='initial') or (Handler='default') then begin
       if Handler='initial' then Info.TakesValue:=True;
-      if (Pos('\',Value)=0) and (Pos('#',Value)=0) and (Length(Value)<160) then Info.DefaultValue:=Value;
+      if (Pos('\',Value)=0) and (Pos('#',Value)=0) and (Pos('<<',Value)=0) and (Length(Value)<160) then begin
+        Info.DefaultValue:=OptionLine(Value); Info.HasDefault:=True;
+      end;
     end else if Handler='is choice' then begin Info.Choice:=True; Info.TakesValue:=True; end
-    else if Handler='is if' then begin Info.Choices:='true'+#10+'false'; Info.DefaultValue:='true'; end
+    else if Handler='is if' then begin Info.HasDefault:=True; Info.Choices:='true'+#10+'false'; Info.DefaultValue:='true'; end
     else if (Pos('style',Handler)>0) or (Pos('code',Handler)>0) or (Handler='pic') then begin
-      if (Pos('append ',Handler)=1) or (Pos('prefix ',Handler)=1) or (Handler='add code') then
-        Info.TakesValue:=Info.TakesValue or (Pos('#',Value)>0)
+      if (Pos('append ',Handler)=1) or (Pos('prefix ',Handler)=1) or (Handler='add code') then begin
+        if Pos('#',Value)>0 then begin Info.TakesValue:=True; Info.InheritValue:=False; end;
+      end
       else Info.TakesValue:=Info.ValueRequired or (Pos('#',Value)>0);
     end;
     if Info.ValueForbidden then Info.TakesValue:=False;
   end;
 end;
 procedure TDiagramOptionCatalog.ReadSource(const Text,Origin:string);
-var Clean,Command,Root,Group,Name,Default,Setter:string; P,Start,Q,A:Integer; Info:TDiagramOptionInfo;
+var Clean,Command,Root,Group,Name,Default,Setter:string; P,Q,A:Integer; Info:TDiagramOptionInfo;
 begin
   { Read registration syntax without executing TeX. Values may contain arbitrary
     nested code, so parse balanced groups rather than matching source lines. }
-  Clean:=''; P:=1; Start:=1;
-  while P<=Length(Text) do begin
-    if Text[P]='\' then ReadTeXCommand(Text,P)
-    else if Text[P]='%' then begin
-      Clean:=Clean+Copy(Text,Start,P-Start); while (P<=Length(Text)) and not (Text[P] in [#10,#13]) do Inc(P); Start:=P;
-    end else Inc(P);
-  end;
-  Clean:=Clean+Copy(Text,Start,MaxInt); P:=1;
+  Clean:=StripTeXComments(Text); P:=1;
   while P<=Length(Clean) do begin
     if Clean[P]<>'\' then begin Inc(P); Continue; end;
-    Command:=ReadTeXCommand(Clean,P); Root:='';
+    if (Origin=DocumentStyles) and SkipTeXLiteral(Clean,P) then Continue;
+    A:=P; Command:=ReadTeXCommand(Clean,P); Root:='';
     case Command of
       'def','gdef','newcommand','renewcommand','providecommand':begin
         Q:=P; SkipTeXSpace(Clean,Q); if Copy(Clean,Q,1)='*' then Inc(Q);
@@ -197,6 +222,7 @@ begin
           while (Q<=Length(Clean)) and (Clean[Q]<>'{') do Inc(Q)
         else begin ReadTeXGroup(Clean,Q,'[',']'); ReadTeXGroup(Clean,Q,'[',']'); end;
         Group:=ReadTeXGroup(Clean,Q,'{','}'); A:=1; Setter:=ReadTeXCommand(Group,A);
+        if Origin=DocumentStyles then P:=Q;
         if (Setter='pgfqkeys') or (Setter='pgfqkeysalso') then begin
           Root:=ReadTeXGroup(Group,A,'{','}'); Default:=Trim(ReadTeXGroup(Group,A,'{','}'));
           if (Name<>'') and ((Default='') or (Default='#1')) and (Copy(Root,1,1)='/') and
@@ -207,9 +233,9 @@ begin
       'pgfdeclareshape','definecolor','providecolor','colorlet':begin
         Name:=ReadTeXGroup(Clean,P,'{','}'); if (Name='') or (Find('/tikz/'+Name)<>nil) then Continue;
         Info:=DefineKey('/tikz/'+Name,Origin); if Info=nil then Continue;
-        Info.TakesValue:=False;
+        Info.TakesValue:=False; Info.InheritValue:=False;
         if Command='pgfdeclareshape' then Info.Contexts:=[ocNodeStyle]
-        else Info.Contexts:=[ocLineStyle,ocNodeStyle,ocPath,ocPlot,ocPic,ocPicture,ocScope,ocAxis,ocGroupPlot];
+        else Info.Contexts:=ColorScopes;
         Continue;
       end;
       'tikzset':Root:='/tikz'; 'pgfplotsset':Root:='/pgfplots'; 'pgfset':Root:='/pgf';
@@ -233,7 +259,10 @@ begin
         else if Pos('/.',Name)=0 then ReadKeys(Name+'/.initial={'+Group+'}','',Origin);
         Continue;
       end;
-      else begin Root:=FSetters.Values[Command]; if Root='' then Continue; end;
+      else begin
+        if (Origin=DocumentStyles) and ReadTeXDefinition(Clean,A) then begin P:=A; Continue; end;
+        Root:=FSetters.Values[Command]; if Root='' then Continue;
+      end;
     end;
     Q:=P; SkipTeXSpace(Clean,Q);
     if Copy(Clean,Q,1)='{' then begin Group:=ReadTeXGroup(Clean,P,'{','}'); ReadKeys(Group,Root,Origin); end;
@@ -245,6 +274,7 @@ begin
   for I:=0 to Count-1 do begin
     Info:=Items[I]; if not Info.Choice then Continue; Prefix:=Info.Path+'/'; Info.Choices:=''; FKeys.Find(Prefix,J);
     while (J<Count) and (Copy(Items[J].Path,1,Length(Prefix))=Prefix) do begin
+      Items[J].ChoiceValue:=True;
       Value:=Copy(Items[J].Path,Length(Prefix)+1,MaxInt);
       if Pos('/',Value)=0 then begin if Info.Choices<>'' then Info.Choices:=Info.Choices+#10; Info.Choices:=Info.Choices+Value; end; Inc(J);
     end;
@@ -258,7 +288,7 @@ begin
   end;
 end;
 function TDiagramOptionCatalog.Available(Info:TDiagramOptionInfo; const Root:string; Context:TDiagramOptionContext):Boolean;
-var Path,Parent,Search:string; P:Integer; Owner:TDiagramOptionInfo; SearchRoots:TDiagramOptions; SearchRoot:TDiagramOption;
+var Path,Parent,Search:string; SearchRoots:TDiagramOptions; SearchRoot:TDiagramOption;
   function Relevant:Boolean;
   var Key,Family:string; Drawing,Positioning,Node,Line,Plot,Defaults:Boolean;
   begin
@@ -271,7 +301,7 @@ var Path,Parent,Search:string; P:Integer; Owner:TDiagramOptionInfo; SearchRoots:
       if Context=ocTicks then Result:=Result or (Copy(Key,1,5)='tick ') or (Copy(Key,1,8)='no tick ') or (Key='node style');
       Exit;
     end;
-    if Info.Origin='Document styles' then Exit(True);
+    if Info.Origin=DocumentStyles then Exit(True);
     Drawing:=IndexStr(Key,['draw','fill','color','opacity','draw opacity','fill opacity',
       'line width','line cap','line join','miter limit','dash pattern','dash phase','solid','dashed','dotted',
       'densely dashed','loosely dashed','densely dotted','loosely dotted','dash dot','dash dot dot',
@@ -362,37 +392,45 @@ var Path,Parent,Search:string; P:Integer; Owner:TDiagramOptionInfo; SearchRoots:
     end;
   end;
 begin
-  if (Info=nil) or Info.Family or (Context=ocNoOptions) then Exit(False); Path:=Info.Path; Parent:=Path;
-  repeat
-    P:=LastDelimiter('/',Parent); if P<2 then Break;
-    SetLength(Parent,P-1); Owner:=Find(Parent);
-    { Values of a choice key belong to its value list, not the key list. }
-    if (Owner<>nil) and Owner.Choice then Exit(False);
-  until False;
-  { A nested key family is not a list of keys accepted by its parent command. }
-  Result:=(Copy(Path,1,Length(Root)+1)=Root+'/') and
-    (Pos('/',Copy(Path,Length(Root)+2,MaxInt))=0);
-  if (Context=ocPlot) and (Copy(Path,1,10)='/pgfplots/') then Result:=True;
-  if (Context=ocPic) and (Copy(Path,1,11)='/tikz/pics/') then Result:=True;
-  if (Context=ocGroupPlot) and (Copy(Path,1,16)='/pgfplots/group/') then
-    Result:=Pos('/',Copy(Path,17,MaxInt))=0;
-  { PGFPlots and datavisualization pass unknown drawing keys to TikZ/PGF.
-    Nested families remain in their own editors. }
-  if not Result and (Root='/pgfplots') then
-    Result:=(Copy(Path,1,6)='/tikz/') and (Pos('/',Copy(Path,7,MaxInt))=0);
-  if not Result and ((Root='/tikz') or (Root='/pgfplots')) then
-    Result:=(Copy(Path,1,5)='/pgf/') and (Pos('/',Copy(Path,6,MaxInt))=0);
+  if (Info=nil) or Info.Family or Info.ChoiceValue or (Context=ocNoOptions) then Exit(False);
+  Path:=Info.Path; Parent:=Copy(Path,1,LastDelimiter('/',Path)-1);
+  Result:=(Parent=Root) or
+    ((Context=ocPlot) and (Copy(Path,1,10)='/pgfplots/')) or
+    ((Context=ocPic) and (Copy(Path,1,11)='/tikz/pics/')) or
+    ((Context=ocGroupPlot) and (Parent='/pgfplots/group')) or
+    ((Root='/pgfplots') and (Parent='/tikz')) or
+    (((Root='/tikz') or (Root='/pgfplots')) and (Parent='/pgf'));
   if not Result then begin
     Search:=FSearchRoots.Values[Root];
     if Search<>'' then begin
       SearchRoots:=DiagramOptions(Search);
-      for SearchRoot in SearchRoots do if
-        (Copy(Path,1,Length(SearchRoot.Name)+1)=SearchRoot.Name+'/') and
-        (Pos('/',Copy(Path,Length(SearchRoot.Name)+2,MaxInt))=0) then begin Result:=True; Break; end;
+      for SearchRoot in SearchRoots do if Parent=SearchRoot.Name then begin Result:=True; Break; end;
     end;
   end;
   Result:=Result and Relevant;
 end;
+function TDiagramOptionCatalog.FindOptions(const Root:string; Context:TDiagramOptionContext; Dest:TList):Boolean;
+var I:Integer; Prefix:string;
+begin
+  Result:=False; if Dest<>nil then Dest.Clear;
+  if Context=ocNoOptions then Exit;
+  { Nested keys occupy a contiguous range unless the family also searches
+    other namespaces. With no destination only the first match matters. }
+  I:=0; Prefix:='';
+  if (Root<>'/tikz') and (Root<>'/pgfplots') and not (Context in [ocPic,ocPlot,ocGroupPlot]) and
+     (FSearchRoots.Values[Root]='') then begin
+    Prefix:=Root+'/'; FKeys.Find(Prefix,I);
+  end;
+  while I<Count do begin
+    if (Prefix<>'') and not StartsStr(Prefix,FKeys[I]) then Break;
+    if Available(Items[I],Root,Context) then begin
+      Result:=True; if Dest=nil then Exit;
+      Dest.Add(Items[I]);
+    end;
+    Inc(I);
+  end;
+end;
+
 function TDiagramOptionCatalog.ChildContext(const Key,Root:string; Parent:TDiagramOptionContext):TDiagramOptionContext;
 begin
   Result:=ocGeneral;
@@ -435,72 +473,152 @@ begin
     'preaction','postaction','every to','every plot','mark options','transform canvas'])>=0) then Exit('/tikz');
   Result:=DiagramOptionPath(Key,Root);
 end;
+procedure DiagramImports(const Text:string; Files:TStrings);
+var P,A:Integer; Command,Names,Name,FileName,Prefix,Suffix:string; Parts:TStringList;
+begin
+  { Follow literal imports instead of scanning the entire TeX installation.
+    Definitions and literal examples leave the active libraries unchanged. }
+  P:=1; Parts:=TStringList.Create;
+  try
+    Parts.StrictDelimiter:=True; Parts.Delimiter:=',';
+    while NextTeXCommand(Text,P,Command) do begin
+      if Command='endinput' then Break;
+      Prefix:=''; Suffix:='';
+      case Command of
+        'usetikzlibrary':begin Prefix:='tikzlibrary'; Suffix:='.code.tex'; end;
+        'usepgflibrary':begin Prefix:='pgflibrary'; Suffix:='.code.tex'; end;
+        'usepgfmodule':begin Prefix:='pgfmodule'; Suffix:='.code.tex'; end;
+        'usepgfplotslibrary':begin Prefix:='tikzlibrarypgfplots.'; Suffix:='.code.tex'; end;
+        'usepackage','RequirePackage','RequirePackageWithOptions':begin ReadTeXGroup(Text,P,'[',']'); Suffix:='.sty'; end;
+        'documentclass','LoadClass','LoadClassWithOptions':begin ReadTeXGroup(Text,P,'[',']'); Suffix:='.cls'; end;
+        'input','pgfutil@input':;
+        else Continue;
+      end;
+      SkipTeXSpace(Text,P); if P>Length(Text) then Break;
+      if Text[P]='{' then Names:=ReadTeXGroup(Text,P,'{','}')
+      else if Text[P]='[' then Names:=ReadTeXGroup(Text,P,'[',']')
+      else begin
+        A:=P; while (P<=Length(Text)) and not (Text[P] in [' ',#9,#10,#13,'%', '\','{','}']) do Inc(P);
+        Names:=Copy(Text,A,P-A);
+      end;
+      Parts.DelimitedText:=Names;
+      for Name in Parts do begin
+        FileName:=Trim(Name);
+        if (Prefix='') and (Suffix='') and (ExtractFileExt(FileName)='') then FileName:=FileName+'.tex';
+        if (FileName<>'') and (FileName<>'.tex') and (Pos('\',FileName)=0) and (Pos('#',FileName)=0) then
+          Files.Add(Prefix+FileName+Suffix);
+      end;
+    end;
+  finally Parts.Free; end;
+end;
+
+function DiagramStamp(const Text:string):string;
+begin
+  if Text='' then Exit('');
+  Result:=IntToHex(crc32(0,@Text[1],Length(Text)),8);
+end;
+
+procedure TDiagramOptionCatalog.ReadIndex(const Origin:string; Lines:TStrings);
+var Line,Flags,Name:string; Key:TDiagramOptionInfo; P,I:Integer;
+  function Field:string;
+  var Q:Integer;
+  begin
+    Q:=PosEx(#9,Line,P); if Q=0 then Q:=Length(Line)+1;
+    Result:=Copy(Line,P,Q-P); P:=Q+1;
+  end;
+begin
+  for I:=1 to Lines.Count-1 do begin
+    Line:=Lines[I]; if Line='' then Continue;
+    case Line[1] of
+      '?','=':begin
+        P:=PosEx('=',Line,2); if P=0 then Continue;
+        Name:=Copy(Line,2,P-2);
+        if Line[1]='?' then FSearchRoots.Values[Name]:=Copy(Line,P+1,MaxInt)
+        else FSetters.Values[Name]:=Copy(Line,P+1,MaxInt);
+      end;
+      '/':begin
+        P:=1; Name:=Field; Flags:=Field;
+        if ((Pos('n',Flags)>0) or (Pos('s',Flags)>0)) and (Find(Name)<>nil) then Continue;
+        Key:=DefineKey(Name,Origin); if Key=nil then Continue;
+        Key.Family:=Pos('f',Flags)>0;
+        if Pos('i',Flags)=0 then Key.TakesValue:=Pos('v',Flags)>0;
+        if Pos('r',Flags)>0 then begin Key.ValueRequired:=True; Key.ValueForbidden:=False; end;
+        if Pos('x',Flags)>0 then begin Key.ValueForbidden:=True; Key.ValueRequired:=False; end;
+        if Key.ValueRequired then Key.TakesValue:=True;
+        if Key.ValueForbidden then Key.TakesValue:=False;
+        if Pos('c',Flags)>0 then Key.Choice:=True;
+        if Pos('b',Flags)>0 then Key.Choices:='true'+#10+'false';
+        if Pos('n',Flags)>0 then Key.Contexts:=[ocNodeStyle];
+        if Pos('s',Flags)>0 then Key.Contexts:=ColorScopes;
+        if Pos('d',Flags)>0 then Key.DefaultValue:=Field;
+        if Pos('u',Flags)>0 then Key.ChildrenRoot:=Field;
+        if Pos('w',Flags)>0 then Key.ForwardTo:=Field;
+      end;
+    end;
+  end;
+end;
+
 procedure TDiagramOptionCatalog.LoadInstalled(const Context:string; const Directory:string);
 var Visited:TStringList; ReadBytes:Integer;
-  procedure Scan(const Text,Origin,Base:string; Depth:Integer); forward;
-  procedure Import(const Name,Base:string; Depth:Integer);
-  var Path,Text:string;
+  procedure ColorKeys;
+  var Palette:TTeXPalette; Names:TStringList; Key,Path:string; Info:TDiagramOptionInfo;
   begin
-    if (Depth>24) or (Visited.Count>=192) or (ReadBytes>8*1024*1024) or
-      (Name='') or (Pos('\',Name)>0) or (Pos('#',Name)>0) then Exit;
-    Path:=ResolveTeXSource(Name,Base);
-    if (Path='') or (Visited.IndexOf(Path)>=0) then Exit; Visited.Add(Path);
-    { Browsing options must not evict the renderer's package sources. }
-    Text:=ReadTeXSource(Path,False,False); Inc(ReadBytes,Length(Text));
-    Scan(Text,ExtractFileName(Path),ExtractFileDir(Path),Depth+1);
-  end;
-  procedure Scan(const Text,Origin,Base:string; Depth:Integer);
-  var P,Q,A:Integer; Command,Names,Name,FileName,Prefix,Suffix:string; Parts:TStringList;
-  begin
-    { Follow literal imports instead of scanning the entire TeX installation.
-      Definitions and examples must not activate libraries that were not loaded. }
-    P:=1; Parts:=TStringList.Create;
+    Palette:=DocumentPalette(Context); Names:=TStringList.Create;
     try
-      Parts.StrictDelimiter:=True; Parts.Delimiter:=',';
-      while P<=Length(Text) do begin
-        SkipTeXSpace(Text,P); if P>Length(Text) then Break;
-        if Text[P]<>'\' then begin Inc(P); Continue; end;
-        Q:=P;
-        if ReadTeXDefinition(Text,Q) or SkipTeXLiteral(Text,Q) then begin P:=Q; Continue; end;
-        Command:=ReadTeXCommand(Text,P); if Command='endinput' then Break;
-        Prefix:=''; Suffix:='';
-        case Command of
-          'usetikzlibrary':begin Prefix:='tikzlibrary'; Suffix:='.code.tex'; end;
-          'usepgflibrary':begin Prefix:='pgflibrary'; Suffix:='.code.tex'; end;
-          'usepgfmodule':begin Prefix:='pgfmodule'; Suffix:='.code.tex'; end;
-          'usepgfplotslibrary':begin Prefix:='tikzlibrarypgfplots.'; Suffix:='.code.tex'; end;
-          'usepackage','RequirePackage','RequirePackageWithOptions':begin ReadTeXGroup(Text,P,'[',']'); Suffix:='.sty'; end;
-          'documentclass','LoadClass','LoadClassWithOptions':begin ReadTeXGroup(Text,P,'[',']'); Suffix:='.cls'; end;
-          'input','pgfutil@input':;
-          else Continue;
-        end;
-        SkipTeXSpace(Text,P); if P>Length(Text) then Break;
-        if Text[P]='{' then Names:=ReadTeXGroup(Text,P,'{','}')
-        else if Text[P]='[' then Names:=ReadTeXGroup(Text,P,'[',']')
-        else begin
-          A:=P; while (P<=Length(Text)) and not (Text[P] in [' ',#9,#10,#13,'%', '\','{','}']) do Inc(P);
-          Names:=Copy(Text,A,P-A);
-        end;
-        Parts.DelimitedText:=Names;
-        for Name in Parts do begin
-          FileName:=Trim(Name);
-          if (Prefix='') and (Suffix='') and (ExtractFileExt(FileName)='') then FileName:=FileName+'.tex';
-          if (Command='usetikzlibrary') and (ResolveTeXSource(Prefix+FileName+Suffix,Base)='') then
-            Import('pgflibrary'+FileName+Suffix,Base,Depth)
-          else if (Command='usepgfplotslibrary') and (ResolveTeXSource(Prefix+FileName+Suffix,Base)='') then
-            Import('pgflibrarypgfplots.'+FileName+Suffix,Base,Depth)
-          else Import(Prefix+FileName+Suffix,Base,Depth);
-        end;
+      Palette.ListNames(Names);
+      for Key in Names do begin
+        Path:='/tikz/'+Key; if Find(Path)<>nil then Continue;
+        Info:=DefineKey(Path,'xcolor');
+        if Info<>nil then begin Info.Contexts:=ColorScopes; Info.TakesValue:=False; Info.InheritValue:=False; end;
       end;
-    finally Parts.Free; end;
-    ReadSource(Text,Origin);
+    finally Names.Free; end;
+  end;
+  procedure Scan(const Text,Origin,Base:string; Depth:Integer; Index:TStrings); forward;
+  function Import(const Name,Base:string; Depth:Integer):Boolean;
+  var Path,FileName,Text,ID:string; Index:TStringList;
+  begin
+    Result:=True;
+    if (Depth>24) or (Visited.Count>=192) or (ReadBytes>8*1024*1024) then Exit;
+    Path:=ResolveTeXSource(Name,Base); FileName:=ExtractFileName(Name);
+    ID:=Path; if Path='' then ID:='keys/'+Name;
+    if Visited.IndexOf(ID)>=0 then Exit;
+    Index:=TStringList.Create;
+    try
+      { Use the compact declarations offline or for an identical package.
+        A local or updated library always supplies its own definitions. }
+      if Path='' then begin
+        if (FileName<>Name) or not LoadBundledText(ID,Index) then Exit(False);
+        Text:='';
+      end else begin
+        Text:=ReadTeXSource(Path,False,False); Inc(ReadBytes,Length(Text));
+        if LoadBundledText('keys/'+FileName,Index) and (Index.Count>0) and
+          (Index[0]<>DiagramStamp(Text)) then Index.Clear;
+      end;
+      Visited.Add(ID); Scan(Text,FileName,ExtractFileDir(Path),Depth+1,Index);
+    finally Index.Free; end;
+  end;
+  procedure Scan(const Text,Origin,Base:string; Depth:Integer; Index:TStrings);
+  var FileName:string; Files:TStringList; I:Integer;
+  begin
+    Files:=TStringList.Create;
+    try
+      if (Index=nil) or (Index.Count=0) then DiagramImports(Text,Files)
+      else for I:=1 to Index.Count-1 do begin
+        if Copy(Index[I],1,1)<>'+' then Break;
+        Files.Add(Copy(Index[I],2,MaxInt));
+      end;
+      for FileName in Files do
+        if not Import(FileName,Base,Depth) and (Copy(FileName,1,11)='tikzlibrary') then
+          Import('pgflibrary'+Copy(FileName,12,MaxInt),Base,Depth);
+    finally Files.Free; end;
+    if (Index=nil) or (Index.Count=0) then ReadSource(Text,Origin) else ReadIndex(Origin,Index);
   end;
 begin
   FKeys.Clear; FSearchRoots.Clear; FSetters.Clear; Visited:=TStringList.Create; ReadBytes:=0;
   Visited.Sorted:=True; Visited.CaseSensitive:=True; Visited.UseLocale:=False;
   try
-    Scan(Context,'Document styles',Directory,0);
-    CompleteChoices;
+    Scan(Context,DocumentStyles,Directory,0,nil);
+    ColorKeys; CompleteChoices;
   finally Visited.Free; end;
 end;
 end.

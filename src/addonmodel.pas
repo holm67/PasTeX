@@ -139,21 +139,25 @@ begin
   if ExtractFileDir(A.ManifestPath)=AddonsDirectory then SysUtils.DeleteFile(A.ManifestPath);
 end;
 procedure TEditorAddons.InstallFile(const FileName:string);
-var A:TEditorAddon; Input,Output:TFileStream; Destination,ID:string;
+var A:TEditorAddon; Input:TFileStream; Stage:TStagedFile; Destination,ID:string;
 begin
   A:=TEditorAddon.Create;
   try A.LoadLibraryFile(FileName); ID:=A.ID; finally A.Free; end;
   ForceDirectories(AddonsDirectory); Destination:=IncludeTrailingPathDelimiter(AddonsDirectory)+'pastex-'+ID+PluginExtension;
   if ExpandFileName(FileName)<>ExpandFileName(Destination) then begin
-    A:=Find(ID); if A<>nil then A.Unload;
     Input:=TFileStream.Create(FileName,fmOpenRead or fmShareDenyWrite);
-    try Output:=TFileStream.Create(Destination,fmCreate); try Output.CopyFrom(Input,0); finally Output.Free; end; finally Input.Free; end;
+    try Stage:=TStagedFile.Create(Destination,Input); finally Input.Free; end;
+    try
+      A:=Find(ID); if A<>nil then A.Unload;
+      Stage.Commit;
+    finally Stage.Free; end;
   end;
   Load; A:=Find(ID); if A<>nil then begin A.Installed:=True; A.Enabled:=True; end; Save;
 end;
 procedure TEditorAddons.Load;
-var Directories,Lines:TStringList; Directory,Ancestor:string; Search:TSearchRec; A,Previous:TEditorAddon; I:Integer; Data:TJSONData; Item:TJSONObject;
+var Lines:TStringList; Directory,Parent,Path:string; A:TEditorAddon; I:Integer; Data:TJSONData; Item:TJSONObject;
   procedure ReadDirectory(const Path:string);
+  var Search:TSearchRec; A,Previous:TEditorAddon;
   begin
     if FindFirst(IncludeTrailingPathDelimiter(Path)+'pastex-*'+PluginExtension,faAnyFile,Search)<>0 then Exit;
     try repeat
@@ -164,48 +168,62 @@ var Directories,Lines:TStringList; Directory,Ancestor:string; Search:TSearchRec;
       A.Free;
     until FindNext(Search)<>0; finally SysUtils.FindClose(Search); end;
   end;
+  procedure ReadExtensions(const Base:string);
+  var Folder:string;
+  begin
+    Folder:=IncludeTrailingPathDelimiter(Base)+'extensions';
+    ReadDirectory(Folder);
+    ReadDirectory(Folder+DirectorySeparator+PluginTarget);
+  end;
 begin
-  Clear; Warning:=''; OwnsObjects:=True; Directories:=TStringList.Create; Lines:=TStringList.Create; Data:=nil;
+  Clear; Warning:=''; OwnsObjects:=True;
+  if ExtensionsDisabled then Exit;
+  { Development builds share bin/extensions. Portable builds use only
+    their adjacent extensions and the user's installation directory. }
+  Directory:=ExtractFileDir(ExpandFileName(ParamStr(0)));
+  Parent:=ExtractFileDir(Directory);
+  if (ExtractFileName(Parent)='release') or (ExtractFileName(Parent)='.checks') then
+    Parent:=ExtractFileDir(Parent);
+  if (ExtractFileName(Parent)='bin') and
+     FileExists(IncludeTrailingPathDelimiter(ExtractFileDir(Parent))+'pastex.lpi') then ReadExtensions(Parent);
+  ReadExtensions(Directory);
+  ReadDirectory(AddonsDirectory);
+  Path:=IncludeTrailingPathDelimiter(GetAppConfigDir(False))+'extensions.json';
+  Lines:=TStringList.Create; Data:=nil;
   try
-    if ExtensionsDisabled then Exit;
-    Ancestor:=ExcludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(ParamStr(0))));
-    for I:=0 to 4 do begin
-      Directory:=IncludeTrailingPathDelimiter(Ancestor)+'extensions'; Directories.Add(Directory+DirectorySeparator+PluginTarget); Directories.Add(Directory);
-      Directory:=ExtractFileDir(Ancestor); if Directory=Ancestor then Break; Ancestor:=Directory;
-    end;
-    for I:=Directories.Count-1 downto 0 do ReadDirectory(Directories[I]);
-    ReadDirectory(AddonsDirectory);
-    EnterCriticalSection(StateLock);
-    try if FileExists(IncludeTrailingPathDelimiter(GetAppConfigDir(False))+'extensions.json') then begin
-      Lines.LoadFromFile(IncludeTrailingPathDelimiter(GetAppConfigDir(False))+'extensions.json'); Data:=ParseJSONUTF8(Lines.Text);
+    try
+      EnterCriticalSection(StateLock);
+      try
+        if not FileExists(Path) then Exit;
+        Lines.LoadFromFile(Path);
+      finally LeaveCriticalSection(StateLock); end;
+      Data:=ParseJSONUTF8(Lines.Text);
       if Data is TJSONArray then for I:=0 to Data.Count-1 do if Data.Items[I] is TJSONObject then begin
         Item:=TJSONObject(Data.Items[I]); A:=Find(Item.Get('id','')); if A=nil then Continue;
         A.Enabled:=Item.Get('enabled',A.Enabled); A.Installed:=Item.Get('installed',A.Installed); A.Executable:=Item.Get('executable',A.Executable);
       end;
-    end;
     except on E:Exception do Warning:=Warning+'Plug-in settings could not be read: '+E.Message+LineEnding; end;
-    LeaveCriticalSection(StateLock);
+  finally
+    Data.Free; Lines.Free;
     for I:=0 to Count-1 do begin A:=TEditorAddon(Items[I]); if not A.Installed or not A.Enabled then A.Unload; end;
-  finally Data.Free; Lines.Free; Directories.Free; end;
+  end;
 end;
 procedure TEditorAddons.Save;
-var Entries:TJSONArray; I:Integer; A:TEditorAddon; Lines:TStringList; Path,Temporary:string;
+var Entries:TJSONArray; I:Integer; A:TEditorAddon; Path:string;
 begin
-  Entries:=TJSONArray.Create; Lines:=TStringList.Create;
+  Entries:=TJSONArray.Create;
   try
     for I:=0 to Count-1 do begin A:=TEditorAddon(Items[I]);
       Entries.Add(TJSONObject.Create(['id',A.ID,'enabled',A.Enabled,'installed',A.Installed,'executable',A.Executable]));
     end;
-    ForceDirectories(GetAppConfigDir(False)); Lines.Text:=Entries.FormatJSON;
-    Path:=IncludeTrailingPathDelimiter(GetAppConfigDir(False))+'extensions.json'; Temporary:=Path+'.'+IntToStr(GetProcessID)+'.new';
+    ForceDirectories(GetAppConfigDir(False));
+    Path:=IncludeTrailingPathDelimiter(GetAppConfigDir(False))+'extensions.json';
     EnterCriticalSection(StateLock);
     try
-      Lines.SaveToFile(Temporary);
-      { Readers, including compiler workers, must see a complete JSON file. }
-      if not ReplaceFileAtomically(Temporary,Path) then RaiseLastOSError;
+      SaveTextFile(Path,Entries.FormatJSON+LineEnding,False);
       InterlockedIncrement(SyntaxRevision);
-    finally SysUtils.DeleteFile(Temporary); LeaveCriticalSection(StateLock); end;
-  finally Lines.Free; Entries.Free; end;
+    finally LeaveCriticalSection(StateLock); end;
+  finally Entries.Free; end;
 end;
 function ExtensionCompileSteps:TJSONArray;
 var Catalog:TEditorAddons; A:TEditorAddon; I:Integer; Ini:TIniFile; Hook,Setup,Values:TJSONObject; Path:string;

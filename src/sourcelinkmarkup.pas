@@ -8,7 +8,6 @@ type
   private
     FEditor:TSynEdit;
     FTimer:TTimer;
-    FLastSource:string;
     FLastOffset:Integer;
     FFirst,FLast:Integer;
     procedure MouseMove(Sender:TObject; Shift:TShiftState; X,Y:Integer);
@@ -25,8 +24,17 @@ type
     property LinkLast:Integer read FLast;
   end;
 procedure EnableSourceLinks(Editor:TSynEdit);
+function SourceLinkOffset(Editor:TSynEdit; X,Y:Integer):Integer;
 implementation
-uses LCLType, Forms, TeXProject, SourceRanges;
+uses LCLType, Forms, TeXProject, SourceRanges, SynEditTypes;
+function SourceLinkOffset(Editor:TSynEdit; X,Y:Integer):Integer;
+var P:TPoint;
+begin
+  { SynEdit normally clamps clicks on the last partly visible row to
+    the previous line. Hover and Ctrl-click both need the row under the pointer. }
+  P:=Editor.PixelsToRowColumn(Point(X,Y),[scmLimitToLines,scmIncludePartVisible]);
+  Result:=EditorPointOffset(Editor,Editor.PhysicalToLogicalPos(P));
+end;
 constructor TSourceLinkMarkup.Create(Editor:TSynEdit);
 begin
   inherited Create(Editor); FEditor:=Editor; FFirst:=-1; FLast:=-1; FLastOffset:=-1;
@@ -43,13 +51,14 @@ end;
 procedure TSourceLinkMarkup.UpdateLink(Offset:Integer; CtrlPressed:Boolean);
 var First,Last:Integer; Source,Target:string; Ranges:TSourceRanges;
 begin
+  if not CtrlPressed then Offset:=-1;
+  if Offset=FLastOffset then Exit;
+  FLastOffset:=Offset;
   First:=-1; Last:=-1; Source:='';
-  if CtrlPressed then begin
+  if Offset>=0 then begin
     Source:=FEditor.Text;
-    if (Offset=FLastOffset) and (Source=FLastSource) then begin First:=FFirst; Last:=FLast; end
-    else if not LinkedTeXInputRange(Source,Offset,First,Last) then TeXHyperlinkAt(Source,Offset,Target,First,Last);
+    if not LinkedTeXInputRange(Source,Offset,First,Last) then TeXHyperlinkAt(Source,Offset,Target,First,Last);
   end;
-  FLastOffset:=Offset; if not CtrlPressed then FLastOffset:=-1; FLastSource:=Source;
   if (First=FFirst) and (Last=FLast) then Exit;
   FFirst:=First; FLast:=Last; Ranges:=nil;
   if First>=0 then begin SetLength(Ranges,1); Ranges[0].Start:=First; Ranges[0].Finish:=Last; end;
@@ -58,12 +67,10 @@ begin
   if First>=0 then FEditor.Cursor:=crHandPoint else FEditor.Cursor:=crIBeam;
 end;
 procedure TSourceLinkMarkup.MouseMove(Sender:TObject; Shift:TShiftState; X,Y:Integer);
-var P:TPoint;
 begin
   FTimer.Enabled:=True;
   if not (ssCtrl in Shift) then begin UpdateLink(-1,False); Exit; end;
-  P:=FEditor.PixelsToLogicalPos(Point(X,Y));
-  UpdateLink(Length(FEditor.TextBetweenPoints[Point(1,1),P]),True);
+  UpdateLink(SourceLinkOffset(FEditor,X,Y),True);
 end;
 procedure TSourceLinkMarkup.MouseLeave(Sender:TObject);
 begin FTimer.Enabled:=False; UpdateLink(-1,False); end;
@@ -80,7 +87,7 @@ begin
   MouseMove(nil,GetKeyShiftState,P.X,P.Y);
 end;
 procedure TSourceLinkMarkup.DoTextChanged(StartLine,EndLine,CountDiff:Integer);
-begin FLastOffset:=-1; UpdateLink(-1,False); inherited DoTextChanged(StartLine,EndLine,CountDiff); end;
+begin UpdateLink(-1,False); inherited DoTextChanged(StartLine,EndLine,CountDiff); end;
 procedure EnableSourceLinks(Editor:TSynEdit);
 begin Editor.MarkupManager.AddMarkUp(TSourceLinkMarkup.Create(Editor)); end;
 end.

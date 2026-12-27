@@ -9,17 +9,14 @@ type TEnvironmentRange=record Name:string; Start,OpenEnd,CloseStart,Finish:Integ
 procedure MatchEnvironmentSelection(const Source:string; var A,B:Integer);
 var Stack,Ranges:array of TEnvironmentRange; P,Q,L,N,I,OldA,OldB:Integer; Cmd,Name,Closing:string; Range:TEnvironmentRange;
 begin
-  if A>=B then Exit; P:=1; Stack:=nil; Ranges:=nil;
+  if (A>=B) or (Pos('\begin',Source)=0) or (Pos('\end',Source)=0) then Exit;
+  P:=1; Stack:=nil; Ranges:=nil;
   while P<=Length(Source) do begin
     if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
     if Source[P]<>'\' then begin Inc(P); Continue; end;
     Q:=P; if ReadTeXDefinition(Source,Q) then begin P:=Q; Continue; end;
-    L:=P-1; Cmd:=ReadTeXCommand(Source,P);
-    if Cmd='verb' then begin
-      if Copy(Source,P,1)='*' then Inc(P);
-      if P<=Length(Source) then begin Closing:=Source[P]; Inc(P); while (P<=Length(Source)) and (Source[P]<>Closing) do Inc(P); if P<=Length(Source) then Inc(P); end;
-      Continue;
-    end;
+    L:=P-1; Cmd:=ReadBodyCommand(Source,P);
+    if ReadInlineLiteral(Source,Cmd,P,Q,N) then Continue;
     if (Cmd<>'begin') and (Cmd<>'end') then Continue;
     Name:=ReadTeXGroup(Source,P,'{','}'); if Name='' then Continue;
     if Cmd='begin' then begin

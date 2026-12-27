@@ -1,6 +1,64 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
+procedure DraftLine(Lines:TDraftBox; X1,Y1,X2,Y2:Double);
+var K:Integer;
+begin
+  K:=Length(Lines.Lines); SetLength(Lines.Lines,K+1);
+  Lines.Lines[K].A:=Point(Round(X1),Round(Y1)); Lines.Lines[K].B:=Point(Round(X2),Round(Y2));
+  Lines.Lines[K].Width:=Max(1,Round(Lines.TextEm));
+end;
+procedure ArrowTip(Parent,Lines:TDraftBox; Scale,X,Y,VX,VY:Double; const Kind:string);
+var L,UX,UY:Double; Contours:TArrowContours; Contour:TArrowContour; Tip:TDraftBox; K:Integer;
+begin
+  L:=Hypot(VX,VY); if L<0.001 then Exit; UX:=VX/L; UY:=VY/L;
+  if (Kind='xy to') or (Kind='xy double to') then begin
+    { xyd.mf encodes 16 slope steps per octant, rather than equal angles. }
+    if Abs(VX)>=Abs(VY) then begin UX:=Sign(VX); UY:=Floor(16*VY/Abs(VX)+0.5)/16; end
+    else begin UY:=Sign(VY); UX:=Floor(16*VX/Abs(VY)+0.5)/16; end;
+    L:=Hypot(UX,UY); UX:=UX/L; UY:=UY/L;
+  end;
+  Contours:=ArrowContours(Kind,Lines.TextEm,Scale);
+  for Contour in Contours do begin
+    Tip:=TDraftBox.Create; Tip.Shape:=23; Tip.Color:=Lines.Color; Tip.TextEm:=Lines.TextEm;
+    if Contour.Filled then Tip.FillColor:=Tip.Color;
+    SetLength(Tip.Lines,Length(Contour.Points));
+    for K:=0 to High(Contour.Points) do begin
+      Tip.Lines[K].A:=Point(Round(X+Contour.Points[K].X*UX-Contour.Points[K].Y*UY),
+        Round(Y+Contour.Points[K].X*UY+Contour.Points[K].Y*UX));
+      Tip.Lines[K].Width:=Max(1,Round(Lines.TextEm));
+    end;
+    Parent.Children.Insert(0,Tip);
+  end;
+end;
+procedure MathArrow(Lines:TDraftBox; Name:string; Em:Double);
+var Mid,Gap:Integer; Scale:Double;
+  procedure Shaft(const Kind:string; Y:Integer);
+  var Style:TCommutativeStyle; A,B:Double;
+  begin
+    Style:=CommutativeStyle('',Kind);
+    A:=ArrowShaftInset(Style.StartTip,Lines.TextEm,Scale);
+    B:=Lines.W-1-ArrowShaftInset(Style.EndTip,Lines.TextEm,Scale);
+    if Style.DoubleLine then begin
+      DraftLine(Lines,A,Y-Gap,B,Y-Gap); DraftLine(Lines,A,Y+Gap,B,Y+Gap);
+    end else DraftLine(Lines,A,Y,B,Y);
+    ArrowTip(Lines,Lines,Scale,0,Y,-1,0,Style.StartTip);
+    ArrowTip(Lines,Lines,Scale,Lines.W-1,Y,1,0,Style.EndTip);
+  end;
+begin
+  Scale:=Em/10; Mid:=Max(3,Round(Em*0.25)); Gap:=Max(1,Round(Em*0.09));
+  Lines.Shape:=9; Lines.TextEm:=0.4*Scale;
+  Lines.H:=Mid*2; Lines.Baseline:=Mid+Round(Em*0.25);
+  if Copy(Name,1,1)='x' then Delete(Name,1,1)
+  else if Copy(Name,1,4)='over' then Delete(Name,1,4)
+  else if Copy(Name,1,5)='under' then Delete(Name,1,5);
+  if Copy(Name,1,4)='long' then Delete(Name,1,4)
+  else if Copy(Name,1,4)='Long' then begin Delete(Name,1,4); Name[1]:=UpCase(Name[1]); end;
+  case Name of
+    'rightleftharpoons':begin Shaft('rightharpoonup',Mid-Gap); Shaft('leftharpoondown',Mid+Gap); end;
+    'leftrightharpoons':begin Shaft('leftharpoonup',Mid-Gap); Shaft('rightharpoondown',Mid+Gap); end;
+    else Shaft(Name,Mid);
+  end;
+end;
 function TParagraphDraft.DiagramBox(Node:TMathNode; Size,Width:Integer):TDraftBox;
-const Colors:array[0..8] of string=('red','blue','green','orange','purple','gray','cyan','magenta','brown');
 type TNumbers=array of Integer;
      TBoxes=array of TDraftBox;
      TCellBounds=array of TRect;
@@ -12,37 +70,7 @@ var Model:TCommutativeDiagram; Boxes:TBoxes; Cells:TCellBounds;
     RawSX,RawSY,RawEX,RawEY,PathFirst,PathLast,ShaftFirst,ShaftLast:Double;
     Arrow:TCommutativeArrow; SourceRect,TargetRect:TRect;
     OldDisplay,Controls,Cubic:Boolean; Style:TCommutativeStyle;
-    Options,ColorName:string;
-  procedure AddLine(X1,Y1,X2,Y2:Double);
-  var K:Integer;
-  begin
-    K:=Length(Lines.Lines); SetLength(Lines.Lines,K+1);
-    Lines.Lines[K].A:=Point(Round(X1),Round(Y1)); Lines.Lines[K].B:=Point(Round(X2),Round(Y2));
-    Lines.Lines[K].Width:=Max(1,Round(LineWidth));
-  end;
-  procedure ArrowTip(X,Y,VX,VY:Double; const Kind:string);
-  var L,UX,UY:Double; Contours:TArrowContours; Contour:TArrowContour; Tip:TDraftBox; K:Integer;
-  begin
-    L:=Hypot(VX,VY); if L<0.001 then Exit; UX:=VX/L; UY:=VY/L;
-    if (Kind='xy to') or (Kind='xy double to') then begin
-      { xyd.mf encodes 16 slope steps per octant, rather than equal angles. }
-      if Abs(VX)>=Abs(VY) then begin UX:=Sign(VX); UY:=Floor(16*VY/Abs(VX)+0.5)/16; end
-      else begin UY:=Sign(VY); UX:=Floor(16*VX/Abs(VY)+0.5)/16; end;
-      L:=Hypot(UX,UY); UX:=UX/L; UY:=UY/L;
-    end;
-    Contours:=ArrowContours(Kind,LineWidth,Em/MathFontPoints(0));
-    for Contour in Contours do begin
-      Tip:=TDraftBox.Create; Tip.Shape:=23; Tip.Color:=Lines.Color; Tip.TextEm:=LineWidth;
-      if Contour.Filled then Tip.FillColor:=Tip.Color;
-      SetLength(Tip.Lines,Length(Contour.Points));
-      for K:=0 to High(Contour.Points) do begin
-        Tip.Lines[K].A:=Point(Round(X+Contour.Points[K].X*UX-Contour.Points[K].Y*UY),
-          Round(Y+Contour.Points[K].X*UY+Contour.Points[K].Y*UX));
-        Tip.Lines[K].Width:=Max(1,Round(LineWidth));
-      end;
-      Result.Children.Insert(0,Tip);
-    end;
-  end;
+    Options,ColorName:string; ColorKey:TDiagramOption; ArrowColor:LongInt;
   procedure CurvePoint(Position:Double; out X,Y:Double);
   var U:Double;
   begin
@@ -137,13 +165,13 @@ begin
     SetLength(RowAbove,Model.Rows); SetLength(RowBelow,Model.Rows); SetLength(RowY,Model.Rows); SetLength(RowGaps,Model.Rows);
     for I:=0 to Model.Columns-1 do begin ColumnWidths[I]:=Round(Em*0.7); ColumnGaps[I]:=Round(Em*Model.ColumnGap); end;
     for I:=0 to Model.Rows-1 do begin RowAbove[I]:=Round(Em*0.7); RowBelow[I]:=Round(Em*0.2); RowGaps[I]:=Round(Em*Model.RowGap); end;
-    OldDisplay:=FDisplayMath; OldLevel:=FMathLevel; OldBase:=FMathBaseSize;
-    FDisplayMath:=False; FMathLevel:=0; FMathBaseSize:=Size;
+    OldDisplay:=FDisplayMath; OldLevel:=FMathSize.Level; OldBase:=FMathBaseSize;
+    FDisplayMath:=False; FMathSize.Level:=0; FMathBaseSize:=Size;
     try
       for I:=0 to Node.Children.Count-1 do begin
         N:=TMathNode(Node.Children[I]); if (N.Kind<>mkFormula) or (N.DiagramField<0) or (N.DiagramField>=Length(Boxes)) then Continue;
         Index:=N.DiagramField; Field:=Model.Fields[Index]; J:=Size;
-        if Field.Kind=cfLabel then begin FMathLevel:=1; J:=MathFontSize(1); end else FMathLevel:=0;
+        if Field.Kind=cfLabel then begin FMathSize.Level:=1; J:=MathFontSize(1); end else FMathSize.Level:=0;
         B:=MathBox(TMathNode(N.Children[0]),J); B.ID:=N.ID; Boxes[Index]:=B;
         R:=Field.Row; C:=Field.Col; K:=R*Model.Columns+C;
         if Field.Kind=cfCell then begin
@@ -152,7 +180,7 @@ begin
           RowAbove[R]:=Max(RowAbove[R],CellAbove[K]+Round(PadY)); RowBelow[R]:=Max(RowBelow[R],CellBelow[K]+Round(PadY));
         end;
       end;
-    finally FDisplayMath:=OldDisplay; FMathLevel:=OldLevel; FMathBaseSize:=OldBase; end;
+    finally FDisplayMath:=OldDisplay; FMathSize.Level:=OldLevel; FMathBaseSize:=OldBase; end;
     Start:=4;
     Gap:=4;
     for C:=0 to Model.Columns-1 do begin ColumnX[C]:=Gap; Inc(Gap,ColumnWidths[C]+ColumnGaps[C]); end;
@@ -210,8 +238,11 @@ begin
       PX:=BoundaryParameter(SourceRect,False); PY:=BoundaryParameter(TargetRect,True);
       PathFirst:=PX; PathLast:=Max(PX,PY); CurvePoint(0,SX,SY); CurvePoint(1,EX,EY);
       Lines:=TDraftBox.Create; Lines.Shape:=9; Lines.Color:=clBlack;
-      for ColorName in Colors do
-        if Pos(ColorName,Options)>0 then Lines.Color:=NamedColor(ColorName);
+      for ColorKey in DiagramOptions(Options) do begin
+        ColorName:=ColorKey.Name;
+        if (ColorName='color') or (ColorName='draw') then ColorName:=ColorKey.Value;
+        if DocumentPalette(HeadingContext).TryColor(ColorName,ArrowColor) then Lines.Color:=ArrowColor;
+      end;
       LineWidth:=Em*0.4/MathFontPoints(0); if Pos('thick',Options)>0 then LineWidth:=Em*0.8/MathFontPoints(0);
       Lines.TextEm:=LineWidth;
       Style:=CommutativeStyle(Model.Options,Options);
@@ -236,16 +267,16 @@ begin
            (not Style.Dotted or (Frac(DashPhase/Max(1,4*LineWidth))<0.25)) then begin
           if Style.DoubleLine or Style.TripleLine then begin
             SegmentN:=Max(0.001,SegmentLength); SegmentX:=(QY-LastY)/SegmentN*Em*0.08; SegmentY:=-(QX-LastX)/SegmentN*Em*0.08;
-            AddLine(LastX+SegmentX,LastY+SegmentY,QX+SegmentX,QY+SegmentY);
-            AddLine(LastX-SegmentX,LastY-SegmentY,QX-SegmentX,QY-SegmentY);
-            if Style.TripleLine then AddLine(LastX,LastY,QX,QY);
-          end else AddLine(LastX,LastY,QX,QY);
+            DraftLine(Lines,LastX+SegmentX,LastY+SegmentY,QX+SegmentX,QY+SegmentY);
+            DraftLine(Lines,LastX-SegmentX,LastY-SegmentY,QX-SegmentX,QY-SegmentY);
+            if Style.TripleLine then DraftLine(Lines,LastX,LastY,QX,QY);
+          end else DraftLine(Lines,LastX,LastY,QX,QY);
         end;
         DashPhase:=DashPhase+SegmentLength;
         LastX:=QX; LastY:=QY;
       end;
-      Tangent(1,PX,PY); ArrowTip(EX,EY,PX,PY,Style.EndTip);
-      Tangent(0,PX,PY); ArrowTip(SX,SY,-PX,-PY,Style.StartTip);
+      Tangent(1,PX,PY); ArrowTip(Result,Lines,Em/MathFontPoints(0),EX,EY,PX,PY,Style.EndTip);
+      Tangent(0,PX,PY); ArrowTip(Result,Lines,Em/MathFontPoints(0),SX,SY,-PX,-PY,Style.StartTip);
       Result.Children.Insert(0,Lines);
       for J:=0 to High(Boxes) do if (Boxes[J]<>nil) and (Model.Fields[J].Kind=cfLabel) and (Model.Fields[J].Arrow=I) then begin
         B:=Boxes[J]; Field:=Model.Fields[J]; T:=Field.Position; CurvePoint(T,PX,PY);
@@ -266,7 +297,7 @@ begin
     end;
     MinX:=0; MinY:=0; MaxX:=Result.W; MaxY:=Result.H;
     for I:=0 to Result.Children.Count-1 do FitBounds(TDraftBox(Result.Children[I]),0,0);
-    for I:=0 to Result.Children.Count-1 do begin B:=TDraftBox(Result.Children[I]); Inc(B.X,4-MinX); Inc(B.Y,4-MinY); end;
+    Result.OffsetChildren(4-MinX,4-MinY);
     Result.W:=MaxX-MinX+8; Result.H:=MaxY-MinY+8; Inc(Result.Baseline,4-MinY);
     if ShowSourceControls then AddSourceControl(Result,Result.H-4,MathSourceOffset(Node)-Length(Node.Prefix),False,False);
   finally Model.Free; end;

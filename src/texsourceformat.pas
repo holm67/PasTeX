@@ -9,7 +9,7 @@ type
 function FormatTeXFragment(const Source:string; Macros:TMacroRegistry; out Edits:TSourceFormatEdits):string;
 function FormattedOffset(Offset:Integer; const Edits:TSourceFormatEdits):Integer;
 implementation
-uses SysUtils, Math;
+uses SysUtils, Math, MathCommands, SourceRanges;
 function FormattedOffset(Offset:Integer; const Edits:TSourceFormatEdits):Integer;
 var Edit:TSourceFormatEdit; Delta:Integer;
 begin
@@ -27,10 +27,10 @@ type TEnvironment=record Name:string; Grid:Boolean; end;
 var Stack:array of TEnvironment; Depth,P,Q,A,I,N,Count:Integer; Command,Environment,Indent,Ending:string;
   function Supported(const Name:string):Boolean;
   begin
-    Result:=(Pos('|'+Name+'|','|itemize|enumerate|description|quote|quotation|center|flushleft|flushright|'+
+    Result:=(Pos('|'+Name+'|','|itemize|enumerate|description|quote|quotation|verse|center|flushleft|flushright|'+
       'equation|equation*|align|align*|aligned|alignedat|alignat|alignat*|gather|gather*|gathered|multline|multline*|'+
-      'eqnarray|eqnarray*|array|tabular|tabular*|longtable|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|cases|'+
-      'figure|figure*|table|table*|minipage|')>0) or ((Macros<>nil) and Macros.IsTheorem(Name));
+      'eqnarray|eqnarray*|tabular|tabular*|longtable|figure|figure*|table|table*|minipage|')>0) or
+      (MathGridKind(Name)<>mgNone) or ((Macros<>nil) and Macros.IsTheorem(Name));
   end;
   procedure LineAt(Offset,Level:Integer; InsertBreak:Boolean);
   var Left,Right,J,Lines,Last:Integer; Text:string;
@@ -54,8 +54,7 @@ var Stack:array of TEnvironment; Depth,P,Q,A,I,N,Count:Integer; Command,Environm
     SetLength(Edits,Last+2); Edits[Last+1].First:=Left; Edits[Last+1].After:=Right; Edits[Last+1].Text:=Text;
   end;
 begin
-  Result:=Source; Edits:=nil; Depth:=0; Stack:=nil; P:=1; Ending:=LineEnding;
-  if Pos(#13#10,Source)>0 then Ending:=#13#10;
+  Result:=Source; Edits:=nil; Depth:=0; Stack:=nil; P:=1; Ending:=SourceLineBreak(Source);
   while (P<=Length(Source)) and (Source[P] in [' ',#9]) do Inc(P);
   Indent:=Copy(Source,1,P-1);
   while P<=Length(Source) do begin
@@ -65,7 +64,7 @@ begin
     end;
     if Source[P]<>'\' then begin Inc(P); Continue; end;
     Q:=P;
-    if SkipTeXLiteral(Source,Q) or ReadTeXDefinition(Source,Q) or ReadTeXEnvironmentDefinition(Source,Q) then begin P:=Q; Continue; end;
+    if SkipTeXLiteral(Source,Q) or ReadTeXDefinition(Source,Q) or ReadTeXTheoremDefinition(Source,Q) then begin P:=Q; Continue; end;
     A:=P-1; Command:=ReadTeXCommand(Source,P);
     if Command='begin' then begin
       Environment:=ReadTeXGroup(Source,P,'{','}');
@@ -78,15 +77,15 @@ begin
       end;
       Q:=P; ReadTeXGroup(Source,Q,'[',']'); if Copy(Source,Q-1,1)=']' then P:=Q;
       Count:=0;
-      if (Environment='array') or (Environment='tabular') or (Environment='longtable') or
+      if (MathGridKind(Environment) in [mgArray,mgSubarray]) or (Environment='tabular') or (Environment='longtable') or
         (Environment='alignat') or (Environment='alignat*') or (Environment='alignedat') or (Environment='minipage') then Count:=1;
       if Environment='tabular*' then Count:=2;
       for I:=1 to Count do ReadTeXGroup(Source,P,'{','}');
       if (Count>0) and (Copy(Source,P-1,1)<>'}') then Continue;
       if Depth>0 then LineAt(A,Depth,True);
       SetLength(Stack,Depth+1); Stack[Depth].Name:=Environment;
-      Stack[Depth].Grid:=Pos('|'+Environment+'|','|array|tabular|tabular*|longtable|align|align*|aligned|alignat|alignat*|'+
-        'alignedat|gather|gather*|gathered|eqnarray|eqnarray*|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|cases|')>0;
+      Stack[Depth].Grid:=(MathGridKind(Environment)<>mgNone) or (Pos('|'+Environment+'|',
+        '|tabular|tabular*|longtable|align|align*|alignat|alignat*|gather|gather*|eqnarray|eqnarray*|')>0);
       Inc(Depth); LineAt(P-1,Depth,True);
     end else if Command='end' then begin
       Environment:=ReadTeXGroup(Source,P,'{','}');

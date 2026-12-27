@@ -13,13 +13,17 @@ procedure SmoothSourceFont(Font:TFont);
 procedure UseNativeSourceFonts(Editor:TSynEdit);
 procedure StyleSourceGutter(Editor:TSynEdit);
 implementation
-uses SysUtils, Forms, SynTextDrawer, UITheme, TeXUnicode, TeXFonts, NativeTeXGlyphs, Process;
+{$IF DECLARED(TSynControlFont)}{$DEFINE NativeSynFont}{$ENDIF}
+uses SysUtils, Forms, LCLType, {$IFDEF NativeSynFont}SynEditTypes,{$ELSE}SynTextDrawer,{$ENDIF}
+  UITheme, TeXUnicode, TeXFonts, NativeTeXGlyphs, Process;
 var MonospaceFonts:TStringList;
 type
+  {$IFNDEF NativeSynFont}
   TSourceDrawerAccess=class(TheTextDrawer)
   public
     property FontStock;
   end;
+  {$ENDIF}
   TSourceEditAccess=class(TSynEdit)
   public
     property TextDrawer;
@@ -29,49 +33,78 @@ type
   private
     FEditor:TSynEdit;
     FUpdating:Boolean;
-    procedure DrawerChanged(Sender:TObject);
+    FFontPPI,FPointSize:Integer;
+    procedure DrawerChanged(Sender:TObject{$IFDEF NativeSynFont}; Changes:TSynStatusChanges{$ENDIF});
   public
     constructor CreateFor(Editor:TSynEdit);
     destructor Destroy; override;
   end;
 procedure TSourceEditAccess.UpdateFontGeometry;
 begin
+  {$IFDEF NativeSynFont}FTextArea.FontChanged;{$ENDIF}
   ScreenCaret.CharWidth:=CharWidth; ScreenCaret.CharHeight:=LineHeight;
   SizeOrFontChanged(True); Invalidate;
 end;
 constructor TSourceFontAdapter.CreateFor(Editor:TSynEdit);
+var Form:TCustomForm;
 begin
   inherited Create(Editor); FEditor:=Editor;
+  Form:=GetParentForm(Editor);
+  if (Form<>nil) and (Form.PixelsPerInch>0) then Editor.Font.PixelsPerInch:=Form.PixelsPerInch;
+  {$IFDEF NativeSynFont}
+  Editor.RegisterStatusChangedHandler(@DrawerChanged,[scFontOrStyleChanged]);
+  DrawerChanged(nil,[]);
+  {$ELSE}
   TSourceEditAccess(Editor).TextDrawer.RegisterOnFontChangeHandler(@DrawerChanged);
   DrawerChanged(nil);
+  {$ENDIF}
 end;
 destructor TSourceFontAdapter.Destroy;
 begin
   { SynEdit frees its drawer before its owned components during destruction. }
-  if not (csDestroying in FEditor.ComponentState) then
+  if not (csDestroying in FEditor.ComponentState) then begin
+    {$IFDEF NativeSynFont}
+    FEditor.UnRegisterStatusChangedHandler(@DrawerChanged);
+    {$ELSE}
     TSourceEditAccess(FEditor).TextDrawer.UnRegisterOnFontChangeHandler(@DrawerChanged);
+    {$ENDIF}
+  end;
   inherited Destroy;
 end;
-procedure TSourceFontAdapter.DrawerChanged(Sender:TObject);
-var NativeFont:TFont; Edit:TSourceEditAccess; I:Integer; FontName:string;
+procedure TSourceFontAdapter.DrawerChanged(Sender:TObject{$IFDEF NativeSynFont}; Changes:TSynStatusChanges{$ENDIF});
+var NativeFont:TFont; Edit:TSourceEditAccess; I:Integer; {$IFNDEF NativeSynFont}FontName:string;{$ENDIF}
 begin
   if FUpdating or (csDestroying in FEditor.ComponentState) then Exit;
   Edit:=TSourceEditAccess(FEditor);
-  { SynEdit's private dummy/cache fonts are created at Screen.PixelsPerInch.
-    TFont.Assign converts a monitor-scaled font back to that old resolution.
-    Supply the actual pixel height to the drawer; keep the public font's point
-    size/PPI intact for settings, monitor changes, and wrap calculations. }
-  FUpdating:=True; NativeFont:=TFont.Create;
+  { SynEdit caches fonts at screen DPI. Preserve the monitor's pixel height
+    in the drawer and the user's point size on the editor. }
+  FUpdating:=True; NativeFont:=nil;
   try
+    { Scale from points each time. Scaling a rounded pixel height drifts across monitors. }
+    if (FFontPPI<>Edit.Font.PixelsPerInch) and (FPointSize>0) then
+      Edit.Font.Height:=-MulDiv(FPointSize,Edit.Font.PixelsPerInch,72);
+    FFontPPI:=Edit.Font.PixelsPerInch; FPointSize:=Edit.Font.Size;
+    {$IFDEF NativeSynFont}
+    if FFontPPI=Screen.PixelsPerInch then Exit;
+    {$ELSE}
     FontName:=NormalizeSourceFont(Edit.Font.Name);
     if Edit.Font.Name<>FontName then Edit.Font.Name:=FontName;
     Edit.Font.Pitch:=fpFixed;
     if (TSourceDrawerAccess(Edit.TextDrawer).FontStock.BaseFont.Height=Edit.Font.Height) and
        (TSourceDrawerAccess(Edit.TextDrawer).FontStock.BaseFont.Name=Edit.Font.Name) then Exit;
-    NativeFont.Assign(Edit.Font); NativeFont.Height:=Edit.Font.Height; NativeFont.Style:=[];
-    Edit.TextDrawer.BaseFont:=NativeFont;
+    {$ENDIF}
+    NativeFont:=TFont.Create; NativeFont.Assign(Edit.Font);
+    NativeFont.Height:=Edit.Font.Height; NativeFont.Style:=[];
+    {$IFDEF NativeSynFont}Edit.TextDrawer.SetBaseFont(NativeFont);
+    {$ELSE}Edit.TextDrawer.BaseFont:=NativeFont;{$ENDIF}
     if Edit.Highlighter<>nil then
-      for I:=0 to Edit.Highlighter.AttrCount-1 do Edit.TextDrawer.BaseStyle:=Edit.Highlighter.Attribute[I].Style;
+      for I:=0 to Edit.Highlighter.AttrCount-1 do begin
+        {$IFDEF NativeSynFont}
+        Edit.TextDrawer.AddBaseStyle(Edit.Highlighter.Attribute[I].Style);
+        {$ELSE}
+        Edit.TextDrawer.BaseStyle:=Edit.Highlighter.Attribute[I].Style;
+        {$ENDIF}
+      end;
     Edit.UpdateFontGeometry;
   finally NativeFont.Free; FUpdating:=False; end;
 end;

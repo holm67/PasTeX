@@ -38,7 +38,7 @@ type
     function OptionsText:string;
   end;
 implementation
-uses Math, UnicodeEdits, SynHighlighterTeX, SynEditWrappedView, SourceFonts,
+uses Math, UnicodeEdits, SynHighlighterTeX, SourceFonts,
   SourceStyle, SourceCompletion, UITheme, EnvironmentOptions, TikZOptionsForm, SynEditTypes;
 constructor TDiagramDataForm.Create(AOwner:TComponent);
 var Footer,Header,Actions:TPanel; Tab:TTabSheet; LabelControl:TLabel; B:TButton; Split:TSplitter; I:Integer;
@@ -91,7 +91,7 @@ begin
   ExpressionEditor:=TSynEdit.Create(Self); ExpressionEditor.Name:='DataExpressionEditor';
   ExpressionEditor.Parent:=Tab; ExpressionEditor.Align:=alBottom; ExpressionEditor.Height:=100; ExpressionEditor.BorderSpacing.Around:=8;
   ExpressionEditor.SetDefaultKeystrokes; ExpressionEditor.ResetMouseActions; UseNativeSourceFonts(ExpressionEditor);
-  TLazSynEditLineWrapPlugin.Create(ExpressionEditor); ExpressionEditor.OnChange:=@ExpressionChanged;
+  TWrappedSource.Create(ExpressionEditor); ExpressionEditor.OnChange:=@ExpressionChanged;
   Split:=TSplitter.Create(Self); Split.Parent:=Tab; Split.Align:=alBottom; Split.MinSize:=60;
   Split.ResizeControl:=ExpressionEditor; Split.Top:=ExpressionEditor.Top-6;
   Functions.OnSelectCell:=@FunctionSelected; Functions.OnSetEditText:=@FunctionTextChanged;
@@ -102,7 +102,7 @@ begin
   SourceEditor:=TSynEdit.Create(Self); SourceEditor.Parent:=Tab; SourceEditor.Align:=alClient;
   SourceEditor.Highlighter:=TSynTeXSyn.Create(Self); UseNativeSourceFonts(SourceEditor); SourceEditor.SetDefaultKeystrokes;
   SourceEditor.Options:=SourceEditor.Options-[eoScrollPastEol]; SourceEditor.ScrollBars:=ssVertical;
-  TLazSynEditLineWrapPlugin.Create(SourceEditor); ApplyTheme(Self); ApplySourceStyle(SourceEditor);
+  TWrappedSource.Create(SourceEditor); ApplyTheme(Self); ApplySourceStyle(SourceEditor);
 end;
 destructor TDiagramDataForm.Destroy;
 begin
@@ -236,11 +236,7 @@ begin
   else Result:=SourceText;
 end;
 function TDiagramDataForm.SourceText:string;
-var Last:Integer;
-begin
-  Last:=SourceEditor.Lines.Count-1; Result:='';
-  if Last>=0 then Result:=SourceEditor.TextBetweenPoints[Point(1,1),Point(Length(SourceEditor.Lines[Last])+1,Last+1)];
-end;
+begin Result:=SourceEditorText(SourceEditor); end;
 function TDiagramDataForm.OptionsText:string;
 begin Result:=Options.Text; end;
 procedure TDiagramDataForm.Accept(Sender:TObject);

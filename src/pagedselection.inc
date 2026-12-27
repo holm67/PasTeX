@@ -102,7 +102,7 @@ end;
 procedure TPagedEditor.ReplaceSource(const Value:string; Anchor,Focus:Integer);
 begin
   if FReadOnly or (Value=Source) then Exit;
-  FUndo.Add(Source); if FUndo.Count>20 then FUndo.Delete(0); FRedo.Clear; FLastUndo:=0;
+  RememberEdit;
   FContextDue:=0; FReblockDue:=0; FDocument.ParseFile(Value); ResetBlocks(Focus); SetSourceSelection(Anchor,Focus);
   if Assigned(FOnChange) then FOnChange(Self);
 end;
@@ -110,7 +110,7 @@ procedure TPagedEditor.ReplaceSelection(const Value:string);
 var A,B,T:Integer; ContentText:string;
 begin
   GetSourceSelection(A,B); if A>B then begin T:=A; A:=B; B:=T; end;
-  ContentText:=Source; ReplaceSource(Copy(ContentText,1,A)+Value+Copy(ContentText,B+1,MaxInt),A+Length(Value),A+Length(Value));
+  ContentText:=Source; ReplaceSource(ReplaceSourceRange(ContentText,A,B,Value),A+Length(Value),A+Length(Value));
 end;
 procedure TPagedEditor.DocumentText(Sender:TObject; const Value:string; var Handled:Boolean);
 begin
@@ -125,6 +125,12 @@ begin
   if FApplyingSelection or FReadOnly then Exit;
   FHandlingInput:=True;
   try
+  if (ssCtrl in Shift) and (Key in [VK_HOME,VK_END]) then begin
+    GetSourceSelection(A,B); B:=FDocument.BodyCaretLimit(Key=VK_END);
+    RevealOffset(B);
+    if ssShift in Shift then SetSourceSelection(A,B);
+    Handled:=True; Exit;
+  end;
   if (ssCtrl in Shift) and (Key=VK_A) then begin
     SetSourceSelection(Length(FDocument.Preamble),BodyEnd); Handled:=True; Exit;
   end;
@@ -141,10 +147,13 @@ begin
       Inc(I);
     end;
     WriteVisualClipboard(ContentText,ClipboardText); if Key=VK_X then ReplaceSelection(''); Handled:=True;
-  end else if (ssCtrl in Shift) and (Key=VK_V) then begin ReplaceSelection(ReadBodyClipboard); Handled:=True; end
+  end else if (ssCtrl in Shift) and (Key=VK_V) then begin
+    Handled:=True; ClipboardText:=ReadBodyClipboard;
+    if ClipboardText<>'' then ReplaceSelection(ClipboardText);
+  end
   else if (Shift=[]) and (Key in [VK_BACK,VK_DELETE,VK_RETURN]) then begin
     if Key=VK_RETURN then ReplaceSelection(LineEnding+LineEnding) else ReplaceSelection(''); Handled:=True;
-  end else if (Shift=[]) and (Key in [VK_LEFT,VK_RIGHT]) then begin
+  end else if (Shift-[ssCtrl]=[]) and (Key in [VK_LEFT,VK_RIGHT]) then begin
     if Key=VK_LEFT then SetSourceSelection(A,A) else SetSourceSelection(B,B); Handled:=True;
   end;
   finally FHandlingInput:=False; end;

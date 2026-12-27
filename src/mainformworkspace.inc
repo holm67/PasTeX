@@ -39,13 +39,13 @@ begin
   if (FNavigationTree=nil) or not FNavigation.Visible then Exit;
   FNavigationTree.OnChange:=nil; FNavigationTree.Items.BeginUpdate;
   try
-    FSelectionContext.Load(Document.Source,DocumentDirectory,Engine.Text);
-    FOutline:=DocumentOutlineEntries(Document.Blocks,Document.Preamble); FNavigationTree.Items.Clear;
+    FSelectionContext.Load(Document,DocumentDirectory,Engine.Text);
+    FOutline:=DocumentOutlineEntries(Document.Blocks,Document.Preamble,FSelectionContext.ActiveSource); FNavigationTree.Items.Clear;
     if (LinkedProject<>nil) and LinkedProject.Expanded then
       for I:=0 to LinkedProject.Files.Count-1 do begin
         Offset:=LinkedProject.FilePosition(LinkedProject.Files.Names[I]); if Offset<0 then Continue;
         N:=Length(FOutline); SetLength(FOutline,N+1); FOutline[N].Group:=3; FOutline[N].BlockIndex:=-1;
-        FOutline[N].Offset:=Offset; FOutline[N].Caption:=ExtractRelativePath(ExtractFilePath(FileName),LinkedProject.Files.Names[I]);
+        FOutline[N].Offset:=Offset; FOutline[N].Caption:=RelativeTeXPath(ExtractFilePath(FileName),LinkedProject.Files.Names[I]);
       end;
     FillChar(Headings,SizeOf(Headings),0);
     for I:=0 to 3 do Roots[I]:=FNavigationTree.Items.Add(nil,Titles[I]);
@@ -58,7 +58,7 @@ begin
         Mark:=FSelectionContext.Mark(Document.SourceOffset(FOutline[I].BlockIndex,FOutline[I].Offset));
         if (Mark<>nil) and (Mark.Number<>'') then CaptionText:=Mark.Number+' '+CaptionText;
       end;
-      Node:=FNavigationTree.Items.AddChild(HeadingParent,CaptionText); Node.Data:=Pointer(PtrInt(I+1));
+      Node:=FNavigationTree.Items.AddChild(HeadingParent,CaptionText); Node.Data:=Pointer(PtrUInt(I+1));
       if FOutline[I].Group=0 then begin
         Headings[Depth]:=Node; for J:=Depth+1 to High(Headings) do Headings[J]:=nil;
       end;
@@ -69,8 +69,8 @@ end;
 procedure TMainForm.NavigateOutline(Sender:TObject; Node:TTreeNode);
 var I:Integer;
 begin
-  if (Node=nil) or (Node.Data=nil) then Exit; I:=PtrInt(Node.Data)-1;
-  if (I<0) or (I>High(FOutline)) then Exit;
+  if (Node=nil) or (Node.Data=nil) or (PtrUInt(Node.Data)>PtrUInt(Length(FOutline))) then Exit;
+  I:=PtrUInt(Node.Data)-1;
   if FOutline[I].BlockIndex<0 then NavigateToSource(FOutline[I].Offset)
   else NavigateToSource(Document.SourceOffset(FOutline[I].BlockIndex,FOutline[I].Offset));
 end;
@@ -100,14 +100,31 @@ begin
 end;
 procedure TMainForm.OpenSubfileClick(Sender:TObject);
 begin
-  if Editor.Visible then QueueLinkedFile(Editor.Text,Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]))
+  if Editor.Visible then QueueLinkedFile(Editor.Text,EditorCaretOffset(Editor))
   else QueueLinkedFile(FormulaEditor.Formula,FormulaEditor.SourceCaret);
 end;
+{$IFDEF LCLgtk3}
+type TKeyTarget=class(TWinControl);
+procedure TMainForm.GTKEditorArrow(Sender:TObject; var Key:Word; Shift:TShiftState);
+var Target:TWinControl; KeyText:string;
+begin
+  { GTK3 delivers some navigation keys to the form. Forward only those
+    keys, after completion menus, and leave punctuation to the IME. }
+  if not (Key in [VK_LEFT..VK_DOWN]) or not (Sender is TCustomForm) then Exit;
+  Target:=TCustomForm(Sender).ActiveControl;
+  if not ((Target is TMathEditor) or (Target is TCustomSynEdit)) or GTKPrintableKey(Shift,KeyText) then Exit;
+  TKeyTarget(Target).KeyDown(Key,Shift);
+  Key:=VK_UNKNOWN;
+end;
+{$ENDIF}
 procedure TMainForm.WorkspaceKeyDown(Sender:TObject; var Key:Word; Shift:TShiftState);
 var Item:TMenuItem;
 begin
+  if (FSearch<>nil) and FSearch.HandleKey(Key,Shift) then Exit;
   if (Key=VK_ESCAPE) and (ActiveControl is TMathEditor) and
     TMathEditor(ActiveControl).MathShortcutKey(Key,Shift) then Exit;
+  if (FSearch<>nil) and FSearch.EditingField and
+    not ((Shift=[ssCtrl]) and (Key in [VK_F,VK_H,VK_G])) then Exit;
   if FFocusMode and (Key=VK_ESCAPE) and (Shift=[]) then begin FocusModeClick(nil); Key:=0; Exit; end;
   Item:=EditorShortcutCommand(AppMenu.Items,ShortCut(Key,Shift));
   if Item<>nil then begin
@@ -129,27 +146,24 @@ begin
 end;
 procedure TMainForm.DefineCommandClick(Sender:TObject);
 begin
-  if DeferInput(@DefineCommandClick,Sender) then Exit;
+  FinishInput;
   InsertCommandDefinition('newcommand');
 end;
 procedure TMainForm.RenewCommandClick(Sender:TObject);
 begin
-  if DeferInput(@RenewCommandClick,Sender) then Exit;
+  FinishInput;
   InsertCommandDefinition('renewcommand');
 end;
 procedure TMainForm.DeclareOperatorClick(Sender:TObject);
 begin
-  if DeferInput(@DeclareOperatorClick,Sender) then Exit;
+  FinishInput;
   InsertCommandDefinition('DeclareMathOperator');
 end;
 procedure TMainForm.InsertCommandDefinition(const Kind:string);
 var CommandName:string; Visual:TMathEditor; A,B,NameStart:Integer;
 begin
   if Kind='DeclareMathOperator' then begin
-    if Pos('amsmath',Document.Preamble)=0 then begin
-      RecordVisualEdit; A:=Pos('\begin{document}',Document.Preamble); if A=0 then A:=Length(Document.Preamble)+1;
-      Insert('\usepackage{amsmath}'+LineEnding,Document.Preamble,A);
-    end;
+    RequirePackages('amsmath');
     RefreshPreambleEditor;
     if not FPreambleEditing then begin
       FPreambleEditing:=True;
@@ -191,11 +205,11 @@ begin
   FPDFWorker.PDFOnly:=True; FPDFWorker.Start; StatusText:='Compiling document PDF…';
 end;
 procedure TMainForm.PreviewPDF(Sender:TObject);
-begin if not DeferInput(@PreviewPDF,Sender) then StartPDF(''); end;
+begin FinishInput; StartPDF(''); end;
 procedure TMainForm.ExportPDF(Sender:TObject);
 var D:TSaveDialog;
 begin
-  if DeferInput(@ExportPDF,Sender) then Exit;
+  FinishInput;
   D:=TSaveDialog.Create(Self);
   try
     D.Filter:='PDF document|*.pdf'; D.DefaultExt:='pdf'; D.Options:=[ofOverwritePrompt,ofPathMustExist];
@@ -272,10 +286,10 @@ begin
       B:=TButton.Create(D); B.Parent:=D; B.SetBounds(274,D.ClientHeight-48,90,30); B.Caption:='Cancel'; B.ModalResult:=mrCancel; ApplyTheme(D);
       if D.ShowModal<>mrOK then Exit;
       Depth:=IntToStr(Levels.ItemIndex-1); Title:=Value.Text;
-      RecordVisualEdit; I:=Pos('\begin{document}',Document.Preamble); if I=0 then I:=Length(Document.Preamble)+1;
+      RecordVisualEdit; I:=PreambleInsertionPoint(Document.Preamble);
       Code:='\renewcommand{\'+TitleKey+'}{'+Title+'}'+LineEnding;
       if TitleKey='contentsname' then Code:='\setcounter{tocdepth}{'+Depth+'}'+LineEnding+Code;
-      Insert(Code,Document.Preamble,I); Modified:=True; QueuePreview; UpdateTitle;
+      InsertSourceLines(Document.Preamble,I,Code); Modified:=True; QueuePreview; UpdateTitle;
     finally Styles.Free; D.Free; end;
   end else if FGeneratedTarget>=Length(FEffectivePreamble) then begin
     Offset:=FGeneratedTarget-Length(FEffectivePreamble)+Length(Document.Preamble);

@@ -8,8 +8,8 @@ type
   private
     FBibTeX,FBibLaTeX,FCitations:TStringList;
     FDirectory:string;
-    FStylesLoaded,FConfigured:Boolean;
-    procedure RefreshStyles;
+    FConfigured:Boolean;
+    procedure Browse(Sender:TObject);
     procedure BackendChanged(Sender:TObject);
     procedure StyleChanged(Sender:TObject);
   public
@@ -21,58 +21,63 @@ type
     property Configured:Boolean read FConfigured;
   end;
 implementation
-uses TeXMacros, TeXInstalledStyles, UITheme;
-function SkipLiteral(const Source:string; var P:Integer):Boolean;
-var Q,K:Integer; Cmd,Name,Ending:string; Delimiter:Char;
-begin
-  Result:=False; Q:=P; Cmd:=ReadTeXCommand(Source,Q);
-  if Cmd='verb' then begin
-    if Copy(Source,Q,1)='*' then Inc(Q);
-    if Q<=Length(Source) then begin
-      Delimiter:=Source[Q]; Inc(Q);
-      while (Q<=Length(Source)) and not (Source[Q] in [Delimiter,#10,#13]) do Inc(Q);
-      if (Q<=Length(Source)) and (Source[Q]=Delimiter) then Inc(Q);
-    end;
-    P:=Q; Exit(True);
-  end;
-  if Cmd<>'begin' then Exit; Name:=ReadTeXGroup(Source,Q,'{','}');
-  if (Name<>'verbatim') and (Name<>'verbatim*') and (Name<>'lstlisting') and (Name<>'minted') then Exit;
-  Ending:='\end{'+Name+'}'; K:=Pos(Ending,Copy(Source,Q,MaxInt));
-  if K>0 then P:=Q+K-1+Length(Ending) else P:=Length(Source)+1;
-  Result:=True;
-end;
+uses Dialogs, Math, StrUtils, TeXMacros, TeXInputs, TeXBibliography, TeXInstalledStyles, SourceRanges, UITheme;
+
+const SameStyle='Same as bibliography';
+
 constructor TBibliographyForm.Create(AOwner:TComponent);
 var B:TButton;
+  function Button(const Title:string; X,Y:Integer):TButton;
+  begin
+    Result:=TButton.Create(Self); Result.Parent:=Self; Result.SetBounds(X,Y,90,32); Result.Caption:=Title;
+  end;
   function Combo(const Title,Items:string; Top:Integer):TComboBox;
   var L:TLabel;
   begin
     L:=TLabel.Create(Self); L.Parent:=Self; L.SetBounds(16,Top+6,170,24); L.Caption:=Title;
-    Result:=TComboBox.Create(Self); Result.Parent:=Self; Result.SetBounds(190,Top,306,30);
+    Result:=TComboBox.Create(Self); Result.Parent:=Self; Result.SetBounds(190,Top,350,32);
     Result.Items.Delimiter:=';'; Result.Items.StrictDelimiter:=True; Result.Items.DelimitedText:=Items;
-    Result.ItemIndex:=0;
+    if Result.Items.Count>0 then Result.ItemIndex:=0;
   end;
 begin
   inherited CreateNew(AOwner); Caption:='Bibliography configuration'; Position:=poMainFormCenter; BorderStyle:=bsDialog;
   FBibTeX:=TStringList.Create; FBibLaTeX:=TStringList.Create; FCitations:=TStringList.Create;
-  ClientWidth:=520; ClientHeight:=238;
-  Databases:=Combo('Database files', 'references.bib',16); Databases.Hint:='Comma separated .bib files'; Databases.ShowHint:=True;
-  Style:=Combo('Bibliography style','',58); Style.Text:='plain'; Style.OnChange:=@StyleChanged;
-  Backend:=Combo('Backend','BibTeX;biblatex / Biber;biblatex / BibTeX',100); Backend.Style:=csDropDownList; Backend.OnChange:=@BackendChanged;
-  CitationStyle:=Combo('Citation style','Same as bibliography',142); CitationStyle.Enabled:=False;
-  B:=TButton.Create(Self); B.Parent:=Self; B.SetBounds(306,190,90,32); B.Caption:='Apply'; B.Default:=True; B.ModalResult:=mrOK;
-  B:=TButton.Create(Self); B.Parent:=Self; B.SetBounds(406,190,90,32); B.Caption:='Cancel'; B.Cancel:=True; B.ModalResult:=mrCancel;
+  ClientWidth:=556; ClientHeight:=238;
+  Databases:=Combo('Database files','references.bib',16); Databases.Width:=252;
+  Databases.Hint:='Separate .bib files with commas'; Databases.ShowHint:=True;
+  Button('Browse…',450,16).OnClick:=@Browse;
+  Backend:=Combo('Backend','BibTeX;biblatex / Biber;biblatex / BibTeX',58);
+  Backend.Style:=csDropDownList; Backend.OnChange:=@BackendChanged;
+  Style:=Combo('Bibliography style','',100); Style.Text:='plain'; Style.OnChange:=@StyleChanged;
+  CitationStyle:=Combo('Citation style',SameStyle,142); CitationStyle.Enabled:=False;
+  B:=Button('Apply',350,190); B.Default:=True; B.ModalResult:=mrOK;
+  B:=Button('Cancel',450,190); B.Cancel:=True; B.ModalResult:=mrCancel;
   ApplyTheme(Self);
 end;
 destructor TBibliographyForm.Destroy;
 begin FCitations.Free; FBibLaTeX.Free; FBibTeX.Free; inherited Destroy; end;
-procedure TBibliographyForm.RefreshStyles;
+function FileList:TStringList;
 begin
-  InstalledBibliographyStyles(FDirectory,FBibTeX,FBibLaTeX,FCitations); FStylesLoaded:=True;
+  Result:=TStringList.Create;
+  Result.Delimiter:=','; Result.StrictDelimiter:=True;
+  {$IFDEF UNIX}Result.CaseSensitive:=True;{$ENDIF}
+end;
+
+procedure TBibliographyForm.Browse(Sender:TObject);
+var Dialog:TOpenDialog; Files:TStringList; Path:string;
+begin
+  Dialog:=TOpenDialog.Create(Self); Files:=FileList;
+  try
+    Dialog.Title:='Select bibliography databases'; Dialog.Filter:='BibTeX databases (*.bib)|*.bib|All files|*';
+    Dialog.InitialDir:=FDirectory; Dialog.Options:=Dialog.Options+[ofAllowMultiSelect,ofFileMustExist];
+    if not Dialog.Execute then Exit;
+    for Path in Dialog.Files do Files.Add(RelativeTeXPath(FDirectory,Path));
+    Databases.Text:=Files.DelimitedText;
+  finally Files.Free; Dialog.Free; end;
 end;
 procedure TBibliographyForm.BackendChanged(Sender:TObject);
 var OldStyle,OldCitation,DefaultStyle:string;
 begin
-  if not FStylesLoaded then RefreshStyles;
   OldStyle:=Style.Text; OldCitation:=CitationStyle.Text; CitationStyle.Items.Clear;
   if Backend.ItemIndex=0 then begin
     Style.Items.Assign(FBibTeX); CitationStyle.Enabled:=False; DefaultStyle:='plain';
@@ -81,17 +86,17 @@ begin
     Style.Items.Assign(FBibLaTeX); CitationStyle.Enabled:=True; DefaultStyle:='numeric';
     if OldStyle='IEEEtran' then OldStyle:='ieee' else if OldStyle='apalike' then OldStyle:='apa';
   end;
-  CitationStyle.Items.Add('Same as bibliography');
+  CitationStyle.Items.Add(SameStyle);
   if Backend.ItemIndex<>0 then CitationStyle.Items.AddStrings(FCitations);
   if CitationStyle.Items.IndexOf(OldCitation)>=0 then CitationStyle.Text:=OldCitation else CitationStyle.ItemIndex:=0;
   if Style.Items.IndexOf(OldStyle)>=0 then Style.Text:=OldStyle
   else if Style.Items.IndexOf(DefaultStyle)>=0 then Style.Text:=DefaultStyle
-  else if Style.Items.Count>0 then Style.ItemIndex:=0 else Style.Text:='';
+  else Style.Text:=DefaultStyle;
   StyleChanged(nil);
 end;
 procedure TBibliographyForm.StyleChanged(Sender:TObject);
 begin
-  if (Backend.ItemIndex=0) or (CitationStyle.Text<>'Same as bibliography') or
+  if (Backend.ItemIndex=0) or (CitationStyle.Text<>SameStyle) or
      (FCitations.IndexOf(Style.Text)>=0) or (FBibLaTeX.IndexOf(Style.Text)<0) then Exit;
   { Some installed .bbx styles have no corresponding .cbx. Use a real
     citation style instead of requesting a nonexistent file from biblatex. }
@@ -99,101 +104,202 @@ begin
   else if FCitations.Count>0 then CitationStyle.Text:=FCitations[0];
 end;
 procedure TBibliographyForm.Load(const Source:string; const Directory:string);
-var P,I,Q:Integer; Cmd,Value:string; Model:TPreambleModel; Options:TStringList; Document:TTeXDocument;
+var P,I:Integer; Resource:TBibDirective; Model:TPreambleModel; Files:TStringList; Settings:TBibSettings;
 begin
-  FDirectory:=Directory; FConfigured:=False; RefreshStyles;
-  Model:=TPreambleModel.Create; Options:=TStringList.Create; Document:=TTeXDocument.Create; Backend.ItemIndex:=0;
+  FDirectory:=Directory; if FDirectory='' then FDirectory:=GetCurrentDir;
+  InstalledBibliographyStyles(FDirectory,FBibTeX,FBibLaTeX,FCitations);
+  Model:=TPreambleModel.Create; Files:=FileList;
   try
-    Document.Parse(Source); Model.Load(Document.Preamble); I:=Model.PackageIndex('biblatex');
+    Model.Load(TeXStylePreamble(Source)); I:=Model.PackageIndex('biblatex');
     if I>=0 then begin
-      Options.Delimiter:=','; Options.StrictDelimiter:=True; Options.NameValueSeparator:='='; Options.DelimitedText:=TPackageOption(Model.Packages[I]).Options;
-      Backend.ItemIndex:=1; if Options.Values['backend']='bibtex' then Backend.ItemIndex:=2;
-      BackendChanged(nil); Value:=Options.Values['bibstyle']; if Value='' then Value:=Options.Values['style'];
-      if Value<>'' then Style.Text:=Value;
-      Value:=Options.Values['citestyle']; if Value<>'' then CitationStyle.Text:=Value;
-      StyleChanged(nil);
-    end else BackendChanged(nil);
-    P:=1; Value:='';
-    while P<=Length(Source) do begin
-      if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      if SkipLiteral(Source,P) then Continue;
-      if ReadTeXDefinition(Source,P) then Continue; Q:=P; Cmd:=ReadTeXCommand(Source,P);
-      if (Cmd<>'addbibresource') and SkipTeXBibResource(Source,Q) then begin P:=Q; Continue; end;
-      if Cmd='addbibresource' then begin SkipTeXSpace(Source,P); if Copy(Source,P,1)='[' then ReadTeXGroup(Source,P,'[',']'); end;
-      if (Cmd='bibliography') or (Cmd='addbibresource') then begin
-        if Value<>'' then Value:=Value+','; Value:=Value+ReadTeXGroup(Source,P,'{','}',Cmd='addbibresource');
-      end else if Cmd='bibliographystyle' then Style.Text:=ReadTeXGroup(Source,P,'{','}');
-    end;
-    if Value<>'' then begin Databases.Text:=Value; FConfigured:=True; end;
-  finally Document.Free; Options.Free; Model.Free; end;
-end;
-function RemoveBibliographyCommands(const Source:string):string;
-var P,A,Start,Q:Integer; Cmd:string;
-begin
-  Result:=''; P:=1; Start:=1;
-  while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    if SkipLiteral(Source,P) then Continue;
-    A:=P; if ReadTeXDefinition(Source,P) then Continue; Cmd:=ReadTeXCommand(Source,P);
-    Q:=A; if (Cmd<>'addbibresource') and SkipTeXBibResource(Source,Q) then begin P:=Q; Continue; end;
-    if (Cmd<>'addbibresource') and (Cmd<>'bibliography') and (Cmd<>'bibliographystyle') and (Cmd<>'printbibliography') then Continue;
-    SkipTeXSpace(Source,P); if Copy(Source,P,1)='[' then ReadTeXGroup(Source,P,'[',']');
-    if Cmd<>'printbibliography' then ReadTeXGroup(Source,P,'{','}',Cmd='addbibresource');
-    Result:=Result+Copy(Source,Start,A-Start); Start:=P;
-  end;
-  Result:=Result+Copy(Source,Start,MaxInt);
-end;
-function TBibliographyForm.Apply(Document:TTeXDocument; InsertIndex:Integer; MoveList:Boolean):Integer;
-var Model:TPreambleModel; Files,Options:TStringList; FileName,S,Code,Value:string; I,J:Integer; HasList:Boolean;
-begin
-  if Trim(Databases.Text)='' then raise Exception.Create('Enter at least one bibliography database.');
-  for S in [Databases.Text,Style.Text,CitationStyle.Text] do
-    if (Pos('{',S)>0) or (Pos('}',S)>0) or (Pos('\',S)>0) or (Pos(#10,S)>0) then raise Exception.Create('Use database and style names without TeX commands or braces.');
-  Model:=TPreambleModel.Create; Files:=TStringList.Create; Options:=TStringList.Create;
-  try
-    Model.Load(RemoveBibliographyCommands(Document.Preamble));
-    Files.Delimiter:=','; Files.StrictDelimiter:=True; Files.DelimitedText:=Databases.Text;
-    Code:='';
-    if Backend.ItemIndex=0 then begin
-      Model.RemovePackage('biblatex'); Value:=Trim(Style.Text); if Value='' then Value:='plain';
-      for I:=0 to Files.Count-1 do Files[I]:=ChangeFileExt(Trim(Files[I]),'');
-      Code:='\bibliographystyle{'+Value+'}'+LineEnding+'\bibliography{'+Files.DelimitedText+'}';
+      Settings:=BibSettings(TPackageOption(Model.Packages[I]).Options);
+      Backend.ItemIndex:=1+Ord(Settings.Backend='bibtex');
     end else begin
-      Model.RemovePackage('natbib'); Options.Delimiter:=','; Options.StrictDelimiter:=True; Options.NameValueSeparator:='=';
-      I:=Model.PackageIndex('biblatex'); if I>=0 then Options.DelimitedText:=TPackageOption(Model.Packages[I]).Options;
-      if Backend.ItemIndex=2 then Options.Values['backend']:='bibtex' else Options.Values['backend']:='biber';
-      Value:=Trim(Style.Text); if Value='' then Value:='numeric';
-      I:=Options.IndexOfName('bibstyle'); if I>=0 then Options.Delete(I);
-      if (FBibLaTeX.IndexOf(Value)>=0) and (FCitations.IndexOf(Value)<0) then begin
-        I:=Options.IndexOfName('style'); if I>=0 then Options.Delete(I);
-        Options.Values['bibstyle']:=Value;
-      end else Options.Values['style']:=Value;
-      I:=Options.IndexOfName('citestyle'); if I>=0 then Options.Delete(I);
-      if (CitationStyle.Text<>'Same as bibliography') and (Trim(CitationStyle.Text)<>'') then Options.Values['citestyle']:=Trim(CitationStyle.Text);
-      Model.SetPackage('biblatex',Options.DelimitedText);
-      S:=Model.Source; J:=Pos('\begin{document}',S); if J=0 then J:=Length(S)+1;
-      for FileName in Files do begin Value:=Trim(FileName); if ExtractFileExt(Value)='' then Value:=Value+'.bib'; Insert('\addbibresource{'+Value+'}'+LineEnding,S,J); Inc(J,Length('\addbibresource{'+Value+'}'+LineEnding)); end;
-      Model.Load(S); Code:='\printbibliography';
+      Settings:=Default(TBibSettings); Settings.Style:='plain'; Backend.ItemIndex:=0;
     end;
-    J:=-1;
-    for I:=Document.Blocks.Count-1 downto 0 do begin
-      S:=Document.Blocks[I]; HasList:=(Pos('\bibliography{',S)>0) or (Pos('\printbibliography',S)>0);
-      if HasList then J:=I;
-      Document.Blocks[I]:=RemoveBibliographyCommands(S);
-      if MoveList and HasList and (Trim(Document.Blocks[I])='') then begin
-        Document.Blocks.Delete(I); if I<InsertIndex then Dec(InsertIndex);
+    P:=1;
+    while NextBibDirective(Source,P,Resource) do case Resource.Name of
+      'bibliographystyle':if I<0 then Settings.Style:=Trim(Resource.Value);
+      else begin
+        if (I<0) and ((Resource.Name='printbibliography') or (Copy(Resource.Name,1,3)='add')) then begin
+          Backend.ItemIndex:=1; Settings.Style:='numeric';
+        end;
+        AddBibFiles(Resource,Files);
       end;
     end;
-    if MoveList then J:=-1;
-    if J<0 then begin
-      J:=InsertIndex; if J<0 then J:=0; if J>Document.Blocks.Count then J:=Document.Blocks.Count;
-      if J>0 then Document.Blocks[J-1]:=TrimRight(Document.Blocks[J-1])+LineEnding+LineEnding;
-      Document.Blocks.Insert(J,Code+LineEnding+LineEnding);
-    end else Document.Blocks[J]:=TrimRight(Document.Blocks[J])+LineEnding+Code+LineEnding+LineEnding;
-    Document.Preamble:=Model.Source;
-    Result:=J;
-  finally Options.Free; Files.Free; Model.Free; end;
+    FConfigured:=Files.Count>0;
+    if FConfigured then Databases.Text:=Files.DelimitedText else Databases.Text:='references.bib';
+    BackendChanged(nil); Style.Text:=Settings.Style; CitationStyle.ItemIndex:=0;
+    if Settings.Citation<>'' then CitationStyle.Text:=Settings.Citation;
+  finally Files.Free; Model.Free; end;
+end;
+
+function PackageOptions(const Existing,Backend,Style,Citation:string; NewPackage,BibOnly:Boolean):string;
+var Item,Key,Value:string; Old:TBibSettings; P:Integer; ChangeBackend,ChangeStyle:Boolean;
+  procedure Add(const S:string);
+  begin
+    if Result<>'' then Result:=Result+',';
+    Result:=Result+S;
+  end;
+begin
+  Old:=BibSettings(Existing);
+  ChangeBackend:=NewPackage or (Old.Backend<>Backend);
+  ChangeStyle:=NewPackage or (Old.Style<>Style) or (Old.Citation<>Citation);
+  if not (ChangeBackend or ChangeStyle) then Exit(Existing);
+  Result:=''; P:=1;
+  while P<=Length(Existing) do begin
+    Item:=NextTeXListItem(Existing,P);
+    if SplitTeXOption(Item,Key,Value) then case Key of
+      'backend':if ChangeBackend then Continue;
+      'style','bibstyle','citestyle':if ChangeStyle then Continue;
+    end;
+    if Item<>'' then Add(Item);
+  end;
+  if ChangeBackend then Add('backend='+Backend);
+  if ChangeStyle then begin
+    if BibOnly then Add('bibstyle='+Style) else Add('style='+Style);
+    if Citation<>'' then Add('citestyle='+Citation);
+  end;
+end;
+
+function TBibliographyForm.Apply(Document:TTeXDocument; InsertIndex:Integer; MoveList:Boolean):Integer;
+type
+  TEntry=record
+    Block:Integer;
+    Command:TBibDirective;
+    Original,Replacement:string;
+  end;
+var Model:TPreambleModel; Files,OldFiles,Resources:TStringList; Entries:array of TEntry;
+    P,I,J,K,Count,ListIndex,ListCount,PackageIndex,Slot:Integer; Classic,FilesChanged,HasStyle:Boolean;
+    EOL,Options,Cite,StyleName,Processor,Code,Names,Extra,Value,Header:string;
+  procedure Collect(const Source:string; BlockIndex:Integer);
+  var D:TBibDirective; Pos:Integer;
+  begin
+    Pos:=1;
+    while NextBibDirective(Source,Pos,D) do begin
+      if Count=Length(Entries) then SetLength(Entries,2*Count+8);
+      with Entries[Count] do begin
+        Command:=D; Block:=BlockIndex;
+        Original:=Copy(Source,D.First,D.After-D.First); Replacement:=Original;
+        case D.Name of
+          'bibliographystyle':HasStyle:=True;
+          'addbibresource','addglobalbib','addsectionbib':
+            Resources.Add(Copy(Original,1,Length(Original)-Length(D.Value)-1));
+          else if Block>=0 then begin
+            Inc(ListCount);
+            if (ListIndex<0) or (MoveList and (Block<InsertIndex)) then ListIndex:=Count;
+          end;
+        end;
+        AddBibFiles(D,OldFiles);
+      end;
+      Inc(Count);
+    end;
+  end;
+  function Resource(Index:Integer):string;
+  var Match:Integer;
+  begin
+    if Index>=Files.Count then Exit('');
+    Result:='\addbibresource{';
+    { Keep per-file labels and locations with their resources after reordering. }
+    if OldFiles.Count=Resources.Count then begin
+      Match:=OldFiles.IndexOf(Files[Index]);
+      if (Match<0) and (Index<Resources.Count) and (Files.IndexOf(OldFiles[Index])<0) then Match:=Index;
+      if Match>=0 then Result:=Resources[Match];
+    end;
+    Result:=Result+Files[Index]+'}';
+  end;
+  function ValidName(const S:string):Boolean;
+  begin Result:=(Pos('{',S)=0) and (Pos('}',S)=0) and (Pos('\',S)=0) and (Pos(#10,S)=0) and (Pos(#13,S)=0); end;
+begin
+  Classic:=Backend.ItemIndex=0;
+  StyleName:=Trim(Style.Text); Cite:=Trim(CitationStyle.Text); if (Cite=SameStyle) or Classic then Cite:='';
+  if StyleName='' then StyleName:=IfThen(Classic,'plain','numeric');
+  if not ValidName(StyleName) or not ValidName(Cite) then raise Exception.Create('Enter a bibliography and citation style name.');
+  EOL:=SourceLineBreak(Document.Preamble); Entries:=nil; Count:=0; ListIndex:=-1; ListCount:=0; HasStyle:=False;
+  Model:=TPreambleModel.Create; Files:=FileList; OldFiles:=FileList; Resources:=TStringList.Create;
+  try
+    Collect(Document.Preamble,-1);
+    for I:=0 to Document.Blocks.Count-1 do Collect(Document.Blocks[I],I);
+    Files.DelimitedText:=Trim(Databases.Text); Names:='';
+    for I:=0 to Files.Count-1 do begin
+      Value:=Trim(Files[I]);
+      if Value='' then raise Exception.Create('Enter a file name for each database.');
+      if ExtractFileExt(Value)='' then Value:=Value+'.bib';
+      Files[I]:=Value;
+      if Names<>'' then Names:=Names+',';
+      if SameText(ExtractFileExt(Value),'.bib') then Value:=ChangeFileExt(Value,'');
+      Names:=Names+Value;
+    end;
+    if Files.Count=0 then raise Exception.Create('Enter at least one bibliography database.');
+    FilesChanged:=not OldFiles.Equals(Files);
+    if FilesChanged and not ValidName(Databases.Text) then raise Exception.Create('Enter database file names separated by commas.');
+    Model.Load(Document.Preamble); PackageIndex:=Model.PackageIndex('biblatex');
+    if Classic and Document.PreambleOnly then
+      raise Exception.Create('Use biblatex for preamble resources or configure BibTeX in the main document.');
+    if Classic and (PackageIndex>=0) and (ListCount>1) then
+      raise Exception.Create('Choose biblatex to keep separate bibliography lists.');
+    Code:='\printbibliography'; Slot:=0;
+    if Classic then begin
+      Code:='\bibliography{'+Names+'}';
+      if not HasStyle then Code:='\bibliographystyle{'+StyleName+'}'+EOL+Code;
+    end;
+    for I:=0 to Count-1 do with Entries[I] do case Command.Name of
+      'bibliographystyle':
+        if not Classic then Replacement:=''
+        else if Trim(Command.Value)<>StyleName then
+          Replacement:=Copy(Original,1,Length(Original)-Length(Command.Value)-1)+StyleName+'}';
+      'addbibresource','addglobalbib','addsectionbib':begin
+        if Classic then Replacement:='' else if FilesChanged then Replacement:=Resource(Slot);
+        Inc(Slot);
+      end;
+      else if Block<0 then begin
+        if Classic or FilesChanged then Replacement:='';
+      end else begin
+        if Classic then begin
+          if (Command.Name<>'bibliography') or FilesChanged or (not HasStyle and (I=ListIndex)) then Replacement:=Code;
+        end else if Command.Name='bibliography' then Replacement:='\printbibliography';
+        if I=ListIndex then begin
+          Code:=Replacement;
+          if MoveList then Replacement:='';
+        end;
+      end;
+    end;
+    Result:=-1; if ListIndex>=0 then Result:=Entries[ListIndex].Block;
+    for I:=Count-1 downto 0 do with Entries[I] do if Replacement<>Original then begin
+      if Block<0 then Value:=Document.Preamble else Value:=Document.Blocks[Block];
+      Value:=ReplaceSourceRange(Value,Command.First-1,Command.After-1,Replacement);
+      if Block<0 then Document.Preamble:=Value
+      else if MoveList and (Block=Result) and (Trim(Value)='') then begin
+        Document.Blocks.Delete(Block); if Block<InsertIndex then Dec(InsertIndex);
+      end else Document.Blocks[Block]:=Value;
+    end;
+    Model.Load(Document.Preamble);
+    if Classic then Model.RemovePackage('biblatex')
+    else begin
+      if PackageIndex<0 then Model.RemovePackage('natbib');
+      Processor:=IfThen(Backend.ItemIndex=2,'bibtex','biber'); Options:='';
+      if PackageIndex>=0 then Options:=TPackageOption(Model.Packages[PackageIndex]).Options;
+      Model.SetPackage('biblatex',PackageOptions(Options,Processor,StyleName,Cite,PackageIndex<0,
+        (FBibLaTeX.IndexOf(StyleName)>=0) and (FCitations.IndexOf(StyleName)<0)));
+    end;
+    Header:=Model.Source;
+    if not Classic and (FilesChanged or (PackageIndex<0)) and (Slot<Files.Count) then begin
+      Extra:=''; P:=PreambleInsertionPoint(Header);
+      for J:=Slot to Files.Count-1 do Extra:=Extra+Resource(J)+EOL;
+      InsertSourceLines(Header,P,Extra);
+    end;
+    Document.Preamble:=Header;
+    if Document.PreambleOnly then Exit(-1);
+    if MoveList or (Result<0) then begin
+      Result:=EnsureRange(InsertIndex,0,Document.Blocks.Count);
+      K:=Result-1;
+      if (K>=0) and not EndsStr(EOL+EOL,Document.Blocks[K]) then begin
+        Value:=Document.Blocks[K];
+        if not EndsStr(EOL,Value) then Value:=Value+EOL;
+        Document.Blocks[K]:=Value+EOL;
+      end;
+      Document.Blocks.Insert(Result,Code+EOL+EOL);
+    end;
+  finally Resources.Free; OldFiles.Free; Files.Free; Model.Free; end;
 end;
 end.

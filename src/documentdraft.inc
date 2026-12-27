@@ -1,38 +1,19 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
-function DraftDimension(const Value:string; Em,LineWidth:Double; Default:Integer; PixelsPerPoint:Double):Integer;
-var P:Integer; S,UnitName:string; N:Double; Code:Integer;
+function TParagraphDraft.DraftLengths(Em,LineWidth,PixelsPerPoint:Double):TLengthContext;
 begin
-  S:=Trim(Value); P:=1; while (P<=Length(S)) and (S[P] in ['0'..'9','.','+','-']) do Inc(P);
-  Val(Copy(S,1,P-1),N,Code); if Code<>0 then N:=1;
-  UnitName:=Copy(S,P,MaxInt);
-  case UnitName of
-    '\textwidth','\linewidth','\columnwidth','\hsize':N:=N*LineWidth;
-    '\textheight':N:=N*LineWidth*550/345;
-    '\paperwidth':N:=N*LineWidth*614.295/345;
-    '\paperheight':N:=N*LineWidth*794.97/345;
-    'pt':N:=N*PixelsPerPoint; 'cm':N:=N*PixelsPerPoint*72.27/2.54;
-    'pc':N:=N*PixelsPerPoint*12; 'sp':N:=N*PixelsPerPoint/65536;
-    'bp':N:=N*PixelsPerPoint*72.27/72;
-    'mm':N:=N*PixelsPerPoint*72.27/25.4; 'in':N:=N*PixelsPerPoint*72.27;
-    'em':N:=N*Em; 'ex':N:=N*Em*0.43;
-    else Exit(Default);
-  end;
-  Result:=EnsureRange(Round(N),0,10000);
+  if Macros<>nil then Result:=Macros.Lengths else Result:=FontLengths(MathFontPoints(0),LineWidth/PixelsPerPoint);
+  Result.Put(lmHSize,LineWidth/PixelsPerPoint);
+  if FLineWidth>0 then LineWidth:=FLineWidth;
+  Result.Put(lmLineWidth,LineWidth/PixelsPerPoint);
+  Result.Put(lmEm,Em/PixelsPerPoint); Result.Put(lmEx,Em/PixelsPerPoint*0.430556);
+  SetTextLengths(Result,FTextStyle);
 end;
-function DraftSetting(const Source,Name,Default:string):string;
-var P:Integer; Cmd,Key,Value:string;
+function TParagraphDraft.DraftDimension(const Value:string; Em,LineWidth:Double; Fallback:Integer; PixelsPerPoint:Double):Integer;
+var Points:Double;
 begin
-  Result:=Default; P:=1;
-  while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Cmd:=ReadTeXCommand(Source,P);
-    if (Cmd='setlength') or (Cmd='renewcommand') then begin
-      if (P<=Length(Source)) and (Source[P]='*') then Inc(P);
-      Key:=ReadTeXGroup(Source,P,'{','}'); Value:=ReadTeXGroup(Source,P,'{','}');
-      if Key='\'+Name then Result:=Value;
-    end;
-  end;
+  if (Value='') or (PixelsPerPoint<=0) or
+     not TryTeXLength(Value,DraftLengths(Em,LineWidth,PixelsPerPoint),Points,[loExpression]) then Exit(Fallback);
+  Result:=EnsureRange(Round(Points*PixelsPerPoint),0,10000);
 end;
 function LastBoxBaseline(Box:TDraftBox):Integer;
 var I:Integer; Child:TDraftBox;
@@ -40,28 +21,23 @@ begin
   Result:=Box.Baseline;
   for I:=0 to Box.Children.Count-1 do begin
     Child:=TDraftBox(Box.Children[I]);
-    if (Child.H>0) and ((Child.Text<>'') or (Child.Shape<>0) or (Child.Children.Count>0)) then
+    if HasLineBaseline(Child) then
       Result:=Max(Result,Child.Y+Child.Baseline);
   end;
 end;
 function TParagraphDraft.BoxDimension(const Value:string; Box:TDraftBox; Size,LineWidth,Default:Integer; Vertical:Boolean):Integer;
-var Code,Metric:string; Negative:Boolean; Base,Above:Integer; Points:Double;
+var Above:Integer; Points,Pixels:Double; Lengths:TLengthContext;
 begin
-  Code:=Trim(Value); Negative:=Copy(Code,1,1)='-'; if Negative then Delete(Code,1,1);
-  Points:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
-  for Metric in ['\totalheight','\height','\depth','\width'] do if Pos(Metric,Code)>0 then begin
-    Base:=0;
-    if Box<>nil then begin
-      Above:=Box.Baseline; if Vertical then Above:=LastBoxBaseline(Box);
-      case Metric of '\width':Base:=Box.W; '\height':Base:=Above;
-        '\depth':Base:=Box.H-Above; else Base:=Box.H; end;
-    end;
-    Code:=StringReplace(Code,Metric,'\textwidth',[rfReplaceAll]);
-    Result:=DraftDimension(Code,MeasureEm(Size),Base,Default,Points);
-    if Negative then Result:=-Result; Exit;
+  Pixels:=FPointPixels;
+  if (Value='') or (Pixels<=0) then Exit(Default);
+  Lengths:=DraftLengths(MeasureEm(Size),LineWidth,Pixels);
+  if Box<>nil then begin
+    Above:=Box.Baseline; if Vertical then Above:=LastBoxBaseline(Box);
+    Lengths.Put(lmWidth,Box.W/Pixels); Lengths.Put(lmHeight,Above/Pixels);
+    Lengths.Put(lmDepth,(Box.H-Above)/Pixels);
   end;
-  Result:=DraftDimension(Code,MeasureEm(Size),LineWidth,Default,Points);
-  if Negative then Result:=-Result;
+  if not TryTeXLength(Value,Lengths,Points,[loExpression]) then Exit(Default);
+  Result:=EnsureRange(Round(Points*Pixels),-10000,10000);
 end;
 procedure TParagraphDraft.PositionParagraphBox(Box,Body:TDraftBox; Size:Integer; const Position,Inner,HeightSpec:string);
 var Above,Depth,Target:Integer; Align:string;
@@ -84,27 +60,20 @@ begin
     if (HeightSpec<>'') and (Align<>'t') and (Align<>'l') and (Align<>'s') then Box.Baseline:=0;
   end else Box.Baseline:=(Box.H+1) div 2+Round(MeasureEm(Size)*0.25);
 end;
-function DraftArrayStretch(const Source:string):Double;
-var Format:TFormatSettings;
-begin
-  Format:=DefaultFormatSettings; Format.DecimalSeparator:='.';
-  Result:=Max(0.1,StrToFloatDef(DraftSetting(Source,'arraystretch','1'),1,Format));
-end;
 function TParagraphDraft.TableBox(Node:TMathNode; Size:Integer):TDraftBox;
-var Model:TTeXTable; D:TParagraphDraft; Row,Cell:TMathNode; CellBox,CellFrame:TDraftBox;
+var Model:TTeXTable; Details:TTableRuleStyle; D:TParagraphDraft; Row,Cell:TMathNode; CellBox,CellFrame:TDraftBox;
     I,J,K,N,Pad,X,Y,TargetWidth,Rule,Top,Bottom,Extra,RuleWidth,RuleGap,StrutAbove,StrutBelow,BoundaryStyle,BoundaryWidth,OrderIndex,LeftPad,RightPad,OwnerRow,OwnerCol,SpanWidth,SpanHeight,Pass,FlexCount,FlexWidth,TotalWidth:Integer;
     Widths,Heights,Above,RowSkips,RowTops,BoundaryPads:array of Integer; Cells:TObjectList; Em,Points,BaseSkip,Stretch:Double; Settings,Skip:string;
     Order:TTableRowOrder; Caption:Boolean; Span:TTableSpan; Alignment,Material,OddColor,EvenColor,ColorName,ColorModel,Command:string; ReplacePadding:Boolean;
     ColorPosition,StripeStart:Integer; Background:TColor;
+  function Pixels(Metric:TBoxMetric):Integer;
+  begin Result:=EnsureRange(Round(Points*FStyles.BoxPoints(Metric,Macros)),0,10000); end;
   function ColorDirective(const Source,Name:string; out Color:TColor):Boolean;
-  var P,Q:Integer; Cmd,Model,Value:string;
+  var P:Integer; Cmd,Model,Value:string;
   begin
     Result:=False; P:=1;
-    while P<=Length(Source) do begin
-      if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Source,Q) then begin P:=Q; Continue; end;
-      Cmd:=ReadTeXCommand(Source,P); if Cmd<>Name then Continue;
+    while NextTeXCommand(Source,P,Cmd) do begin
+      if Cmd<>Name then Continue;
       Model:=ReadTeXGroup(Source,P,'[',']'); Value:=ReadTeXGroup(Source,P,'{','}');
       Color:=DocumentColor(Value,Model,Settings); Result:=True;
     end;
@@ -125,27 +94,23 @@ begin
   try
     InheritDraft(D);
     if not Model.Load(Node.TeX) then Exit;
-    Em:=MeasureEm(Size); Points:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
+    Em:=MeasureEm(Size); Points:=FPointPixels;
     Settings:=HeadingContext+Copy(FSource,1,MathSourceOffset(Node)-Length(Node.Prefix));
     Result.Color:=FDefaultColor; ColorDirective(Settings,'arrayrulecolor',Result.Color);
     StripeStart:=MaxInt; OddColor:=''; EvenColor:=''; ColorPosition:=1;
-    while ColorPosition<=Length(Settings) do begin
-      if Settings[ColorPosition]='%' then begin while (ColorPosition<=Length(Settings)) and (Settings[ColorPosition]<>#10) do Inc(ColorPosition); Continue; end;
-      if Settings[ColorPosition]<>'\' then begin Inc(ColorPosition); Continue; end;
-      K:=ColorPosition; if ReadTeXDefinition(Settings,K) then begin ColorPosition:=K; Continue; end;
-      Command:=ReadTeXCommand(Settings,ColorPosition);
+    while NextTeXCommand(Settings,ColorPosition,Command) do begin
       if Command='rowcolors' then begin
         ReadTeXGroup(Settings,ColorPosition,'[',']'); StripeStart:=StrToIntDef(ReadTeXGroup(Settings,ColorPosition,'{','}'),1);
         OddColor:=ReadTeXGroup(Settings,ColorPosition,'{','}'); EvenColor:=ReadTeXGroup(Settings,ColorPosition,'{','}');
       end;
     end;
-    Pad:=DraftDimension(DraftSetting(Settings,'tabcolsep','6pt'),Em,FMathWidth,Round(6*Points),Points);
-    RuleWidth:=DraftDimension(DraftSetting(Settings,'arrayrulewidth','0.4pt'),Em,FMathWidth,Max(1,Round(0.4*Points)),Points);
-    RuleGap:=DraftDimension(DraftSetting(Settings,'doublerulesep','2pt'),Em,FMathWidth,Round(2*Points),Points);
-    Result.AccentHeight:=RuleWidth;
+    Pad:=Pixels(lmTabColSep);
+    RuleWidth:=Pixels(lmArrayRuleWidth);
+    RuleGap:=Pixels(lmDoubleRuleSep);
+    Result.Art.AccentHeight:=RuleWidth;
     BaseSkip:=FTextStyle.Baseline*FTextStyle.Spread*Points;
-    Stretch:=DraftArrayStretch(Settings);
-    Extra:=DraftDimension(DraftSetting(Settings,'extrarowheight','0pt'),Em,FMathWidth,0,Points);
+    Stretch:=FStyles.ArrayStretch(Macros);
+    Extra:=Pixels(lmExtraRowHeight);
     StrutAbove:=Round((BaseSkip*0.7+Extra)*Stretch); StrutBelow:=Round(BaseSkip*0.3*Stretch);
     SetLength(BoundaryPads,Model.Columns.Count+1);
     for J:=0 to Model.Columns.Count do begin
@@ -172,7 +137,7 @@ begin
     for I:=0 to Node.Children.Count-1 do begin
       Row:=TMathNode(Node.Children[I]);
       Caption:=TTableRow(Model.Rows[I]).Caption;
-      K:=3; Skip:=ReadTeXGroup(TTableRow(Model.Rows[I]).Ending,K,'[',']');
+      Skip:=TTableRow(Model.Rows[I]).ExtraSpace;
       if Copy(Trim(Skip),1,1)='-' then RowSkips[I]:=-DraftDimension(Copy(Trim(Skip),2,MaxInt),Em,FMathWidth,0,Points)
       else RowSkips[I]:=DraftDimension(Skip,Em,FMathWidth,0,Points);
       for J:=0 to Model.Columns.Count-1 do begin
@@ -188,7 +153,7 @@ begin
         if (Alignment='X') and (Pass>0) then TargetWidth:=FlexWidth;
         if Caption then TargetWidth:=FMathWidth;
         if Alignment[1] in ['p','m','b'] then begin
-          K:=2; TargetWidth:=DraftDimension(ReadTeXGroup(Alignment,K,'{','}'),Em,FMathWidth,TargetWidth,MeasureEm(FMathBaseSize)/MathFontPoints(0));
+          K:=2; TargetWidth:=DraftDimension(ReadTeXGroup(Alignment,K,'{','}'),Em,FMathWidth,TargetWidth,FPointPixels);
         end;
         if (Span.Width<>'') and (Span.Width<>'*') and (Span.Width<>'=') then
           TargetWidth:=DraftDimension(Span.Width,Em,FMathWidth,TargetWidth,Points);
@@ -208,7 +173,7 @@ begin
             end;
           end;
           if Top=MaxInt then begin Top:=0; Bottom:=StrutAbove+StrutBelow; CellBox.W:=16; CellBox.Baseline:=StrutAbove; end;
-          for K:=0 to CellBox.Children.Count-1 do Dec(TDraftBox(CellBox.Children[K]).Y,Top);
+          CellBox.OffsetChildren(0,-Top);
           Dec(CellBox.Baseline,Top); CellBox.H:=Bottom-Top;
         end else begin CellBox:=TDraftBox.Create; CellBox.W:=16; CellBox.H:=StrutAbove+StrutBelow; CellBox.Baseline:=StrutAbove; end;
         if (Alignment[1] in ['p','m','b']) or ((Alignment='X') and (Pass>0)) then CellBox.W:=Max(CellBox.W,TargetWidth);
@@ -241,26 +206,27 @@ begin
       if OrderIndex<Length(Order) then I:=Order[OrderIndex]
       else if Length(Order)>0 then I:=Order[High(Order)]+1 else I:=Node.Children.Count;
       Caption:=(I<Model.Rows.Count) and TTableRow(Model.Rows[I]).Caption;
-      if (I<Length(Model.RowGaps)) and (Model.RowGaps[I]<>'') then Inc(Y,DraftDimension(Model.RowGaps[I],Em,FMathWidth,0,Points));
+      Details:=Model.RuleStyle(I);
+      if Details.Gap<>'' then Inc(Y,DraftDimension(Details.Gap,Em,FMathWidth,0,Points));
       BoundaryStyle:=Model.HorizontalStyle(I); BoundaryWidth:=RuleWidth;
       if BoundaryStyle>=3 then begin
         case BoundaryStyle of
-          3,5:BoundaryWidth:=DraftDimension(DraftSetting(Settings,'heavyrulewidth','0.08em'),Em,FMathWidth,Max(1,Round(0.08*Em)),Points);
-          6:BoundaryWidth:=DraftDimension(DraftSetting(Settings,'cmidrulewidth','0.03em'),Em,FMathWidth,Max(1,Round(0.03*Em)),Points);
-          else BoundaryWidth:=DraftDimension(DraftSetting(Settings,'lightrulewidth','0.05em'),Em,FMathWidth,Max(1,Round(0.05*Em)),Points);
+          3,5:BoundaryWidth:=Pixels(lmHeavyRuleWidth);
+          6:BoundaryWidth:=Pixels(lmMidRuleWidth);
+          else BoundaryWidth:=Pixels(lmLightRuleWidth);
         end;
-        if (I<Length(Model.HorizontalWidths)) and (Model.HorizontalWidths[I]<>'') then
-          BoundaryWidth:=DraftDimension(Model.HorizontalWidths[I],Em,FMathWidth,BoundaryWidth,Points);
-        if (I<Length(Model.RuleAbove)) and (Model.RuleAbove[I]<>'') then Inc(Y,DraftDimension(Model.RuleAbove[I],Em,FMathWidth,0,Points))
-        else if I>0 then Inc(Y,DraftDimension(DraftSetting(Settings,'aboverulesep','0.4ex'),Em,FMathWidth,Round(0.4*0.430556*Em),Points));
+        if Details.Width<>'' then
+          BoundaryWidth:=DraftDimension(Details.Width,Em,FMathWidth,BoundaryWidth,Points);
+        if Details.Above<>'' then Inc(Y,DraftDimension(Details.Above,Em,FMathWidth,0,Points))
+        else if I>0 then Inc(Y,Pixels(lmAboveRuleSep));
       end;
       Rule:=0; X:=0;
       for J:=0 to High(Widths) do begin
         K:=Model.HorizontalLine(I,J); Line(X,Y,X+Widths[J],Y,K,BoundaryWidth); Rule:=Max(Rule,K); Inc(X,Widths[J]);
       end;
       if Rule>0 then Inc(Y,BoundaryWidth+Max(0,Rule-1)*RuleGap);
-      if (I<Length(Model.RuleBelow)) and (Model.RuleBelow[I]<>'') then Inc(Y,DraftDimension(Model.RuleBelow[I],Em,FMathWidth,0,Points))
-      else if BoundaryStyle>=3 then Inc(Y,DraftDimension(DraftSetting(Settings,'belowrulesep','0.65ex'),Em,FMathWidth,Round(0.65*0.430556*Em),Points));
+      if Details.Below<>'' then Inc(Y,DraftDimension(Details.Below,Em,FMathWidth,0,Points))
+      else if BoundaryStyle>=3 then Inc(Y,Pixels(lmBelowRuleSep));
       if OrderIndex=Length(Order) then Break;
       X:=0; RowTops[I]:=Y;
       for J:=0 to High(Widths) do begin
@@ -314,6 +280,35 @@ begin
 
   finally D.Free; Cells.OwnsObjects:=True; Cells.Free; Model.Free; end;
 end;
+function RasterDPI(Stream:TStream):TPoint;
+var Header:array[0..17] of Byte; N,Kind:Cardinal; X,Y:Double;
+begin
+  { LCL drops the physical resolution when converting to a widget bitmap. }
+  Result:=Point(72,72);
+  if Stream.Read(Header,SizeOf(Header))<>SizeOf(Header) then Exit;
+  if (Header[0]=$FF) and (Header[1]=$D8) and (Header[2]=$FF) and (Header[3]=$E0) and
+    CompareMem(@Header[6],PChar('JFIF'),5) and (Header[13] in [1,2]) then begin
+    X:=Header[14]*256+Header[15]; Y:=Header[16]*256+Header[17];
+    if Header[13]=2 then begin X:=X*2.54; Y:=Y*2.54; end;
+  end else if (Header[0]=$89) and CompareMem(@Header[1],PChar('PNG'),3) then begin
+    Stream.Position:=8;
+    repeat
+      if Stream.Position+12>Stream.Size then Exit;
+      N:=BEtoN(Stream.ReadDWord); Kind:=BEtoN(Stream.ReadDWord);
+      if (N>Stream.Size-Stream.Position-4) or (Kind=$49444154) then Exit;  { IDAT }
+      if (Kind=$70485973) and (N=9) then Break;  { pHYs }
+      Stream.Seek(Int64(N)+4,soCurrent);
+    until False;
+    X:=BEtoN(Stream.ReadDWord)*0.0254; Y:=BEtoN(Stream.ReadDWord)*0.0254;
+    if Stream.ReadByte<>1 then Exit;
+  end else Exit;
+  if (X>=1) and (Y>=1) then Result:=Point(Round(X),Round(Y));
+end;
+function RasterScale(Width,Height,SourceWidth,SourceHeight:Integer):Double;
+begin
+  Result:=Min(1,Max(Max(128,Width*2)/SourceWidth,Max(128,Height*2)/SourceHeight));
+  Result:=Min(Result,Sqrt(1000000/(Double(SourceWidth)*SourceHeight)));
+end;
 procedure BoundFigureRaster(Picture:TPicture; Width,Height:Integer);
 var Source,Target:TLazIntfImage; PNG:TPortableNetworkGraphic; Scale,FX,FY,TX,TY:Double;
     W,H,X,Y,X0,X1,Y0,Y1:Integer; C00,C10,C01,C11,C:TFPColor;
@@ -321,8 +316,7 @@ var Source,Target:TLazIntfImage; PNG:TPortableNetworkGraphic; Scale,FX,FY,TX,TY:
   begin Result:=Round((A*(1-TX)+B*TX)*(1-TY)+(C*(1-TX)+D*TX)*TY); end;
 begin
   if not (Picture.Graphic is TRasterImage) or (Picture.Width<=0) or (Picture.Height<=0) then Exit;
-  Scale:=Min(1,Max(Max(128,Width*2)/Picture.Width,Max(128,Height*2)/Picture.Height));
-  Scale:=Min(Scale,Sqrt(1000000/(Double(Picture.Width)*Picture.Height)));
+  Scale:=RasterScale(Width,Height,Picture.Width,Picture.Height);
   if Scale>=0.99 then Exit;
   W:=Max(1,Round(Picture.Width*Scale)); H:=Max(1,Round(Picture.Height*Scale));
   Source:=TRasterImage(Picture.Graphic).CreateIntfImage; Target:=TLazIntfImage.Create(0,0); PNG:=TPortableNetworkGraphic.Create;
@@ -340,83 +334,117 @@ begin
     PNG.LoadFromIntfImage(Target); Picture.Assign(PNG);
   finally PNG.Free; Target.Free; Source.Free; end;
 end;
-function TParagraphDraft.PDFPagesBox(Node:TMathNode; Size:Integer):TDraftBox;
-var P,I,J,K,Count,TargetW,TargetH:Integer; FileName,Path,Code,Command,Key:string;
-    Values:TStringList; Entry:TDiagramOption; Doc:IVectorDocument;
-    Pages:TPDFPageNumbers; Page,Frame:TDraftBox; Image:TDraftImage;
-    PW,PH,PaperW,PaperH,Ratio,Scale:Double; Format:TFormatSettings;
-  procedure Settings(const Code:string);
-  var Entry:TDiagramOption;
-  begin
-    for Entry in DiagramOptions(Code) do
-      if Entry.HasValue then Values.Values[Entry.Name]:=Entry.Value else Values.Values[Entry.Name]:='true';
+function TParagraphDraft.ImageDocument(const Key,Path:string):IVectorDocument;
+var I:Integer;
+begin
+  if Key='' then Exit(nil);
+  if FImages<>nil then for I:=0 to FImages.Count-1 do
+    if Pos(Key,FImages[I])=1 then Exit(TDraftImage(FImages.Objects[I]).Surface.VectorDocument);
+  Result:=OpenVectorDocument(Path);
+end;
+function TParagraphDraft.CachedImage(const Key:string):TDraftImage;
+var I:Integer;
+begin
+  if (FImages=nil) or (Key='') then Exit(nil);
+  I:=FImages.IndexOf(Key);
+  if I<0 then Exit(nil);
+  Result:=TDraftImage(FImages.Objects[I]); Result.Retain;
+end;
+procedure TParagraphDraft.CacheImage(const Key:string; Image:TDraftImage);
+const Limit=4;
+var I:Integer; Old:TDraftImage;
+begin
+  if Key='' then Exit;
+  if FImages=nil then begin FImages:=TStringList.Create; FImages.CaseSensitive:=True; end;
+  { Detached layouts retain their own references. Evict only unused images. }
+  if FImages.Count>=Limit then for I:=0 to FImages.Count-1 do begin
+    Old:=TDraftImage(FImages.Objects[I]);
+    if Old.References=1 then begin FImages.Delete(I); Old.Release; Break; end;
   end;
+  if FImages.Count<Limit then begin FImages.AddObject(Key,Image); Image.Retain; end;
+end;
+function GraphicKey(const Name,Folder,Context:string; PDFOnly:Boolean; out Path:string):string;
+var FileName:string;
+begin
+  Result:=''; Path:=GraphicPath(Name,Folder,Context,PDFOnly);
+  if (Path='') and (Name<>'') and (ExtractFileName(Name)=Name) then begin
+    FileName:=Name;
+    if ExtractFileExt(Name)='' then FileName:=FileName+'.pdf';
+    Path:=FindTeXFile(FileName);
+  end;
+  Result:=PreviewFileStamp(Path);
+  if Result<>'' then Result:=Path+'|'+Result+'|';
+end;
+function GraphicScale(const Value:string):Double;
+var Format:TFormatSettings;
+begin
+  Format:=DefaultFormatSettings; Format.DecimalSeparator:='.';
+  Result:=StrToFloatDef(Value,1,Format);
+  if IsNan(Result) or IsInfinite(Result) then Exit(1);
+  Result:=EnsureRange(Result,0.001,100.0);
+end;
+procedure ReadGraphicOptions(Values:TStrings; const Source:string);
+var Entry:TDiagramOption;
+begin
+  for Entry in DiagramOptions(Source) do
+    if not Entry.HasValue then Values.Values[Entry.Name]:='true'
+    else if Entry.Name='pages' then Values.Values[Entry.Name]:=Entry.Value
+    else with Entry.ValueRange do Values.Values[Entry.Name]:=Copy(Source,First+1,Last-First);
+end;
+function TParagraphDraft.PDFPagesBox(Node:TMathNode; Size:Integer):TDraftBox;
+var P,I,TargetW,TargetH:Integer; FileName,Path,Code,Command,Key:string;
+    Values:TStringList; Doc:IVectorDocument;
+    Pages:TPDFPageNumbers; Page,Frame:TDraftBox; Image:TDraftImage;
+    PW,PH,PaperW,PaperH,Ratio,Scale:Double;
 begin
   Result:=TDraftBox.Create; Result.ID:=Node.ID; Result.W:=FMathWidth;
   Result.CharCount:=UTF8Length(Node.Text); Values:=TStringList.Create;
   try
     P:=1;
-    while P<=Length(HeadingContext) do begin
-      if HeadingContext[P]='%' then begin while (P<=Length(HeadingContext)) and (HeadingContext[P]<>#10) do Inc(P); Continue; end;
-      if HeadingContext[P]<>'\' then begin Inc(P); Continue; end;
-      I:=P; if ReadTeXDefinition(HeadingContext,I) then begin P:=I; Continue; end;
-      Command:=ReadTeXCommand(HeadingContext,P);
-      if Command='includepdfset' then Settings(ReadTeXGroup(HeadingContext,P,'{','}'));
+    if Pos('\includepdfset',HeadingContext)>0 then while NextTeXCommand(HeadingContext,P,Command) do begin
+      if Command='includepdfset' then ReadGraphicOptions(Values,ReadTeXGroup(HeadingContext,P,'{','}'));
     end;
-    P:=1; ReadTeXCommand(Node.Text,P); Settings(ReadTeXGroup(Node.Text,P,'[',']'));
-    FileName:=ReadTeXGroup(Node.Text,P,'{','}'); Path:=ExpandFileName(IncludeTrailingPathDelimiter(Directory)+FileName);
-    if (Copy(FileName,1,1)='/') or (Copy(FileName,1,1)='\') or (Copy(FileName,2,1)=':') then Path:=ExpandFileName(FileName);
-    if ExtractFileExt(Path)='' then begin Path:=Path+'.pdf'; FileName:=FileName+'.pdf'; end;
-    if not FileExists(Path) then begin Code:=FindTeXFile(FileName); if Code<>'' then Path:=Code; end;
-    Key:='PDFPages|'+Path+'|'+IntToStr(FileAge(Path))+'|';
-    if FImages=nil then FImages:=TStringList.Create; Doc:=nil;
-    for I:=0 to FImages.Count-1 do if Pos(Key,FImages[I])=1 then begin
-      Image:=TDraftImage(FImages.Objects[I]); Doc:=Image.Surface.VectorDocument; Break;
+    P:=1; ReadTeXCommand(Node.Text,P); ReadGraphicOptions(Values,ReadTeXGroup(Node.Text,P,'[',']'));
+    FileName:=ReadTeXGroup(Node.Text,P,'{','}');
+    Key:=GraphicKey(FileName,Directory,HeadingContext,True,Path);
+    Doc:=ImageDocument(Key,Path);
+    Pages:=PDFPageNumbers(Values.Values['pages'],VectorPageCount(Doc));
+    if Length(Pages)=0 then begin
+      { Keep the command addressable when the file, reader or selected page is unavailable. }
+      Page:=Leaf('PDF: '+FileName,-1,Size,0);
+      Frame:=TDraftBox.Create; Frame.ID:=Node.ID; Frame.CharCount:=Result.CharCount;
+      Frame.W:=Result.W; Frame.H:=Max(36,Page.H+12); Frame.Color:=clGray;
+      Frame.SetFrame(1); Frame.ClipChildren:=True; Frame.Children.Add(Page);
+      Page.X:=Max(6,(Frame.W-Page.W) div 2); Page.Y:=(Frame.H-Page.H) div 2;
+      Frame.Baseline:=Page.Y+Page.Baseline; Result.Children.Add(Frame);
+      Result.H:=Frame.H; Result.Baseline:=Frame.Baseline; Exit;
     end;
-    if Doc=nil then Doc:=OpenVectorDocument(Path);
-    if Doc=nil then begin
-      Page:=Leaf('PDF: '+FileName,Node.ID,Size,0); Page.Shape:=12; Result.Children.Add(Page);
-      Result.H:=Page.H; Result.Baseline:=Page.Baseline; Exit;
-    end;
-    Count:=Min(4096,VectorPageCount(Doc));
-    Pages:=PDFPageNumbers(Values.Values['pages'],Count);
     DocumentPaperSize(HeadingContext,PaperW,PaperH);
     if Values.Values['landscape']='true' then begin Ratio:=PaperW; PaperW:=PaperH; PaperH:=Ratio; end;
-    Format:=DefaultFormatSettings; Format.DecimalSeparator:='.'; Scale:=StrToFloatDef(Values.Values['scale'],1,Format);
-    Scale:=EnsureRange(Scale,0.001,100);
+    Scale:=GraphicScale(Values.Values['scale']);
     for I:=0 to High(Pages) do begin
       PW:=PaperW*72/72.27; PH:=PaperH*72/72.27;
-      if Pages[I]>0 then Doc.PageSize(Pages[I],PW,PH);
+      if (Pages[I]>0) and (not Doc.PageSize(Pages[I],PW,PH) or (PW<=0) or (PH<=0)) then begin
+        PW:=PaperW*72/72.27; PH:=PaperH*72/72.27;
+      end;
       TargetW:=FMathWidth; TargetH:=Max(1,Round(TargetW*PaperH/PaperW));
       if Values.Values['fitpaper']='true' then TargetH:=Max(1,Round(TargetW*PH/PW));
       Frame:=TDraftBox.Create; Frame.W:=TargetW; Frame.H:=TargetH; Frame.Y:=Result.H;
-      Frame.ID:=Node.ID; Frame.CharCount:=UTF8Length(Node.Text);
-      Frame.Shape:=9; Frame.Color:=clGray; SetLength(Frame.Lines,4);
-      Frame.Lines[0].A:=Point(0,0); Frame.Lines[0].B:=Point(TargetW,0);
-      Frame.Lines[1].A:=Point(TargetW,0); Frame.Lines[1].B:=Point(TargetW,TargetH);
-      Frame.Lines[2].A:=Point(TargetW,TargetH); Frame.Lines[2].B:=Point(0,TargetH);
-      Frame.Lines[3].A:=Point(0,TargetH); Frame.Lines[3].B:=Point(0,0);
-      if HideEditingMarks then Frame.Lines:=nil;
+      Frame.ID:=Node.ID; Frame.CharCount:=Result.CharCount;
+      Frame.Color:=clGray; Frame.SetFrame(Ord(not HideEditingMarks));
       if Pages[I]>0 then begin
         Page:=TDraftBox.Create; Page.Shape:=10; Page.Text:=FileName; Page.FontName:=FDefaultFont;
-        Page.ID:=Node.ID; Page.CharCount:=UTF8Length(Node.Text);
+        Page.ID:=Node.ID; Page.CharCount:=Result.CharCount;
         Ratio:=Min(TargetW/Max(1,PW),TargetH/Max(1,PH));
-        if Values.Values['noautoscale']='true' then Ratio:=MeasureEm(FMathBaseSize)/MathFontPoints(0)*72.27/72;
+        if Values.Values['noautoscale']='true' then Ratio:=FPointPixels*72.27/72;
         Page.W:=Max(1,Round(PW*Ratio*Scale)); Page.H:=Max(1,Round(PH*Ratio*Scale));
         Page.X:=(TargetW-Page.W) div 2; Page.Y:=(TargetH-Page.H) div 2;
-        Code:=Key+IntToStr(Pages[I]); J:=FImages.IndexOf(Code); Image:=nil;
-        if J>=0 then Image:=TDraftImage(FImages.Objects[J]);
-        if Image<>nil then Image.Retain else begin
+        Code:=Key+'page:'+IntToStr(Pages[I]); Image:=CachedImage(Code);
+        if Image=nil then begin
           Image:=TDraftImage.Create; Image.Surface.SetVector(Doc,Pages[I]);
-          { Replaced files/pages must not leave all four cache slots pinned
-            to unused documents. Detached boxes retain their own reference. }
-          if FImages.Count>=4 then for K:=FImages.Count-1 downto 0 do
-            if TDraftImage(FImages.Objects[K]).References=1 then begin
-              TDraftImage(FImages.Objects[K]).Release; FImages.Delete(K); if FImages.Count<4 then Break;
-            end;
-          if FImages.Count<4 then begin Image.Retain; FImages.AddObject(Code,Image); end;
+          CacheImage(Code,Image);
         end;
-        Page.Image:=Image; Page.Picture:=Image.Picture; Page.Surface:=Image.Surface;
+        Page.Art.Image:=Image;
         Page.Surface.SetSourceGraphics(Node.Text); Frame.Children.Add(Page);
       end;
       Result.Children.Add(Frame); Inc(Result.H,Frame.H);
@@ -426,58 +454,77 @@ begin
   finally Values.Free; end;
 end;
 function TParagraphDraft.FigureBox(Node:TMathNode; Size:Integer):TDraftBox;
-var P,I:Integer; Options,FileName,Path,S,Key:string; Values:TStringList; W,H:Integer; Doc:IVectorDocument; PW,PH:Double; Image:TDraftImage;
+var P,Page,W,H:Integer; Options,FileName,Path,Key,Asset:string; Values:TStringList;
+    Doc:IVectorDocument; PW,PH,Em,Scale:Double; Image:TDraftImage;
+  procedure SizeImage;
+  var X,Y:Integer; HeightKey:string;
+  begin
+    Scale:=GraphicScale(Values.Values['scale']);
+    HeightKey:=Values.Values['height'];
+    if HeightKey='' then HeightKey:=Values.Values['totalheight'];
+    X:=DraftDimension(Values.Values['width'],Em,FMathWidth,-1,FPointPixels);
+    Y:=DraftDimension(HeightKey,Em,FMathWidth,-1,FPointPixels);
+    if (X>=0) and (Y>=0) and not SameText(Values.Values['keepaspectratio'],'true') then begin
+      W:=X; H:=Y; Exit;
+    end;
+    if X>=0 then Scale:=X/PW;
+    if Y>=0 then begin
+      if X<0 then Scale:=Y/PH else Scale:=Min(Scale,Y/PH);
+    end;
+    W:=Round(EnsureRange(PW*Scale,0.0,10000.0)); H:=Round(EnsureRange(PH*Scale,0.0,10000.0));
+  end;
+  procedure LoadRaster;
+  var Stream:TFileStream; DPI,Pixels:TPoint; Ext:string; Ratio:Double; Factor:TJPEGScale;
+  begin
+    Stream:=TFileStream.Create(Path,fmOpenRead or fmShareDenyNone);
+    try
+      DPI:=RasterDPI(Stream); Stream.Position:=0; Ext:=LowerCase(ExtractFileExt(Path));
+      if (Ext='.jpg') or (Ext='.jpeg') then begin
+        Pixels:=TFPReaderJPEG.ImageSize(Stream); Stream.Position:=0;
+        if (Pixels.X<=0) or (Pixels.Y<=0) then Exit;
+        PW:=Pixels.X*FPointPixels*72.27/DPI.X; PH:=Pixels.Y*FPointPixels*72.27/DPI.Y;
+        SizeImage;
+        Ratio:=RasterScale(W,H,Pixels.X,Pixels.Y); Factor:=jsFullSize;
+        while (Factor<jsEighth) and (Ratio<=0.5) do begin Inc(Factor); Ratio:=Ratio*2; end;
+        Image.Picture.Jpeg.Scale:=Factor; Image.Picture.Jpeg.LoadFromStream(Stream);
+      end else begin
+        Image.Picture.LoadFromStreamWithFileExt(Stream,Ext);
+        PW:=Image.Picture.Width*FPointPixels*72.27/DPI.X;
+        PH:=Image.Picture.Height*FPointPixels*72.27/DPI.Y;
+      end;
+    finally Stream.Free; end;
+  end;
 begin
   Result:=TDraftBox.Create; Result.Shape:=10; Result.ID:=Node.ID; Result.Size:=Size;
   P:=1; ReadTeXCommand(Node.Text,P); if (P<=Length(Node.Text)) and (Node.Text[P]='*') then Inc(P);
-  SkipTeXSpace(Node.Text,P); Options:=ReadTeXGroup(Node.Text,P,'[',']'); FileName:=ReadTeXGroup(Node.Text,P,'{','}');
-  Path:=FileName;
-  if (Copy(FileName,1,1)<>'/') and (Copy(FileName,1,1)<>'\') and (Copy(FileName,2,1)<>':') then
-    Path:=IncludeTrailingPathDelimiter(Directory)+FileName;
-  Path:=ExpandFileName(Path);
-  if ExtractFileExt(Path)='' then for S in TStringArray.Create('.pdf','.png','.jpg','.jpeg','.bmp') do if FileExists(Path+S) then begin Path:=Path+S; Break; end;
-  Key:=Path+'|'+IntToStr(FileAge(Path))+'|'+Node.Text+'|'+IntToStr(FMathWidth)+'|'+FloatToStr(MeasureEm(Size));
-  if FImages=nil then FImages:=TStringList.Create;
-  I:=FImages.IndexOf(Key); Image:=nil; if I>=0 then Image:=TDraftImage(FImages.Objects[I]);
-  if Image<>nil then begin
-    Image.Retain; Result.Image:=Image; Result.Picture:=Image.Picture; Result.Surface:=Image.Surface;
-    W:=Image.Width; H:=Image.Height;
-  end else begin
-  Image:=TDraftImage.Create; Result.Image:=Image; Result.Picture:=Image.Picture; Result.Surface:=Image.Surface;
-  W:=Min(FMathWidth,Round(MeasureEm(Size)*12)); H:=W*2 div 3;
-  try
-    if LowerCase(ExtractFileExt(Path))='.pdf' then begin
-      Doc:=OpenVectorDocument(Path); if Doc<>nil then begin
-        if Doc.PageSize(1,PW,PH) then H:=Round(W*PH/PW);
-        { PDF drawing uses the bounded vector cache. Keep only dimensions
-          during layout; an eager fallback raster was never painted. }
-        Result.Surface.SetVector(Doc,1);
-      end;
-    end else if FileExists(Path) then Result.Picture.LoadFromFile(Path);
-  except Result.Picture.Clear; end;
-  if (Result.Picture.Width>0) and (Result.Picture.Height>0) then begin
-    W:=Min(FMathWidth,Result.Picture.Width); H:=Round(W*Result.Picture.Height/Result.Picture.Width);
-  end;
-  Values:=TStringList.Create;
-  try
-    Values.Delimiter:=','; Values.StrictDelimiter:=True; Values.DelimitedText:=Options;
-    if Values.Values['width']<>'' then begin
-      I:=DraftDimension(Values.Values['width'],MeasureEm(Size),FMathWidth,W,MeasureEm(FMathBaseSize)/MathFontPoints(0)); H:=Round(H*I/Max(1,W)); W:=I;
-    end;
-    if Values.Values['height']<>'' then begin
-      I:=DraftDimension(Values.Values['height'],MeasureEm(Size),FMathWidth,H,MeasureEm(FMathBaseSize)/MathFontPoints(0));
-      if Values.Values['width']='' then W:=Round(W*I/Max(1,H)); H:=I;
-    end;
-  finally Values.Free; end;
-  if Result.Surface.VectorDocument=nil then BoundFigureRaster(Result.Picture,W,H);
-  Image.Width:=W; Image.Height:=H;
-  { Reuse unchanged image files while typing in their captions. Four entries
-    bound cache retention; boxes retain assets independently during a layout. }
-  if FImages.Count>=4 then for I:=FImages.Count-1 downto 0 do
-    if TDraftImage(FImages.Objects[I]).References=1 then begin TDraftImage(FImages.Objects[I]).Release; FImages.Delete(I); if FImages.Count<4 then Break; end;
-  if FImages.Count<4 then begin Image.Retain; FImages.AddObject(Key,Image); end;
-  end;
-  Result.W:=W; Result.H:=H; Result.Baseline:=H; Result.Text:=FileName; Result.FontName:=FDefaultFont;
-  Result.CharCount:=UTF8Length(Node.Text); SetLength(Result.Stops,Result.CharCount+1);
-  for I:=1 to Result.CharCount do Result.Stops[I]:=W;
+  Options:=ReadTeXGroup(Node.Text,P,'[',']'); FileName:=ReadTeXGroup(Node.Text,P,'{','}');
+  Asset:=GraphicKey(FileName,Directory,HeadingContext,False,Path); Em:=MeasureEm(Size);
+  if Asset<>'' then Key:=Asset+Options+'|'+IntToStr(FMathWidth)+'|'+IntToStr(FLineWidth)+'|'+FloatToStr(Em)
+  else Key:='';
+  Image:=CachedImage(Key);
+  if Image=nil then begin
+    Image:=TDraftImage.Create; Result.Art.Image:=Image;
+    PW:=Max(1.0,Min(FMathWidth,Em*12)); PH:=PW*2/3;
+    Values:=TStringList.Create;
+    try
+      ReadGraphicOptions(Values,Options);
+      if SameText(ExtractFileExt(Path),'.pdf') then begin
+        Doc:=ImageDocument(Asset,Path); Page:=StrToIntDef(Values.Values['page'],1);
+        if (Doc<>nil) and (Page>0) and (Page<=VectorPageCount(Doc)) and
+          Doc.PageSize(Page,PW,PH) and (PW>0) and (PH>0) then begin
+          PW:=PW*FPointPixels*72.27/72; PH:=PH*FPointPixels*72.27/72;
+          Image.Surface.SetVector(Doc,Page);
+        end;
+      end else if Path<>'' then
+        try LoadRaster; except Image.Picture.Clear; end;
+      if (PW<=0) or (PH<=0) then begin PW:=Max(1.0,Em*12); PH:=PW*2/3; end;
+      SizeImage;
+    finally Values.Free; end;
+    if Image.Surface.VectorDocument=nil then BoundFigureRaster(Image.Picture,W,H);
+    Image.Width:=W; Image.Height:=H;
+    if (Image.Picture.Width>0) or (Image.Surface.VectorDocument<>nil) then CacheImage(Key,Image);
+  end else Result.Art.Image:=Image;
+  Result.W:=Image.Width; Result.H:=Image.Height; Result.Baseline:=Result.H;
+  Result.Text:=FileName; Result.FontName:=FDefaultFont;
+  Result.SetAtomicStops(UTF8Length(Node.Text));
 end;

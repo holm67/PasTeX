@@ -3,16 +3,26 @@ unit CommandHints;
 {$mode objfpc}{$H+}
 interface
 uses Classes, TeXMacros;
+function SuggestedArgumentCount(const Command:string):Integer;
 procedure CollectCommandHints(Base:TMacroRegistry; const BeforeCaret:string; MathMode:Boolean; Dest:TStringList; ScopeResult:TMacroRegistry=nil);
 implementation
-uses SysUtils, MathCommands, MathModel, TeXFontData;
+uses TeXInputs, SysUtils, MathCommands, MathModel, TeXFontData, TeXSectioning;
+function SuggestedArgumentCount(const Command:string):Integer;
+begin
+  Result:=TextStyleArity(Command); if Result>=0 then Exit;
+  if IsTextFormat(Command) or (SectionIndex(Command)>=0) then Exit(1);
+  if IsTeXInputCommand(Command) then Exit(1+Ord(IsTeXImportCommand(Command)));
+  case Command of
+    'documentclass','usepackage','title','author','date','label','ref','pageref','cite':Result:=1;
+    'setlength','addtolength':Result:=2;
+    else Result:=MathArgumentCount(Command);
+  end;
+end;
 procedure CollectCommandHints(Base:TMacroRegistry; const BeforeCaret:string; MathMode:Boolean; Dest:TStringList; ScopeResult:TMacroRegistry);
-const TextCommands='TeX LaTeX emph textbf textit textsl textsc textsf texttt textrm textnormal underline mbox fbox';
-  MathStructures='frac sqrt overline underline hat widehat tilde widetilde bar dot ddot vec acute grave breve check '+
-    'underbrace overbrace mathrm mathit mathbf mathsf mathtt mathcal left int oint';
-  BodyCommands='section subsection subsubsection chapter part paragraph subparagraph tableofcontents listoffigures listoftables maketitle';
-var Scopes:TList; Scope:TMacroRegistry; Names:TStringList; Name,Command,Code:string;
-    Info:TMacroInfo; P,Q,A,I:Integer;
+const BodyCommands='tableofcontents listoffigures listoftables maketitle';
+var Scopes:TList; Scope:TMacroRegistry; Names:TStringList; Name,Command,Code,Source:string;
+    Mode:TTeXConditionalMode;
+    Info:TMacroInfo; P,Q,A,I:Integer; GlobalDefinition:Boolean; Assignment:TTeXRegisterAssignment;
   procedure LocalScope;
   begin
     if (Scopes.Count>1) and (Scopes.Last=Scopes[Scopes.Count-2]) then begin
@@ -45,36 +55,44 @@ begin
   Dest.Clear; Dest.CaseSensitive:=True; Dest.UseLocale:=False; Dest.Duplicates:=dupIgnore; Dest.Sorted:=True;
   Scopes:=TList.Create; Names:=TStringList.Create;
   try
-    Scope:=Base.Clone; Scopes.Add(Scope); P:=1;
+    Scope:=Base.Clone; Scopes.Add(Scope); P:=1; Source:=BeforeCaret;
+    if MathMode then Mode:=cmMath else Mode:=cmText;
     { Definitions later in the same paragraph must not leak into hints.
       Preserve local TeX groups without reparsing package sources per key. }
-    while P<=Length(BeforeCaret) do begin
-      case BeforeCaret[P] of
-        '%':begin while (P<=Length(BeforeCaret)) and (BeforeCaret[P]<>#10) do Inc(P); Continue; end;
+    while P<=Length(Source) do begin
+      case Source[P] of
+        '%':begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
         '{':begin Scopes.Add(Scope); Inc(P); Continue; end;
         '}':begin LeaveScope; Inc(P); Continue; end;
         '\':begin
           A:=P; Q:=P;
-          if SkipTeXLiteral(BeforeCaret,Q) then begin P:=Q; Continue; end;
-          if ReadTeXDefinition(BeforeCaret,Q) or ReadTeXEnvironmentDefinition(BeforeCaret,Q) then begin
-            Code:=Copy(BeforeCaret,A,Q-A); P:=A; Command:=ReadTeXCommand(BeforeCaret,P); P:=Q;
+          if SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
+          if SelectTeXBranch(Source,P,Scope,Mode) then Continue;
+          if ReadTeXSwitch(Source,Q,Scope) then begin
+            LocalScope; Scope.ApplyDefinition(Copy(Source,A,Q-A),Scopes); P:=Q; Continue;
+          end;
+          if ReadTeXRegisterAssignment(Source,Q,Assignment,Scope) then begin
+            if not Assignment.Global then LocalScope;
+            Scope.ApplyDefinition(Copy(Source,A,Q-A),Scopes); P:=Q; Continue;
+          end;
+          if ReadTeXDefinition(Source,Q) or ReadTeXTheoremDefinition(Source,Q) then begin
+            Code:=Copy(Source,A,Q-A); P:=A; Command:=ReadTeXDefinitionCommand(Source,P,GlobalDefinition); P:=Q;
             if Complete(Code) and ((Copy(Code,Length(Code),1)='}') or (Copy(Code,Length(Code),1)=']') or (Command='let') or (Command='undef')) then begin
-              if (Command='gdef') or (Command='xdef') then begin
-                for I:=0 to Scopes.Count-1 do
-                  if (I=0) or (Scopes[I]<>Scopes[I-1]) then TMacroRegistry(Scopes[I]).ApplyDefinitions(Code);
-              end else begin LocalScope; Scope.ApplyDefinitions(Code); end;
+              if not GlobalDefinition then LocalScope;
+              Scope.ApplyDefinition(Code,Scopes);
             end;
             Continue;
           end;
-          Command:=ReadTeXCommand(BeforeCaret,P);
+          Command:=ReadTeXCommand(Source,P);
           if (Command='begingroup') or (Command='bgroup') then Scopes.Add(Scope)
           else if (Command='endgroup') or (Command='egroup') then LeaveScope
-          else if Command='begin' then begin ReadTeXGroup(BeforeCaret,P,'{','}'); Scopes.Add(Scope); end
-          else if Command='end' then begin ReadTeXGroup(BeforeCaret,P,'{','}'); LeaveScope; end
+          else if Command='begin' then begin ReadTeXGroup(Source,P,'{','}'); Scopes.Add(Scope); end
+          else if Command='end' then begin ReadTeXGroup(Source,P,'{','}'); LeaveScope; end
           else if IsTeXInputCommand(Command) or
             (Command='usepackage') or (Command='documentclass') then begin
-            ReadTeXGroup(BeforeCaret,P,'[',']'); ReadTeXGroup(BeforeCaret,P,'{','}');
-            LocalScope; Scope.ApplyDefinitions(Copy(BeforeCaret,A,P-A));
+            if IsTeXInputCommand(Command) then ReadTeXInput(Source,Command,P)
+            else begin ReadTeXGroup(Source,P,'[',']'); ReadTeXGroup(Source,P,'{','}'); end;
+            LocalScope; Scope.ApplyDefinitions(Copy(Source,A,P-A));
           end;
         end;
         else Inc(P);
@@ -82,10 +100,23 @@ begin
     end;
     if MathMode then begin
       TeXCoreSymbolNames(Dest); MathCommandNames(MathStructures,Dest); MathCommandNames(CommonMathFunctions,Dest);
+      if Scope.AMSMath then MathCommandNames(AMSStructures,Dest);
     end else begin
-      MathCommandNames(TextCommands+' label ref pageref cite input include verb newline noindent indent hspace vspace',Dest);
+      MathCommandNames(TextFormats+' '+CoreTextCommands,Dest);
+      for Name in SectionNames do if Scope.IsDefined(Name) then Dest.Add('\'+Name);
       MathCommandNames(BodyCommands,Names);
       for Name in Names do if Scope.Find(Copy(Name,2,MaxInt))<>nil then Dest.Add(Name);
+    end;
+    if not MathMode then begin
+      if Scope.HasImport('subfiles.sty') then MathCommandNames('subfile subfileinclude',Dest);
+      if Scope.HasImport('import.sty') or Scope.HasImport('subfiles.sty') then
+        MathCommandNames('import subimport inputfrom subinputfrom includefrom subincludefrom',Dest);
+    end;
+    if Scope.HasImport('ifthen.sty') then
+      MathCommandNames('ifthenelse newboolean provideboolean setboolean',Dest);
+    if Scope.HasImport('etoolbox.sty') then begin
+      MathCommandNames(ToolboxSwitches,Dest);
+      for Name in ToolboxTests do MathCommandNames(Name,Dest);
     end;
     if Scope.Presentation then begin
       MathCommandNames('only onslide uncover visible invisible alert structure alt temporal action pause',Dest);
@@ -95,7 +126,9 @@ begin
     for Name in Names do begin
       if (Pos('@',Name)>0) or (Pos(':',Name)>0) or (Pos('PasTeX',Name)>0) then Continue;
       Info:=Scope.Find(Copy(Name,2,MaxInt)); if (Info=nil) or Info.Undefined then Continue;
-      if Info.PackageSource='' then Dest.Add(Name)
+      if Info.PreviewAdapter='mathbox' then begin if MathMode then Dest.Add(Name); end
+      else if (Info.PackageSource='') or (Info.PreviewAdapter='phantom') or (Info.PreviewAdapter='measure') or
+        (Info.PreviewAdapter='smash') or (Info.PreviewAdapter='overlap') or (Info.PreviewAdapter='strut') then Dest.Add(Name)
       else if MathMode and ((Info.SymbolClass<>'') or (Info.GlyphFont<>'') or (Info.GlyphPlan<>'') or
         (Info.NativeName<>'') or (MathArgumentCount(Copy(Name,2,MaxInt))>=0)) then Dest.Add(Name)
       else if ((Info.PreviewAdapter='units') or (Info.PreviewAdapter='derivative') or

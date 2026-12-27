@@ -8,6 +8,7 @@ type
   TBibliographyItems=array of TBibliographyItem;
   TBibliographyEntry=class
     Key,Kind:string;
+    Number:Integer;
     Fields:TStringList;
     constructor Create;
     destructor Destroy; override;
@@ -17,21 +18,23 @@ type
   TBibliographyData=class
   private
     FEntries:TObjectList;
-    FKeys,FOrder,FCited,FNumbers:TStringList;
-    FStamp,FNumberStamp,FStyle:string;
-    FEnabled,FSortCitations,FBiblatex:Boolean;
-    procedure ReadDatabase(const Source:string);
-    procedure UpdateNumbers;
+    FKeys,FOrder,FNumbers,FCitationOffsets:TStringList;
+    FStamp,FNumberStamp,FStyle,FCiteStyle:string;
+    FEnabled,FCitationOrder,FBiblatex:Boolean;
+    procedure ReadDatabase(const Source:string; Aliases:TStrings; var ExpansionLeft:Integer);
+    procedure UpdateNumbers(Cited:TStrings);
   public
     constructor Create;
     destructor Destroy; override;
-    procedure Load(const Source,Directory:string);
+    procedure Load(const Source,Directory:string; Manual:TStrings=nil);
     function LayoutSignature:string;
+    function CitationOffset(const Key:string):Integer;
     function Citation(const Keys,Command,PreNote,PostNote:string; Numbers:TStrings):string;
-    function FormattedItems:TBibliographyItems;
+    function FormattedItems(const Options:string=''):TBibliographyItems;
   end;
 implementation
-uses SysUtils, StrUtils, TeXMacros, TeXBibliography, TikZModel;
+uses SysUtils, TeXMacros, TeXBibliography, SourceBuffers;
+const MaxDatabaseBytes=2*1024*1024; MaxBibliographyBytes=2*MaxDatabaseBytes;
 constructor TBibliographyEntry.Create;
 begin inherited; Fields:=TStringList.Create; Fields.CaseSensitive:=False; end;
 destructor TBibliographyEntry.Destroy;
@@ -50,25 +53,38 @@ begin
   end;
   Result:=Trim(Result);
 end;
+function NextAuthor(const Value:string; var P:Integer):string;
+var Start,Depth:Integer;
+begin
+  Start:=P; Depth:=0;
+  while P<=Length(Value) do begin
+    case Value[P] of
+      '\':if P<Length(Value) then Inc(P);
+      '{':Inc(Depth);
+      '}':if Depth>0 then Dec(Depth);
+      ' ',#9,#10,#13:if (Depth=0) and (P+4<=Length(Value)) and
+        (Value[P+4] in [' ',#9,#10,#13]) and SameText(Copy(Value,P+1,3),'and') then Break;
+    end;
+    Inc(P);
+  end;
+  Result:=Trim(Copy(Value,Start,P-Start));
+  if P<=Length(Value) then Inc(P,5);
+end;
 function TBibliographyEntry.Author:string;
-var Value,Name:string; P,Q,Depth,Count:Integer;
+var Value,Name,First:string; P:Integer;
 begin
   Result:=''; Value:=Fields.Values['author']; if Value='' then Value:=Fields.Values['editor'];
-  P:=1; Count:=0;
+  P:=1; First:='';
   while P<=Length(Value) do begin
-    Q:=P; Depth:=0;
-    while Q<=Length(Value) do begin
-      if Value[Q]='{' then Inc(Depth) else if Value[Q]='}' then Dec(Depth);
-      if (Depth=0) and (Copy(Value,Q,5)=' and ') then Break; Inc(Q);
-    end;
-    Name:=Trim(Copy(Value,P,Q-P));
+    Name:=NextAuthor(Value,P);
     if Copy(Name,1,1)<>'{' then begin
       if Pos(',',Name)>0 then Name:=Copy(Name,1,Pos(',',Name)-1)
       else if LastDelimiter(' ',Name)>0 then Name:=Copy(Name,LastDelimiter(' ',Name)+1,MaxInt);
     end;
-    Name:=Plain(Name); Inc(Count);
-    if Count>2 then begin Result:=Copy(Result,1,Pos(' and ',Result)-1)+' et al.'; Break; end;
-    if Result<>'' then Result:=Result+' and '; Result:=Result+Name; P:=Q+5;
+    Name:=Plain(Name);
+    if First='' then begin First:=Name; Result:=Name; end
+    else if P>Length(Value) then Result:=First+' and '+Name
+    else Exit(First+' et al.');
   end;
   if Result='' then Result:=Plain(Fields.Values['label']); if Result='' then Result:=Key;
 end;
@@ -80,158 +96,186 @@ end;
 constructor TBibliographyData.Create;
 begin
   inherited; FEntries:=TObjectList.Create(True); FKeys:=TStringList.Create;
-  FKeys.Sorted:=True; FKeys.CaseSensitive:=True; FOrder:=TStringList.Create; FOrder.Sorted:=True;
-  FCited:=TStringList.Create; FCited.CaseSensitive:=True;
-  FNumbers:=TStringList.Create; FNumbers.Sorted:=True; FNumbers.CaseSensitive:=True;
+  FKeys.Sorted:=True; FKeys.CaseSensitive:=True; FOrder:=TStringList.Create; FOrder.CaseSensitive:=True; FOrder.Sorted:=True;
+  FNumbers:=TStringList.Create;
+  FCitationOffsets:=TStringList.Create; FCitationOffsets.CaseSensitive:=True;
+  FCitationOffsets.UseLocale:=False; FCitationOffsets.Sorted:=True;
 end;
 destructor TBibliographyData.Destroy;
-begin FNumbers.Free; FCited.Free; FOrder.Free; FKeys.Free; FEntries.Free; inherited; end;
+begin FCitationOffsets.Free; FNumbers.Free; FOrder.Free; FKeys.Free; FEntries.Free; inherited; end;
+function TBibliographyData.CitationOffset(const Key:string):Integer;
+begin
+  Result:=FCitationOffsets.IndexOf(Key);
+  if Result>=0 then Result:=PtrInt(FCitationOffsets.Objects[Result])-1;
+end;
 function TBibliographyData.LayoutSignature:string;
 begin Result:=''; if FEnabled then Result:=FStamp+#1+FNumbers.Text; end;
-procedure TBibliographyData.UpdateNumbers;
-var Cited:TStringList; Stamp,Key,Value:string; I,Count:Integer; All:Boolean;
-  procedure Add(const Key:string);
+procedure TBibliographyData.UpdateNumbers(Cited:TStrings);
+var Stamp,Key:string; I:Integer; All:Boolean; E:TBibliographyEntry;
+  procedure NumberEntry(Entry:TBibliographyEntry);
   begin
-    if (FKeys.IndexOf(Key)<0) or (FNumbers.IndexOfName(Key)>=0) then Exit;
-    Inc(Count); FNumbers.Add(Key+'='+IntToStr(Count));
+    Entry.Number:=FNumbers.AddObject(Entry.Key,Entry)+1;
   end;
 begin
-  Stamp:=FStamp+#0+IntToStr(Ord(FSortCitations))+#0+FCited.Text;
+  Stamp:=IntToStr(Ord(FCitationOrder))+#0+Cited.Text;
   if Stamp=FNumberStamp then Exit;
-  FNumberStamp:=Stamp; FNumbers.Clear; Count:=0; Cited:=TStringList.Create;
-  try
-    Cited.CaseSensitive:=True; Cited.Assign(FCited); Cited.Sorted:=True; All:=Cited.IndexOf('*')>=0;
-    if FSortCitations then begin
-      for Key in FCited do Add(Key);
-      if All then for I:=0 to FEntries.Count-1 do Add(TBibliographyEntry(FEntries[I]).Key);
-    end else for Value in FOrder do begin
-      Key:=Copy(Value,Pos(#1,Value)+1,MaxInt);
-      if All or (Cited.IndexOf(Key)>=0) then Add(Key);
-    end;
-  finally Cited.Free; end;
+  FNumberStamp:=Stamp; FNumbers.Clear; All:=False;
+  for I:=0 to FEntries.Count-1 do TBibliographyEntry(FEntries[I]).Number:=0;
+  for Key in Cited do begin
+    if Key='*' then begin All:=True; Continue; end;
+    I:=FKeys.IndexOf(Key); if I<0 then Continue;
+    E:=TBibliographyEntry(FKeys.Objects[I]); if E.Number<>0 then Continue;
+    { A negative value marks a citation awaiting bibliography order. }
+    if FCitationOrder then NumberEntry(E) else E.Number:=-1;
+  end;
+  if FCitationOrder and not All then Exit;
+  for I:=0 to FEntries.Count-1 do begin
+    if FCitationOrder then E:=TBibliographyEntry(FEntries[I])
+    else E:=TBibliographyEntry(FOrder.Objects[I]);
+    if (E.Number<0) or (All and (E.Number=0)) then NumberEntry(E);
+  end;
 end;
-procedure TBibliographyData.ReadDatabase(const Source:string);
-var P,A,Index:Integer; Kind,Body,Name,Value,Part:string; E:TBibliographyEntry;
+procedure TBibliographyData.ReadDatabase(const Source:string; Aliases:TStrings; var ExpansionLeft:Integer);
+var P,A,Index:Integer; Kind,Body,Key,Name,Value,Part:string; E:TBibliographyEntry;
   function Atom:string;
-  var First:Integer;
+  var First,I:Integer; AliasValue:string;
   begin
     SkipTeXSpace(Body,P); Result:=''; if P>Length(Body) then Exit;
-    if Body[P]='{' then Exit(ReadTeXGroup(Body,P,'{','}'));
+    if Body[P]='{' then Exit(ReadTeXGroup(Body,P,'{','}',True));
     if Body[P]='"' then begin
-      Inc(P); First:=P; while (P<=Length(Body)) and (Body[P]<>'"') do begin
-        if Body[P]='\' then Inc(P); Inc(P);
+      Inc(P); First:=P;
+      while (P<=Length(Body)) and (Body[P]<>'"') do begin
+        if Body[P]='{' then begin ReadTeXGroup(Body,P,'{','}',True); Continue; end;
+        if (Body[P]='\') and (P<Length(Body)) then Inc(P); Inc(P);
       end;
       Result:=Copy(Body,First,P-First); if P<=Length(Body) then Inc(P); Exit;
     end;
     First:=P; while (P<=Length(Body)) and not (Body[P] in [',','#',#10,#13]) do Inc(P);
     Result:=Trim(Copy(Body,First,P-First));
+    if (Result<>'') and not (Result[1] in ['0'..'9']) then begin
+      I:=Aliases.IndexOfName(Result);
+      if (I>=0) and (ExpansionLeft>0) then begin
+        AliasValue:=Aliases.ValueFromIndex[I];
+        if Length(AliasValue)<=ExpansionLeft then begin
+          Dec(ExpansionLeft,Length(AliasValue)); Result:=AliasValue;
+        end;
+      end;
+    end;
   end;
 begin
-  P:=1;
-  while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-    if Source[P]<>'@' then begin Inc(P); Continue; end;
-    Inc(P); A:=P; while (P<=Length(Source)) and (Source[P] in ['a'..'z','A'..'Z']) do Inc(P);
-    Kind:=LowerCase(Copy(Source,A,P-A)); SkipTeXSpace(Source,P);
-    if (P>Length(Source)) or not (Source[P] in ['{','(']) then Continue;
-    if Source[P]='{' then Body:=ReadTeXGroup(Source,P,'{','}',True) else Body:=ReadTeXGroup(Source,P,'(',')',True);
-    Index:=P; P:=1;
-    try
-      if (Kind='comment') or (Kind='string') or (Kind='preamble') then Continue;
-      A:=Pos(',',Body); if A=0 then Continue;
-      E:=TBibliographyEntry.Create; E.Key:=Trim(Copy(Body,1,A-1)); E.Kind:=Kind; P:=A+1;
-      if (E.Key='') or (FKeys.IndexOf(E.Key)>=0) then begin E.Free; Continue; end;
-      FEntries.Add(E); FKeys.AddObject(E.Key,E);
-      while P<=Length(Body) do begin
-        SkipTeXSpace(Body,P); if (P<=Length(Body)) and (Body[P]=',') then begin Inc(P); Continue; end;
-        A:=P; while (P<=Length(Body)) and (Body[P] in ['a'..'z','A'..'Z','0'..'9','_','-']) do Inc(P);
-        Name:=LowerCase(Copy(Body,A,P-A)); SkipTeXSpace(Body,P);
-        if (Name='') or (Copy(Body,P,1)<>'=') then begin Inc(P); Continue; end;
-        Inc(P); Value:=Atom; SkipTeXSpace(Body,P);
-        while Copy(Body,P,1)='#' do begin Inc(P); Part:=Atom; Value:=Value+Part; SkipTeXSpace(Body,P); end;
-        E.Fields.Values[Name]:=Value;
+  Index:=1;
+  while NextBibEntry(Source,Index,Kind,Key,Body) do begin
+    E:=nil; P:=1;
+    if Kind<>'string' then begin
+      if FKeys.IndexOf(Key)>=0 then Continue;
+      E:=TBibliographyEntry.Create; E.Key:=Key; E.Kind:=Kind; P:=Pos(',',Body)+1;
+      FEntries.Add(E); FKeys.AddObject(Key,E);
+    end;
+    while P<=Length(Body) do begin
+      SkipTeXSpace(Body,P); if (P<=Length(Body)) and (Body[P]=',') then begin Inc(P); Continue; end;
+      A:=P; while (P<=Length(Body)) and (Body[P] in ['a'..'z','A'..'Z','0'..'9','_','-']) do Inc(P);
+      Name:=LowerCase(Copy(Body,A,P-A)); SkipTeXSpace(Body,P);
+      if (Name='') or (Copy(Body,P,1)<>'=') then begin Inc(P); Continue; end;
+      Inc(P); Value:=Atom; SkipTeXSpace(Body,P);
+      while Copy(Body,P,1)='#' do begin
+        Inc(P); Part:=Atom; Value:=Value+Part; SkipTeXSpace(Body,P);
       end;
-      FOrder.Add(LowerCase(E.Author+#9+E.Year+#9+E.Fields.Values['title'])+#1+E.Key);
-      if FEntries.Count>=10000 then Exit;
-    finally P:=Index; end;
+      if E=nil then Aliases.Values[Name]:=Value else E.Fields.Values[Name]:=Value;
+    end;
+    if E=nil then Continue;
+    FOrder.AddObject(LowerCase(E.Author+#9+E.Year+#9+E.Fields.Values['title'])+#1+Key,E);
+    if FEntries.Count>=10000 then Exit;
   end;
 end;
-procedure TBibliographyData.Load(const Source,Directory:string);
-var Files,Lines:TStringList; P,Q,I:Integer; Command,Name,Options,Path,Stamp,Key,CiteStyle:string;
-    Entry:TDiagramOption; Stream:TFileStream; BytesRead:Int64; Stat:TSearchRec;
+procedure TBibliographyData.Load(const Source,Directory:string; Manual:TStrings);
+var Files,Lines,Cited:TStringList; P,Q,I,ExpansionLeft,ItemNumber:Integer; Command,Name,Options,Path,Stamp,Key,Database:string;
+    Settings:TBibSettings; Stream:TFileStream; BytesRead:Int64;
 begin
-  Files:=TStringList.Create; Lines:=TStringList.Create;
+  Files:=TStringList.Create; Lines:=TStringList.Create; Cited:=TStringList.Create;
   try
-    P:=1; FEnabled:=False; FBiblatex:=False; FStyle:='numeric'; CiteStyle:=''; FSortCitations:=False; FCited.Clear;
-    while P<=Length(Source) do begin
-      if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-      Command:=ReadTeXCommand(Source,P);
-      if (Command='usepackage') or (Command='RequirePackage') then begin
-        Options:=ReadTeXGroup(Source,P,'[',']'); Name:=ReadTeXGroup(Source,P,'{','}');
-        if Pos(',biblatex,',','+StringReplace(Name,' ','',[rfReplaceAll])+',')>0 then begin
+    {$IFDEF UNIX}Files.CaseSensitive:=True;{$ENDIF}
+    P:=1; FEnabled:=False; FBiblatex:=False; FStyle:='numeric'; FCiteStyle:=''; FCitationOrder:=False; ItemNumber:=0;
+    if Manual<>nil then Manual.Clear;
+    FCitationOffsets.Clear;
+    if (Pos('biblatex',Source)=0) and (Pos('\bibliography',Source)=0) and
+       ((Manual=nil) or (Pos('\bibitem',Source)=0)) then P:=Length(Source)+1;
+    while NextTeXCommand(Source,P,Command,@Q) do begin
+      if IsPackageCommand(Command) then begin
+        ReadPackageDeclaration(Source,P,Options,Name);
+        if TeXListContains(Name,'biblatex') then begin
           FEnabled:=True; FBiblatex:=True;
-          for Entry in DiagramOptions(Options) do begin
-            if Entry.Name='style' then FStyle:=Plain(Entry.Value);
-            if Entry.Name='citestyle' then CiteStyle:=Plain(Entry.Value);
-            if Entry.Name='sorting' then FSortCitations:=Entry.Value='none';
-          end;
+          Settings:=BibSettings(Options);
+          FStyle:=Settings.Style; FCiteStyle:=Settings.Citation;
+          FCitationOrder:=(Settings.Sorting='none') or ((Settings.Sorting='') and (FStyle='ieee'));
         end;
-      end else if Command='addbibresource' then begin
-        ReadTeXGroup(Source,P,'[',']'); Name:=ReadTeXGroup(Source,P,'{','}',True);
-        if Name<>'' then Files.Add(Name);
-      end else if Command='bibliography' then begin
-        FEnabled:=True; Lines.StrictDelimiter:=True; Lines.Delimiter:=',';
-        Lines.DelimitedText:=ReadTeXGroup(Source,P,'{','}');
-        for Name in Lines do if Trim(Name)<>'' then Files.Add(Trim(Name));
+      end else if ReadBibResources(Source,Command,Directory,P,Files) then begin
+        if Command='bibliography' then FEnabled:=True;
       end else if Command='bibliographystyle' then begin
         FStyle:=ReadTeXGroup(Source,P,'{','}');
-        FSortCitations:=(FStyle='unsrt') or (FStyle='unsrtnat') or (FStyle='ieeetr');
+        FCitationOrder:=(FStyle='unsrt') or (FStyle='unsrtnat') or (FStyle='ieeetr');
+      end else if (Command='bibitem') and (Manual<>nil) then begin
+        Inc(ItemNumber); Options:=ReadTeXGroup(Source,P,'[',']'); Key:=Trim(ReadTeXGroup(Source,P,'{','}'));
+        if Options='' then Options:=IntToStr(ItemNumber);
+        if Key<>'' then Manual.Values[Key]:=Options;
       end else if IsCitationCommand(Command) then begin
         if Copy(Source,P,1)='*' then Inc(P); SkipTeXSpace(Source,P);
         while Copy(Source,P,1)='[' do begin ReadTeXGroup(Source,P,'[',']'); SkipTeXSpace(Source,P); end;
         Lines.StrictDelimiter:=True; Lines.Delimiter:=','; Lines.DelimitedText:=ReadTeXGroup(Source,P,'{','}');
-        for Key in Lines do if (Trim(Key)<>'') and (FCited.IndexOf(Trim(Key))<0) then FCited.Add(Trim(Key));
+        for Key in Lines do begin
+          Name:=Trim(Key); if Name='' then Continue;
+          Cited.Add(Name);
+          if (Command<>'nocite') and (FCitationOffsets.IndexOf(Name)<0) then
+            FCitationOffsets.AddObject(Name,TObject(PtrInt(Q)));
+        end;
       end;
     end;
-    if CiteStyle<>'' then FStyle:=CiteStyle;
-    Stamp:=Directory+#0+Files.Text+#0+FStyle;
-    for I:=0 to Files.Count-1 do begin
-      Path:=Files[I]; if ExtractFileExt(Path)='' then Path:=Path+'.bib';
-      if (Path<>'') and (ExtractFileDrive(Path)='') and not (Path[1] in ['/','\']) then Path:=IncludeTrailingPathDelimiter(Directory)+Path;
-      Files[I]:=ExpandFileName(Path); Stamp:=Stamp+#0+IntToStr(FileAge(Files[I]));
-      if FindFirst(Files[I],faAnyFile,Stat)=0 then begin Stamp:=Stamp+':'+IntToStr(Stat.Size); FindClose(Stat); end;
-    end;
+    if FCiteStyle='' then FCiteStyle:=FStyle;
+    Stamp:=Directory+#0+Files.Text+#0+FStyle+#0+FCiteStyle;
+    for Path in Files do Stamp:=Stamp+#0+PreviewFileStamp(Path);
     Stamp:=Stamp+IntToStr(Ord(FEnabled))+IntToStr(Ord(FBiblatex));
-    if Stamp=FStamp then begin UpdateNumbers; Exit; end;
-    FStamp:=Stamp; FKeys.Clear; FEntries.Clear; FOrder.Clear;
+    if Stamp=FStamp then begin UpdateNumbers(Cited); Exit; end;
+    FStamp:=Stamp; FNumberStamp:=''; FKeys.Clear; FNumbers.Clear; FOrder.Clear; FEntries.Clear;
     if not FEnabled then Exit;
-    BytesRead:=0;
+    Lines.Clear; BytesRead:=0; ExpansionLeft:=MaxBibliographyBytes;
     for Path in Files do if FileExists(Path) then begin
-      if (FEntries.Count>=10000) or (BytesRead>=4*1024*1024) then Break;
+      if (FEntries.Count>=10000) or (BytesRead>=MaxBibliographyBytes) then Break;
       try
         Stream:=TFileStream.Create(Path,fmOpenRead or fmShareDenyNone);
-        try if (Stream.Size<=2*1024*1024) and (BytesRead+Stream.Size<=4*1024*1024) then begin
-          Inc(BytesRead,Stream.Size); Lines.LoadFromStream(Stream); ReadDatabase(Lines.Text);
+        try if (Stream.Size<=MaxDatabaseBytes) and (BytesRead+Stream.Size<=MaxBibliographyBytes) then begin
+          SetLength(Database,Stream.Size); Inc(BytesRead,Length(Database));
+          if Database<>'' then Stream.ReadBuffer(Database[1],Length(Database));
+          ReadDatabase(Database,Lines,ExpansionLeft);
         end;
         finally Stream.Free; end;
       except on E:EFOpenError do FStamp:=''; on E:EReadError do FStamp:=''; end;
     end;
-    FNumberStamp:=''; UpdateNumbers;
-  finally Lines.Free; Files.Free; end;
+    UpdateNumbers(Cited);
+  finally Cited.Free; Lines.Free; Files.Free; end;
 end;
-function TBibliographyData.FormattedItems:TBibliographyItems;
-var Ordered:TStringList; I,J,N:Integer; E:TBibliographyEntry; Text,Authors,Name,Year,Style,Title,Part:string; Inverted,Initials:Boolean;
+function TBibliographyData.FormattedItems(const Options:string):TBibliographyItems;
+type TFilter=record Field,Value:string; Exclude:Boolean; end;
+var I,N,P:Integer; Key,Value:string; Filters:array of TFilter; E:TBibliographyEntry; Text,Authors,Year,Style,Title,Part:string; Inverted,Initials:Boolean;
+  function Matches:Boolean;
+  var Filter:TFilter; Found:Boolean;
+  begin
+    for Filter in Filters do begin
+      case Filter.Field of
+        'type':Found:=E.Kind=Filter.Value;
+        'subtype':Found:=E.Fields.Values['entrysubtype']=Filter.Value;
+        else Found:=TeXListContains(E.Fields.Values['keywords'],Filter.Value);
+      end;
+      if Found=Filter.Exclude then Exit(False);
+    end;
+    Result:=True;
+  end;
   procedure Append(const Value,Separator:string);
   begin if Value='' then Exit; if Text<>'' then Text:=Text+Separator; Text:=Text+Value; end;
   function FullAuthors(const Value:string):string;
-  var P,Q,R,J:Integer; Name,Given,Surname,Short:string;
+  var P,R,J:Integer; Name,Given,Surname,Short:string;
   begin
     Result:=''; P:=1;
     repeat
-      Q:=PosEx(' and ',Value,P); if Q=0 then Q:=Length(Value)+1;
-      Name:=Trim(Copy(Value,P,Q-P));
+      Name:=NextAuthor(Value,P);
       if Copy(Name,1,1)<>'{' then begin
         R:=Pos(',',Name);
         if R>0 then begin Given:=Trim(Copy(Name,R+1,MaxInt)); Surname:=Trim(Copy(Name,1,R-1)); end
@@ -252,53 +296,64 @@ var Ordered:TStringList; I,J,N:Integer; E:TBibliographyEntry; Text,Authors,Name,
         else Name:=Trim(Given+' '+Surname);
       end;
       if Result<>'' then begin
-        if Q>Length(Value) then begin if Style='apa' then Result:=Result+' \& ' else Result:=Result+' and '; end
+        if P>Length(Value) then begin if Style='apa' then Result:=Result+' \& ' else Result:=Result+' and '; end
         else Result:=Result+', ';
       end;
-      Result:=Result+Name; P:=Q+5;
+      Result:=Result+Name;
     until P>Length(Value);
   end;
 begin
-  Result:=nil; if not FEnabled then Exit; Ordered:=TStringList.Create;
-  try
-    for I:=0 to FNumbers.Count-1 do Ordered.AddObject(Format('%.8d',[StrToIntDef(FNumbers.ValueFromIndex[I],0)])+#1+FNumbers.Names[I],nil);
-    Ordered.Sort; Style:=LowerCase(FStyle); Inverted:=FBiblatex or (Style='apa');
-    Initials:=(Style='apa') or (Style='abbrv') or (Style='abbrvnat') or (Style='ieee') or (Style='ieeetr');
-    for Name in Ordered do begin
-      J:=FKeys.IndexOf(Copy(Name,Pos(#1,Name)+1,MaxInt)); if J<0 then Continue;
-      E:=TBibliographyEntry(FKeys.Objects[J]); Authors:=FullAuthors(E.Fields.Values['author']);
-      if Authors='' then Authors:=FullAuthors(E.Fields.Values['editor']);
-      Title:=E.Fields.Values['title']; Year:=E.Year; Text:='';
-      if (Pos('authoryear',Style)>0) or (Style='apa') then begin
-        Append(Authors,''); Append('('+Year+').',' ');
-        if Title<>'' then Append('\textit{'+Title+'}.',' ');
-      end else begin
-        Append(Authors,'');
-        if (E.Kind='book') or (E.Kind='manual') or (E.Kind='thesis') then Title:='\textit{'+Title+'}';
-        Append(Title,'. ');
-      end;
-      Part:=E.Fields.Values['journal']; if Part='' then Part:=E.Fields.Values['journaltitle'];
-      if Part='' then Part:=E.Fields.Values['booktitle'];
-      if Part<>'' then begin
-        Append('\textit{'+Part+'}', '. '); Part:=E.Fields.Values['volume'];
-        if E.Fields.Values['number']<>'' then Part:=Part+'('+E.Fields.Values['number']+')';
-        if E.Fields.Values['pages']<>'' then Part:=Part+':'+E.Fields.Values['pages']; Append(Part,', ');
-      end;
-      Part:=E.Fields.Values['publisher']; if Part='' then Part:=E.Fields.Values['institution']; Append(Part,'. ');
-      if E.Fields.Values['edition']<>'' then Append(E.Fields.Values['edition']+' edition',', ');
-      if (Pos('authoryear',Style)=0) and (Style<>'apa') then Append(Year,', ');
-      if (Text<>'') and (Text[Length(Text)]<>'.') then Text:=Text+'.';
-      Part:=E.Fields.Values['note'];
-      if Part<>'' then begin
-        Append(Part,' '); if Text[Length(Text)]<>'.' then Text:=Text+'.';
-      end;
-      Part:=E.Fields.Values['doi'];
-      if Part<>'' then Append('\href{https://doi.org/'+Part+'}{doi: '+Part+'}', ' ');
-      Part:=E.Fields.Values['url']; if Part<>'' then Append('\url{'+Part+'}', ' ');
-      N:=Length(Result); SetLength(Result,N+1); Result[N].Key:=E.Key; Result[N].Text:=Text;
-      if (Pos('authoryear',Style)=0) and (Style<>'apa') then Result[N].LabelText:='['+FNumbers.Values[E.Key]+']';
+  Result:=nil; if not FEnabled then Exit;
+  Filters:=nil; P:=1;
+  while P<=Length(Options) do if SplitTeXOption(NextTeXListItem(Options,P),Key,Value) then begin
+    case Key of
+      'type','subtype','keyword','nottype','notsubtype','notkeyword':;
+      else Continue;
     end;
-  finally Ordered.Free; end;
+    N:=Length(Filters); SetLength(Filters,N+1);
+    Filters[N].Exclude:=Copy(Key,1,3)='not';
+    if Filters[N].Exclude then Delete(Key,1,3);
+    Filters[N].Field:=Key; Filters[N].Value:=Value;
+  end;
+  N:=0; SetLength(Result,FNumbers.Count);
+  Style:=LowerCase(FStyle); Inverted:=FBiblatex or (Style='apa');
+  Initials:=(Style='apa') or (Style='abbrv') or (Style='abbrvnat') or (Style='ieee') or (Style='ieeetr');
+  for I:=0 to FNumbers.Count-1 do begin
+    E:=TBibliographyEntry(FNumbers.Objects[I]); if (Filters<>nil) and not Matches then Continue;
+    Authors:=FullAuthors(E.Fields.Values['author']);
+    if Authors='' then Authors:=FullAuthors(E.Fields.Values['editor']);
+    Title:=E.Fields.Values['title']; Year:=E.Year; Text:='';
+    if (Pos('authoryear',Style)>0) or (Style='apa') then begin
+      Append(Authors,''); Append('('+Year+').',' ');
+      if Title<>'' then Append('\textit{'+Title+'}.',' ');
+    end else begin
+      Append(Authors,'');
+      if (E.Kind='book') or (E.Kind='manual') or (E.Kind='thesis') then Title:='\textit{'+Title+'}';
+      Append(Title,'. ');
+    end;
+    Part:=E.Fields.Values['journal']; if Part='' then Part:=E.Fields.Values['journaltitle'];
+    if Part='' then Part:=E.Fields.Values['booktitle'];
+    if Part<>'' then begin
+      Append('\textit{'+Part+'}', '. '); Part:=E.Fields.Values['volume'];
+      if E.Fields.Values['number']<>'' then Part:=Part+'('+E.Fields.Values['number']+')';
+      if E.Fields.Values['pages']<>'' then Part:=Part+':'+E.Fields.Values['pages']; Append(Part,', ');
+    end;
+    Part:=E.Fields.Values['publisher']; if Part='' then Part:=E.Fields.Values['institution']; Append(Part,'. ');
+    if E.Fields.Values['edition']<>'' then Append(E.Fields.Values['edition']+' edition',', ');
+    if (Pos('authoryear',Style)=0) and (Style<>'apa') then Append(Year,', ');
+    if (Text<>'') and (Text[Length(Text)]<>'.') then Text:=Text+'.';
+    Part:=E.Fields.Values['note'];
+    if Part<>'' then begin
+      Append(Part,' '); if Text[Length(Text)]<>'.' then Text:=Text+'.';
+    end;
+    Part:=E.Fields.Values['doi'];
+    if Part<>'' then Append('\href{https://doi.org/'+Part+'}{doi: '+Part+'}', ' ');
+    Part:=E.Fields.Values['url']; if Part<>'' then Append('\url{'+Part+'}', ' ');
+    Result[N].Key:=E.Key; Result[N].Text:=Text;
+    if (Pos('authoryear',Style)=0) and (Style<>'apa') then Result[N].LabelText:='['+IntToStr(E.Number)+']';
+    Inc(N);
+  end;
+  SetLength(Result,N);
 end;
 function TBibliographyData.Citation(const Keys,Command,PreNote,PostNote:string; Numbers:TStrings):string;
 var List:TStringList; I,J:Integer; E:TBibliographyEntry; Key,Value,Author,Year,Prefix,Style,Note:string;
@@ -308,7 +363,7 @@ begin
   List:=TStringList.Create;
   try
     List.Delimiter:=','; List.StrictDelimiter:=True; List.DelimitedText:=Keys;
-    Style:=LowerCase(FStyle); AuthorYear:=(Pos('authoryear',Style)>0) or (Style='apa') or (Pos('chicago',Style)>0);
+    Style:=LowerCase(FCiteStyle); AuthorYear:=(Pos('authoryear',Style)>0) or (Style='apa') or (Pos('chicago',Style)>0);
     Parenthetical:=(Command='parencite') or (Command='autocite') or (Command='smartcite') or (Command='citep');
     Prefix:='';
     for I:=0 to List.Count-1 do begin
@@ -318,8 +373,9 @@ begin
       Value:=Key;
       if AuthorYear then begin Value:=Author+' '+Year; if Command='textcite' then Value:=Author+' ('+Year+')'; end
       else begin
-        Value:=FNumbers.Values[Key];
-        if Value='' then Value:=Numbers.Values[Key];
+        Value:='';
+        if (E<>nil) and (E.Number>0) then Value:=IntToStr(E.Number)
+        else if Numbers<>nil then Value:=Numbers.Values[Key];
         if Value='' then Value:='?';
       end;
       case Command of 'citeauthor':Value:=Author; 'citeyear','citeyearpar':Value:=Year; end;

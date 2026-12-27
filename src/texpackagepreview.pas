@@ -1,6 +1,6 @@
 unit TeXPackagePreview;
 { SPDX-License-Identifier: GPL-3.0-or-later }
-{$mode objfpc}{$H+}{$codepage utf8}
+{$mode objfpc}{$H+}{$codepage utf8}{$modeswitch advancedrecords}
 interface
 uses Classes, SysUtils;
 type
@@ -14,6 +14,7 @@ type
   TPackagePreviewMap=array of TPackagePreviewParts;
   PPackagePreviewMap=^TPackagePreviewMap;
 procedure PackagePreviewCommands(const PackageName:string; Dest:TStrings);
+function ReadSIUnitDefinition(const Cmd,Source:string; var P:Integer; Dest:TStrings=nil):Boolean;
 function PackageArgumentCount(const Adapter,Source:string; Position,Count:Integer):Integer;
 const
   OneUnit:array[0..6] of string=('num','tablenum','unit','si','ang','numlist','numproduct');
@@ -27,10 +28,15 @@ function PackageVisibleArgument(const Adapter,Name:string; Index:Integer):Boolea
 function PackagePreviewSupported(const Adapter,Name,Source:string):Boolean;
 function PackageTextTemplate(const Adapter,Name,Body,Context:string):string;
 function PackageMathPreview(const Name:string; const Arguments:TPackageArguments;
-  const Context:string; out Template:string; out Formatted:TPackageArguments; Mapping:PPackagePreviewMap=nil):Boolean;
+  const Context:string; out Template:string; out Formatted:TPackageArguments; Mapping:PPackagePreviewMap=nil; Display:Boolean=False):Boolean;
 implementation
-uses Math, StrUtils, TeXMacros, TeXPackageSources, ExtensionSyntax;
-var Units,Prefixes:TStringList; UnitContext:string; CustomUnits:TStringList;
+uses Math, StrUtils, TeXMacros, BundledTeX, ExtensionSyntax;
+type TPackageKind=(pkLinks,pkUnits,pkDerivative);
+const PackageNames:array[TPackageKind] of string=('hyperref','siunitx','derivative');
+var Units,Prefixes,CustomUnits:TStringList;
+    PackageOptions:array[TPackageKind] of TStringList;
+    SettingSource:string;
+    PreviewLock:TRTLCriticalSection;
 procedure PackagePreviewCommands(const PackageName:string; Dest:TStrings);
   procedure Add(const Name,Signature,Body,Adapter:string);
   begin Dest.Add(Name+#9+Signature+#9+Body+#9+Adapter); end;
@@ -42,6 +48,7 @@ begin
       Add('mathchoice','m m m m','','mathchoice');
       Add('mathpalette','m m','\mathchoice{#1\displaystyle{#2}}{#1\textstyle{#2}}'+
         '{#1\scriptstyle{#2}}{#1\scriptscriptstyle{#2}}','mathpalette');
+      Add('hbox','m','','box'); Add('vbox','m','','box'); Add('vtop','m','','box');
       Add('mbox','m','','box'); Add('fbox','m','','box');
       Add('makebox','o O{c} m','','box'); Add('framebox','o O{c} m','','box');
       Add('rule','O{0pt} m m','','box'); Add('raisebox','m o o m','','box');
@@ -57,6 +64,21 @@ begin
       Add('ignorespaces','','','metadata'); Add('unskip','','','metadata');
       Add('shortstack','O{c} m','','stack');
       Add('phantom','m','','phantom'); Add('hphantom','m','','phantom'); Add('vphantom','m','','phantom');
+      Add('strut','','','strut'); Add('mathstrut','','','strut');
+      Add('smash','m','','measure');
+      Add('llap','m','','overlap'); Add('rlap','m','','overlap');
+    end;
+    'amsmath','mathtools':begin
+      Add('smash','O{tb} m','','smash');
+      if PackageName='mathtools' then begin
+        Add('clap','m','','overlap');
+        Add('mathmbox','m','','mathbox'); Add('mathmakebox','o O{c} m','','mathbox');
+        Add('smashoperator','O{lr} m','','mathbox');
+        Add('crampedsubstack','m','','mathbox'); Add('cramped','o m','','mathbox');
+        for Name in TStringArray.Create('llap','rlap','clap') do begin
+          Add('math'+Name,'o m','','mathbox'); Add('cramped'+Name,'o m','','mathbox');
+        end;
+      end;
     end;
     'hyperref','url':begin
       Add('url','m','\texttt{#1}','url'); Add('nolinkurl','m','\texttt{#1}','url');
@@ -73,6 +95,9 @@ begin
       for Name in Ranges do Add(Name,'O{} m m m','','units');
       for Name in Lists do Add(Name,'O{} m m','','units');
       Add('SI','O{} m o m','','units');
+      Add('sisetup','m','','metadata'); Add('DeclareSIUnit','o m m','','metadata');
+      Add('DeclareSIQualifier','m m','','metadata'); Add('DeclareSIPower','m m m','','metadata');
+      Add('DeclareSIPrefix','m m m','','metadata'); Add('DeclareBinaryPrefix','m m m','','metadata');
     end;
     'derivative':begin
       for Name in Derivatives do Add(Name,'o m m','','derivative');
@@ -107,8 +132,11 @@ end;
 function PackageLiteralArgument(const Adapter,Name:string; Index:Integer):Boolean;
 begin
   if (Adapter='metadata') or (Adapter='directive') or (Adapter='savedbox') then Exit(True);
-  if Adapter='stack' then Exit(Index=1);
-  if Adapter='mathpalette' then Exit(Index=1);
+  if (Adapter='stack') or (Adapter='mathpalette') or (Adapter='smash') then Exit(Index=1);
+  if Adapter='mathbox' then begin
+    if Name='mathmakebox' then Exit(Index<3);
+    Exit((Index=1) and (Name<>'mathmbox') and (Name<>'crampedsubstack'));
+  end;
   Result:=((Adapter='adjustbox') and (Index=1)) or ((Adapter='colorbox') and ((Index<=2) or ((Name='fcolorbox') and (Index=3)))) or (Adapter='literal') or ((Adapter='diagbox') and (Index=1)) or (Adapter='units') or (Adapter='url') or (Adapter='symbol') or
     (Adapter='space') or ((Adapter='box') and
       (((Name='rule') or (Name='hdashrule')) or ((Name='raisebox') and (Index<4)) or
@@ -123,7 +151,8 @@ function PackageVisibleArgument(const Adapter,Name:string; Index:Integer):Boolea
 begin
   Result:=True;
   if (Adapter='metadata') or (Adapter='directive') or (Adapter='savedbox') then Exit(False);
-  if Adapter='stack' then Exit(Index=2);
+  if (Adapter='mathbox') or (Adapter='smash') or (Adapter='stack') then
+    Exit(not PackageLiteralArgument(Adapter,Name,Index));
   if Adapter='adjustbox' then Exit(Index=2);
   if Adapter='colorbox' then Exit(Index=3+Ord(Name='fcolorbox'));
   if Adapter='diagbox' then Exit(Index>1);
@@ -139,47 +168,84 @@ begin
     if Name='href' then Result:=Index=3 else Result:=Index=2;
   end else if Name='texorpdfstring' then Result:=Index=1;
 end;
-function StripGroup(const Value:string):string;
-begin
-  Result:=Trim(Value);
-  if (Length(Result)>=2) and (Result[1]='{') and (Result[Length(Result)]='}') then
-    Result:=Copy(Result,2,Length(Result)-2);
-end;
 procedure Options(const Value:string; Dest:TStrings);
-var P,A,Depth,Equal:Integer; Item,Key:string;
-begin
-  P:=1; A:=1; Depth:=0;
-  while P<=Length(Value)+1 do begin
-    if P<=Length(Value) then begin
-      if Value[P]='{' then Inc(Depth) else if Value[P]='}' then Dec(Depth);
-    end;
-    if (P>Length(Value)) or ((Value[P]=',') and (Depth=0)) then begin
-      Item:=Trim(Copy(Value,A,P-A)); Equal:=Pos('=',Item);
-      if Equal>0 then begin Key:=Trim(Copy(Item,1,Equal-1)); Dest.Values[Key]:=StripGroup(Copy(Item,Equal+1,MaxInt)); end
-      else if Item<>'' then Dest.Values[Item]:='true';
-      A:=P+1;
-    end;
-    Inc(P);
+var P,I:Integer; Key,Setting:string;
+  procedure Put(const K,V:string);
+  begin
+    I:=Dest.IndexOfName(K);
+    if I<0 then Dest.Add(K+'='+V) else Dest[I]:=K+'='+V;
   end;
-end;
-procedure ContextOptions(const Context,PackageName,Setup:string; Dest:TStrings);
-var P,Q:Integer; Command,Value,Packages:string;
 begin
   P:=1;
-  while P<=Length(Context) do begin
-    if Context[P]='%' then begin while (P<=Length(Context)) and (Context[P]<>#10) do Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Context,Q) then begin P:=Q; Continue; end;
-    if Context[P]<>'\' then begin Inc(P); Continue; end;
-    Command:=ReadTeXCommand(Context,P);
-    if Command=Setup then Options(ReadTeXGroup(Context,P,'{','}'),Dest)
-    else if (Command='usepackage') or (Command='RequirePackage') then begin
-      Value:=ReadTeXGroup(Context,P,'[',']'); Packages:=ReadTeXGroup(Context,P,'{','}');
-      if Pos(','+PackageName+',',','+StringReplace(Packages,' ','',[rfReplaceAll])+',')>0 then Options(Value,Dest);
+  while P<=Length(Value) do begin
+    if not SplitTeXOption(NextTeXListItem(Value,P),Key,Setting) then Setting:='true';
+    if Key='' then Continue;
+    case Key of
+      'locale':begin
+        Put('exponent-product',IfThen((Setting='PL') or (Setting='DE'),'\cdot','\times'));
+        Put('inter-unit-product',IfThen((Setting='PL') or (Setting='ZA'),'\cdot','\,'));
+        Put('output-decimal-marker',IfThen((Setting='UK') or (Setting='US'),'.',','));
+      end;
+      'print-implicit-plus':begin Put('print-mantissa-implicit-plus',Setting); Put('print-exponent-implicit-plus',Setting); end;
+      'hidelinks':Put('colorlinks','false');
+      'allcolors':begin Put('urlcolor',Setting); Put('linkcolor',Setting); end;
+      'per-mode':begin Put('inline-per-mode',Setting); Put('display-per-mode',Setting); end;
     end;
+    Put(Key,Setting);
   end;
 end;
+function ReadSIUnitDefinition(const Cmd,Source:string; var P:Integer; Dest:TStrings):Boolean;
+var Name,Other,Value:string; Kind:Char;
+  function UnitName:string;
+  var Q:Integer;
+  begin
+    Result:=Trim(ReadTeXArgument(Source,P)); Q:=1;
+    if Copy(Result,1,1)='\' then Result:=ReadTeXCommand(Result,Q);
+  end;
+begin
+  case Cmd of
+    'DeclareSIUnit':begin Kind:='U'; ReadTeXGroup(Source,P,'[',']'); end;
+    'DeclareSIPrefix','DeclareBinaryPrefix':Kind:='P';
+    'DeclareSIPower':Kind:='A';
+    'DeclareSIQualifier':Kind:='Q';
+    else Exit(False);
+  end;
+  Result:=True; Name:=UnitName;
+  if Kind='A' then Other:=UnitName;
+  Value:=Trim(ReadTeXArgument(Source,P));
+  if Kind='P' then ReadTeXArgument(Source,P);
+  if (Dest=nil) or (Name='') or (Value='') then Exit;
+  Dest.Values[Name]:=Kind+Value;
+  if (Kind='A') and (Other<>'') then Dest.Values[Other]:='B'+Value;
+end;
+procedure LoadSettings(const Source:string);
+var P:Integer; Cmd,Value,Packages,Name:string; Kind:TPackageKind;
+begin
+  if SettingSource=Source then Exit;
+  for Kind in TPackageKind do PackageOptions[Kind].Clear;
+  CustomUnits.Clear; P:=1;
+  while NextTeXCommand(Source,P,Cmd) do begin
+    if IsPackageCommand(Cmd) or (Cmd='PassOptionsToPackage') then begin
+      if Cmd='PassOptionsToPackage' then begin
+        Value:=ReadTeXGroup(Source,P,'{','}'); Packages:=ReadTeXGroup(Source,P,'{','}');
+      end else ReadPackageDeclaration(Source,P,Value,Packages);
+      if Value<>'' then for Kind in TPackageKind do
+        if TeXListContains(Packages,PackageNames[Kind]) then Options(Value,PackageOptions[Kind]);
+    end else case Cmd of
+      'hypersetup':Options(ReadTeXGroup(Source,P,'{','}'),PackageOptions[pkLinks]);
+      'sisetup':Options(ReadTeXGroup(Source,P,'{','}'),PackageOptions[pkUnits]);
+      'derivset':begin
+        Name:=ReadTeXArgument(Source,P); Value:=ReadTeXGroup(Source,P,'[',']');
+        if Name='all' then Options(Value,PackageOptions[pkDerivative])
+        else if Pos('=',Name)>0 then Options(Name,PackageOptions[pkDerivative]);
+      end;
+      else ReadSIUnitDefinition(Cmd,Source,P,CustomUnits);
+    end;
+  end;
+  SettingSource:=Source;
+end;
 function PackagePreviewSupported(const Adapter,Name,Source:string):Boolean;
-var P,I:Integer; Command,Value,Key:string; Settings:TStringList;
+var P,I:Integer; Value,Key:string; Settings:TStringList;
 begin
   Result:=Adapter<>'literal';
   if Adapter='adjustbox' then begin
@@ -191,15 +257,21 @@ begin
     Exit;
   end;
   if (Adapter<>'units') and (Adapter<>'derivative') then Exit;
-  P:=1; Command:=ReadTeXCommand(Source,P); if Copy(Source,P,1)='*' then Inc(P);
+  P:=1; ReadTeXCommand(Source,P); if Copy(Source,P,1)='*' then Inc(P);
   Settings:=TStringList.Create;
   try
     Value:=ReadTeXGroup(Source,P,'[',']'); Options(Value,Settings);
     for I:=0 to Settings.Count-1 do begin
       Key:=Settings.Names[I];
       if Adapter='derivative' then begin if Key<>'order' then Exit(False); end
-      else if Pos('|'+Key+'|','|locale|per-mode|group-digits|group-minimum-digits|group-separator|output-decimal-marker|'+
-        'round-mode|round-precision|inter-unit-product|list-input-separator|product-input-separator|')=0 then Exit(False);
+      else if Pos('|'+Key+'|','|locale|per-mode|inline-per-mode|display-per-mode|per-symbol|sticky-per|bracket-unit-denominator|fraction-command|'+
+        'unit-font-command|qualifier-mode|qualifier-phrase|group-digits|group-minimum-digits|group-separator|output-decimal-marker|'+
+        'round-mode|round-precision|round-pad|round-half|round-direction|inter-unit-product|list-input-separator|product-input-separator|'+
+        'print-implicit-plus|print-mantissa-implicit-plus|print-exponent-implicit-plus|print-unity-mantissa|print-zero-exponent|print-zero-integer|'+
+        'retain-explicit-decimal-marker|retain-explicit-plus|retain-negative-zero|retain-zero-uncertainty|parse-numbers|'+
+        'exponent-product|exponent-mode|uncertainty-mode|drop-uncertainty|digit-group-size|digit-group-first-size|digit-group-other-size|'+
+        'range-units|list-units|product-units|quantity-product|product-symbol|product-mode|range-phrase|product-phrase|'+
+        'list-pair-separator|list-final-separator|list-separator|')=0 then Exit(False);
     end;
     if Adapter='derivative' then begin
       if Name='jdv' then Exit(False);
@@ -214,212 +286,225 @@ var Settings:TStringList; Color:string;
 begin
   Result:=Body; if (Adapter<>'link') and (Adapter<>'url') then Exit;
   if (Name='hypertarget') or (Name='nolinkurl') then Exit;
-  Settings:=TStringList.Create;
+  EnterCriticalSection(PreviewLock);
   try
-    ContextOptions(Context,'hyperref','hypersetup',Settings);
+    LoadSettings(Context); Settings:=PackageOptions[pkLinks];
     if Settings.Values['colorlinks']<>'true' then Exit;
     Color:=Settings.Values['linkcolor']; if Color='' then Color:='red';
     if (Name='href') or (Name='url') then begin Color:=Settings.Values['urlcolor']; if Color='' then Color:='magenta'; end;
     Result:='\textcolor{'+Color+'}{'+Body+'}';
-  finally Settings.Free; end;
+  finally LeaveCriticalSection(PreviewLock); end;
 end;
 procedure LoadUnits;
-const BaseUnits:array[0..30] of string=('metre=m','meter=m','second=s','gram=g','kilogram=kg','ampere=A',
-  'kelvin=K','mole=mol','candela=cd','radian=rad','steradian=sr','hertz=Hz','newton=N','pascal=Pa',
-  'joule=J','watt=W','coulomb=C','volt=V','farad=F','siemens=S','weber=Wb','tesla=T','henry=H',
-  'lumen=lm','lux=lx','becquerel=Bq','gray=Gy','sievert=Sv','katal=kat','litre=L','minute=min');
-  BasePrefixes:array[0..19] of string=('quecto=q','ronto=r','yocto=y','zepto=z','atto=a','femto=f','pico=p',
-    'nano=n','milli=m','centi=c','deci=d','deca=da','hecto=h','kilo=k','mega=M','giga=G','tera=T','peta=P','exa=E','zetta=Z');
-var Source,Name,Value,Token:string; P,Q,A:Integer;
-  procedure ReadDeclarations(const Prefix:string; PrefixList:Boolean);
-  begin
-    P:=1;
-    repeat
-      Q:=Pos(Prefix,Copy(Source,P,MaxInt)); if Q=0 then Break; Inc(P,Q-1+Length(Prefix));
-      SkipTeXSpace(Source,P); Name:=ReadTeXCommand(Source,P); if Name='' then Continue;
-      Value:=ReadTeXGroup(Source,P,'{','}');
-      if PrefixList then begin Value:=ReadTeXGroup(Source,P,'{','}'); Prefixes.Values[Name]:=Trim(Value); end
-      else Units.Values[Name]:=Trim(Value);
-    until P>Length(Source);
-  end;
 begin
   if Units<>nil then Exit;
   Units:=TStringList.Create; Units.CaseSensitive:=True;
   Prefixes:=TStringList.Create; Prefixes.CaseSensitive:=True;
-  CustomUnits:=TStringList.Create; CustomUnits.CaseSensitive:=True;
-  for Token in BaseUnits do Units.Add(Token);
-  for Token in BasePrefixes do Prefixes.Add(Token);
-  Source:=ReadTeXSource(ResolveTeXSource('siunitx.sty',''));
-  ReadDeclarations('\siunitx_declare_unit:Nn',False);
-  ReadDeclarations('\siunitx_declare_prefix:Nnn',True);
-  { Unicode units are generated through expl3 in the installed package. }
-  Units.Values['ohm']:='\Omega'; Units.Values['degreeCelsius']:='{}^{\circ}C';
-  Units.Values['degree']:='{}^{\circ}'; Units.Values['arcminute']:='{}^{\prime}';
-  Units.Values['arcsecond']:='{}^{\prime\prime}'; Units.Values['percent']:='\%';
-  Prefixes.Values['micro']:='\text{\textnormal{µ}}';
-  Source:=ReadTeXSource(ResolveTeXSource('siunitx-abbreviations.cfg','')); P:=1;
-  while P<=Length(Source) do begin
-    A:=P; Token:=ReadTeXCommand(Source,P); if P=A then begin Inc(P); Continue; end;
-    if Token<>'DeclareSIUnit' then Continue;
-    ReadTeXGroup(Source,P,'[',']'); SkipTeXSpace(Source,P); Name:=ReadTeXCommand(Source,P);
-    Value:=ReadTeXGroup(Source,P,'{','}'); if Name<>'' then Units.Values[Name]:=Value;
-  end;
+  LoadBundledText('units.txt',Units); LoadBundledText('prefixes.txt',Prefixes);
+  Units.Sorted:=True; Prefixes.Sorted:=True;
 end;
-procedure LoadCustomUnits(const Context:string);
-var P,A,Q:Integer; Command,Name,Value:string;
+function UnitSymbol(Table:TStringList; const Name:string):string;
+var I:Integer;
 begin
-  LoadUnits; if Context=UnitContext then Exit; UnitContext:=Context; CustomUnits.Clear; P:=1;
-  while P<=Length(Context) do begin
-    if Context[P]='%' then begin while (P<=Length(Context)) and (Context[P]<>#10) do Inc(P); Continue; end;
-    A:=P; Command:=ReadTeXCommand(Context,P); if P=A then begin Inc(P); Continue; end;
-    if (Command<>'DeclareSIUnit') and (Command<>'DeclareSIPrefix') then Continue;
-    ReadTeXGroup(Context,P,'[',']'); SkipTeXSpace(Context,P); Name:=ReadTeXCommand(Context,P);
-    if Copy(Context,P,1)='{' then begin Value:=ReadTeXGroup(Context,P,'{','}'); Q:=1; Name:=ReadTeXCommand(Value,Q); end;
-    Value:=ReadTeXGroup(Context,P,'{','}');
-    if Command='DeclareSIPrefix' then ReadTeXGroup(Context,P,'{','}');
-    if Name<>'' then CustomUnits.Values[Name]:=Value;
+  Table.Find(Name+'=',I);
+  if (I<Table.Count) and (Table.Names[I]=Name) then Result:=Table.ValueFromIndex[I] else Result:='';
+end;
+type
+  { Token positions are UTF-8 character offsets. Track the byte cursor as
+    tokens arrive, including when an exponent follows a mapped unit. }
+  TTokenMap=record
+    Parts:PPackagePreviewParts;
+    Position,Characters,Count:Integer;
+    procedure Start(Target:PPackagePreviewParts);
+    function Add(const Text,Source:string; First,After:Integer):string;
+    procedure Finish;
   end;
-end;
-function MappedToken(const Text,Source:string; First,Last:Integer; Parts:PPackagePreviewParts):string;
-var N:Integer;
-  function Characters(A,B:Integer):Integer;
-  var I:Integer;
-  begin Result:=0; for I:=A to B-1 do if Byte(Source[I]) and $C0<>$80 then Inc(Result); end;
+procedure TTokenMap.Start(Target:PPackagePreviewParts);
 begin
-  Result:=Text; if Parts=nil then Exit;
-  N:=Length(Parts^); SetLength(Parts^,N+1);
-  Parts^[N].Text:=Text; Parts^[N].First:=Characters(1,First);
-  Parts^[N].Count:=Characters(First,Last);
-  Result:='\text{PasTeXNative'+IntToStr(N)+'}';
+  Parts:=Target; Position:=1; Characters:=0; Count:=0;
 end;
-function UnitTokens(const Value:string; Settings:TStrings; Depth:Integer=0;
-  Parts:PPackagePreviewParts=nil):string;
-var P,A,PowerFirst,PowerLast,N:Integer; Command,Part,Power,NextPower,Prefix,Last,Denominator,Product,PowerText:string; Per:Boolean;
-  procedure Flush;
+function TTokenMap.Add(const Text,Source:string; First,After:Integer):string;
+  procedure Advance(Stop:Integer);
   begin
-    if Last='' then Exit;
-    PowerText:=Power;
-    if Per and (Settings.Values['per-mode']<>'fraction') and (Settings.Values['per-mode']<>'symbol') and
-       (Settings.Values['per-mode']<>'repeated-symbol') then begin
-      if PowerText='' then PowerText:='-1'
-      else if TryStrToInt(PowerText,N) then PowerText:=IntToStr(-N) else PowerText:='-('+PowerText+')';
+    while (Position<Stop) and (Position<=Length(Source)) do begin
+      if Byte(Source[Position]) and $C0<>$80 then Inc(Characters);
+      Inc(Position);
     end;
-    if PowerText<>'' then begin
-      if (Parts<>nil) and (PowerFirst>0) then PowerText:=MappedToken(PowerText,Value,PowerFirst,PowerLast,Parts);
-      Last:=Last+'^{'+PowerText+'}';
-    end;
-    if Per then begin
-      if Denominator<>'' then Denominator:=Denominator+Product; Denominator:=Denominator+Last;
-    end else begin
-      if Result<>'' then Result:=Result+Product; Result:=Result+Last;
-    end;
-    Last:=''; Power:=''; PowerFirst:=0;
   end;
 begin
-  Result:=''; if Depth>12 then Exit; P:=1; Per:=False; Prefix:=''; Last:=''; Power:=''; NextPower:=''; Denominator:=''; PowerFirst:=0;
-  Product:='\,'; if Settings.IndexOfName('inter-unit-product')>=0 then Product:=Settings.Values['inter-unit-product'];
-  while P<=Length(Value) do begin
-    A:=P;
-    if Value[P] in [' ',#9,#10,#13,'~','.','*'] then begin
-      Inc(P); Prefix:=Prefix+MappedToken('',Value,A,P,Parts); Continue;
-    end;
-    if Value[P]='^' then begin
-      Inc(P); Power:=ReadTeXGroup(Value,P,'{','}'); if Power='' then begin Power:=Copy(Value,P,1); Inc(P); end;
-      PowerFirst:=A; PowerLast:=P; Continue;
-    end;
-    if Value[P]<>'\' then begin
-      while (P<=Length(Value)) and not (Value[P] in ['\',' ',#9,#10,#13,'~','^','.','*']) do Inc(P);
-      Flush; Last:=Prefix+MappedToken('\mathrm{'+Copy(Value,A,P-A)+'}',Value,A,P,Parts); Prefix:='';
-      Power:=NextPower; NextPower:=''; Continue;
-    end;
-    Command:=ReadTeXCommand(Value,P);
-    if Command='per' then begin Flush; Per:=True; Prefix:=Prefix+MappedToken('',Value,A,P,Parts); Continue; end;
-    if (Command='square') or (Command='cubic') then begin
-      NextPower:=IfThen(Command='square','2','3');
-      Prefix:=Prefix+MappedToken('',Value,A,P,Parts); Continue;
-    end;
-    if (Command='squared') or (Command='cubed') then begin
-      Power:=IfThen(Command='squared','2','3'); PowerFirst:=A; PowerLast:=P; Continue;
-    end;
-    if (Command='tothe') or (Command='raiseto') then begin
-      Power:=ReadTeXGroup(Value,P,'{','}'); PowerFirst:=A; PowerLast:=P; Continue;
-    end;
-    if Command='of' then begin
-      Part:=ReadTeXGroup(Value,P,'{','}'); Last:=Last+'_{'+MappedToken('\mathrm{'+Part+'}',Value,A,P,Parts)+'}'; Continue;
-    end;
-    Part:=CustomUnits.Values[Command];
-    if Part='' then begin
-      Part:=Prefixes.Values[Command];
-      if Part<>'' then begin Prefix:=Prefix+MappedToken('\mathrm{'+Part+'}',Value,A,P,Parts); Continue; end;
-      Part:=Units.Values[Command];
-    end;
-    if Part='' then Part:='\'+Command
-    else if Pos('\',Part)>0 then Part:=UnitTokens(Part,Settings,Depth+1)
-    else Part:='\mathrm{'+Part+'}';
-    Flush; Last:=Prefix+MappedToken(Part,Value,A,P,Parts); Prefix:=''; Power:=NextPower; NextPower:='';
-  end;
-  Flush; Result:=Result+Prefix;
-  if Denominator<>'' then begin
-    case Settings.Values['per-mode'] of
-      'fraction':begin if Result='' then Result:='1'; Result:='\frac{'+Result+'}{'+Denominator+'}'; end;
-      'symbol','repeated-symbol':begin if Result='' then Result:='1'; Result:=Result+'/'+Denominator; end;
-      else begin if Result<>'' then Result:=Result+Product; Result:=Result+Denominator; end;
-    end;
-  end;
+  if Parts=nil then Exit(Text);
+  if Count>=Length(Parts^) then SetLength(Parts^,Max(8,2*Count));
+  if First<Position then begin Position:=1; Characters:=0; end;
+  Advance(First); Parts^[Count].First:=Characters;
+  Advance(After); Parts^[Count].Count:=Characters-Parts^[Count].First;
+  Parts^[Count].Text:=Text;
+  Result:='\text{PasTeXNative'+IntToStr(Count)+'}'; Inc(Count);
 end;
-function NumberTokens(const Value:string; Settings:TStrings; Parts:PPackagePreviewParts=nil):string;
-var S,Mantissa,Exponent,Whole,Fraction,Uncertainty,Decimal,Separator:string; E,P,I,Minimum:Integer; V:Double; F:TFormatSettings; SourceIndex:array of Integer; Original:string;
-  function Token(const Text:string; Index:Integer):string;
+procedure TTokenMap.Finish;
+begin if Parts<>nil then SetLength(Parts^,Count); end;
+type TPackageSettings=class(TStringList)
+  function Option(const Key,Fallback:string):string;
+end;
+function TPackageSettings.Option(const Key,Fallback:string):string;
+var I:Integer;
+begin
+  I:=IndexOfName(Key);
+  if I<0 then Result:=Fallback else Result:=ValueFromIndex[I];
+end;
+function UnitTokens(const Input:string; Settings:TPackageSettings; Display:Boolean; Target:PPackagePreviewParts):string;
+var Mode,Product,Slash,Font,Qualifier,Fraction:string; Sticky,Bracket:Boolean; Remaining,UnitCount,InverseCount:Integer;
+  function Symbol(const Value:string):string;
   begin
-    Result:=Text; if (Parts=nil) or (Index<0) or (Index>=Length(SourceIndex)) then Exit;
-    Result:=MappedToken(Text,Value,SourceIndex[Index],SourceIndex[Index]+1,Parts);
+    case Value of
+      'kWh':Exit(Font+'{kW}'+Font+'{h}');
+      '°':Exit('{}^{\circ}');
+      '°C':Exit('{}^{\circ}'+Font+'{C}');
+      '′':Exit('{}^{\prime}');
+      '″':Exit('{}^{\prime\prime}');
+      '%':Exit('\%');
+      'Ω':Exit('\Omega');
+    end;
+    Result:=StringReplace(Value,'µ','\text{\textnormal{µ}}',[rfReplaceAll]);
+    Result:=Font+'{'+StringReplace(Result,'Ω','\Omega ',[rfReplaceAll])+'}';
   end;
-begin
-  S:='';
-  for I:=1 to Length(Value) do if not (Value[I] in [' ',#9,#10,#13]) then begin
-    SetLength(SourceIndex,Length(S)+1); SourceIndex[Length(S)]:=I; S:=S+Value[I];
-  end;
-  Original:=S; S:=StringReplace(S,',','.',[rfReplaceAll]);
-  E:=Pos('e',LowerCase(S)); Exponent:=''; if E>0 then begin Exponent:=Copy(S,E+1,MaxInt); S:=Copy(S,1,E-1); end;
-  Uncertainty:=''; P:=Pos('(',S); if P>0 then begin Uncertainty:=Copy(S,P,MaxInt); S:=Copy(S,1,P-1); end;
-  F:=DefaultFormatSettings; F.DecimalSeparator:='.';
-  if (Settings.Values['round-mode']='places') and TryStrToFloat(S,V,F) then
-    begin Parts:=nil; S:=FormatFloat('0'+IfThen(StrToIntDef(Settings.Values['round-precision'],2)>0,'.','')+
-      StringOfChar('0',EnsureRange(StrToIntDef(Settings.Values['round-precision'],2),0,12)),V,F); end;
-  Decimal:=Settings.Values['output-decimal-marker']; if Decimal='' then begin
-    Decimal:='.'; if (Settings.Values['locale']='DE') or (Settings.Values['locale']='FR') then Decimal:=',';
-  end;
-  if Decimal=',' then Decimal:='{,}'; Separator:=Settings.Values['group-separator']; if Separator='' then Separator:='\,';
-  Minimum:=Max(1,StrToIntDef(Settings.Values['group-minimum-digits'],5));
-  P:=Pos('.',S); Whole:=S; Fraction:=''; if P>0 then begin Whole:=Copy(S,1,P-1); Fraction:=Copy(S,P+1,MaxInt); end;
-  Mantissa:='';
-  for I:=1 to Length(Whole) do begin
-    Mantissa:=Mantissa+Token(Whole[I],I-1);
-    if (Whole[I] in ['0'..'9']) and (Length(Whole)>=Minimum) and (I<Length(Whole)) and
-       ((Length(Whole)-I) mod 3=0) and (Settings.Values['group-digits']<>'none') and
-       (Settings.Values['group-digits']<>'false') and (Settings.Values['group-digits']<>'decimal') then Mantissa:=Mantissa+Separator;
-  end;
-  if P>0 then begin
-    Mantissa:=Mantissa+Token(Decimal,P-1);
-    for I:=1 to Length(Fraction) do begin
-      Mantissa:=Mantissa+Token(Fraction[I],P+I-1);
-      if (Length(Fraction)>=Minimum) and (I<Length(Fraction)) and (I mod 3=0) and
-         (Settings.Values['group-digits']<>'none') and (Settings.Values['group-digits']<>'false') and
-         (Settings.Values['group-digits']<>'integer') then Mantissa:=Mantissa+Separator;
+  function Expand(const Value,Stack:string; Depth:Integer; Parts:PPackagePreviewParts):string;
+  var Tokens:TTokenMap; P,A,PowerFirst,PowerLast,Negative:Integer; Inverse,Per:Boolean;
+      Command,Part,Definition,Power,NextPower,Prefix,Last,Denominator:string;
+      Numerator,Divisor:TAnsiStringBuilder;
+    procedure Append(Text:TAnsiStringBuilder; const Piece:string);
+    begin
+      if Text.Length>0 then Text.Append(Product);
+      Text.Append(Piece);
+    end;
+    procedure Flush;
+    var Below:Boolean;
+    begin
+      if Last='' then Exit;
+      Below:=Per;
+      if Copy(Power,1,1)='-' then begin
+        Below:=not Below; Delete(Power,1,1);
+      end else if Copy(Power,1,1)='+' then Delete(Power,1,1);
+      if Depth=0 then begin Inc(UnitCount); if Below then Inc(InverseCount); end;
+      if Below and Inverse then begin
+        if Power='' then Power:='1';
+        Power:='-'+Power;
+      end else if Power='1' then Power:='';
+      if Power<>'' then begin
+        if PowerFirst>0 then Power:=Tokens.Add(Power,Value,PowerFirst,PowerLast);
+        Last:=Last+'^{'+Power+'}';
+      end;
+      if not Below or (Mode='power') then Append(Numerator,Last)
+      else if Mode='repeated-symbol' then begin
+        if Numerator.Length=0 then Numerator.Append('1');
+        Numerator.Append(Slash).Append(Last);
+      end else begin
+        Append(Divisor,Last); Inc(Negative);
+      end;
+      if not Sticky then Per:=False;
+      Last:=''; Power:=''; PowerFirst:=0;
+    end;
+    procedure BeginUnit(const Text:string);
+    begin
+      Flush; Last:=Prefix+Tokens.Add(Text,Value,A,P); Prefix:='';
+      Power:=NextPower; NextPower:='';
+    end;
+  begin
+    Tokens.Start(Parts); Result:=''; P:=1; Prefix:=''; Last:=''; Power:=''; PowerFirst:=0; PowerLast:=0;
+    NextPower:=''; Denominator:=''; Negative:=0; Per:=False;
+    Inverse:=(Mode='power') or (Mode='power-positive-first');
+    Numerator:=TAnsiStringBuilder.Create; Divisor:=nil;
+    try
+      Divisor:=TAnsiStringBuilder.Create;
+      while P<=Length(Value) do begin
+        A:=P;
+        case Value[P] of
+          ' ',#9,#10,#13,'~','.','*':begin
+            Inc(P); Prefix:=Prefix+Tokens.Add('',Value,A,P); Continue;
+          end;
+          '^':begin Inc(P); Command:='tothe'; end;
+          '\':Command:=ReadTeXCommand(Value,P);
+          else begin
+            while (P<=Length(Value)) and not (Value[P] in ['\',' ',#9,#10,#13,'~','^','.','*']) do Inc(P);
+            BeginUnit(Symbol(Copy(Value,A,P-A))); Continue;
+          end;
+        end;
+        Definition:=CustomUnits.Values[Command];
+        if Definition='' then case Command of
+          'per':begin Flush; Per:=True; Prefix:=Prefix+Tokens.Add('',Value,A,P); Continue; end;
+          'square':Definition:='A2';
+          'cubic':Definition:='A3';
+          'squared':Definition:='B2';
+          'cubed':Definition:='B3';
+          'tothe':Definition:='B'+ReadTeXArgument(Value,P);
+          'raiseto':Definition:='A'+ReadTeXArgument(Value,P);
+          'of':Definition:='Q'+ReadTeXArgument(Value,P);
+          else begin
+            Part:=UnitSymbol(Prefixes,Command);
+            if Part<>'' then Definition:='P'+Part
+            else begin
+              Part:=UnitSymbol(Units,Command);
+              if Part='' then BeginUnit('\'+Command) else BeginUnit(Symbol(Part));
+              Continue;
+            end;
+          end;
+        end;
+        Part:=Copy(Definition,2,MaxInt);
+        case Definition[1] of
+          'P':Prefix:=Prefix+Tokens.Add(Symbol(Part),Value,A,P);
+          'A':begin NextPower:=Part; Prefix:=Prefix+Tokens.Add('',Value,A,P); end;
+          'B':begin Power:=Part; PowerFirst:=A; PowerLast:=P; end;
+          'Q':begin
+            Part:=Tokens.Add(Symbol(Part),Value,A,P);
+            case Qualifier of
+              'combine':Last:=Last+Part;
+              'bracket':Last:=Last+'('+Part+')';
+              'phrase':Last:=Last+Settings.Values['qualifier-phrase']+Part;
+              else Last:=Last+'_{'+Part+'}';
+            end;
+          end;
+          'U':begin
+            if Pos('\',Part)=0 then BeginUnit(Symbol(Part))
+            else if (Depth>=12) or (Length(Part)>Remaining) or (Pos('|'+Command+'|',Stack)>0) then BeginUnit('\'+Command)
+            else begin
+              Dec(Remaining,Length(Part));
+              BeginUnit(Expand(Part,Stack+Command+'|',Depth+1,nil));
+            end;
+          end;
+        end;
+      end;
+      Flush; Tokens.Finish; Numerator.Append(Prefix);
+      Denominator:=Divisor.ToString;
+      if Inverse and (Denominator<>'') then Append(Numerator,Denominator);
+      Result:=Numerator.ToString;
+    finally Divisor.Free; Numerator.Free; end;
+    if (Denominator<>'') and not Inverse then begin
+      if Result='' then Result:='1';
+      if Mode='fraction' then Result:=Fraction+'{'+Result+'}{'+Denominator+'}'
+      else begin
+        if Bracket and (Negative>1) then Denominator:='('+Denominator+')';
+        Result:=Result+Slash+Denominator;
+      end;
     end;
   end;
-  Result:=Mantissa+Uncertainty;
-  if Exponent<>'' then begin
-    if Copy(Exponent,1,1)='+' then Delete(Exponent,1,1);
-    Result:=Result+Token('\times 10',E-1)+'^{';
-    P:=E+1; if Copy(Original,P,1)='+' then Inc(P);
-    for I:=P to Length(Original) do Result:=Result+Token(Original[I],I-1);
-    Result:=Result+'}';
+begin
+  if Display then Mode:=Settings.Option('display-per-mode','power') else Mode:=Settings.Option('inline-per-mode','power');
+  if Mode='symbol-or-fraction' then Mode:=IfThen(Display,'fraction','symbol');
+  Product:=Settings.Option('inter-unit-product','\,'); Slash:=Settings.Option('per-symbol','/');
+  Font:=Settings.Option('unit-font-command','\mathrm'); Fraction:=Settings.Option('fraction-command','\frac');
+  Sticky:=Settings.Option('sticky-per','false')='true'; Bracket:=Settings.Option('bracket-unit-denominator','true')<>'false';
+  Qualifier:=Settings.Values['qualifier-mode']; Remaining:=65536;
+  UnitCount:=0; InverseCount:=0;
+  if Mode='single-symbol' then begin
+    Mode:='power'; Expand(Input,'|',0,nil);
+    if (UnitCount>1) and (InverseCount=1) then Mode:='symbol';
+    Remaining:=65536;
   end;
+  Result:=Expand(Input,'|',0,Target);
 end;
+{$I sinumbers.inc}
 function PackageMathPreview(const Name:string; const Arguments:TPackageArguments;
-  const Context:string; out Template:string; out Formatted:TPackageArguments; Mapping:PPackagePreviewMap):Boolean;
-var Settings,Values,Orders:TStringList; I,J,N,Total,First,Offset:Integer; UnitIndex,NumberIndex:Integer;
+  const Context:string; out Template:string; out Formatted:TPackageArguments; Mapping:PPackagePreviewMap; Display:Boolean):Boolean;
+var Settings:TPackageSettings; Values,Orders:TStringList; Total:Int64; I,N:Integer; UnitIndex,NumberIndex:Integer;
     Differential,Order,Numerator,Denominator,Part,TotalOrder:string; Star,Slash,Compact:Boolean;
   function Parts(Index:Integer):PPackagePreviewParts;
   begin Result:=nil; if Mapping<>nil then Result:=@Mapping^[Index-1]; end;
@@ -427,14 +512,97 @@ var Settings,Values,Orders:TStringList; I,J,N,Total,First,Offset:Integer; UnitIn
   begin Result:='\text{PasTeXDraftArg'+IntToStr(Index)+'}'; end;
   function Arg(Index:Integer):string;
   begin Result:=''; if (Index>0) and (Index<=Length(Arguments)) then Result:=Arguments[Index-1]; if Result='\NoValue' then Result:=''; end;
+  function Number(Index:Integer):string;
+  var Tokens:TTokenMap;
+  begin
+    Tokens.Start(Parts(Index));
+    Result:=NumberTokens(Arg(Index),Settings,Tokens);
+    Tokens.Finish;
+  end;
+  function Product(Index:Integer):string;
+  begin
+    case Trim(Arg(Index)) of
+      '\degree','\arcminute','\arcsecond':Result:='';
+      else Result:=Settings.Option('quantity-product','\,');
+    end;
+  end;
+  function Series(const Kind:string):Boolean;
+  var Mode,Joiner,Separator,RepeatUnit,Source:string; Text:TAnsiStringBuilder;
+      Index,J,Offset:Integer; Map:TTokenMap; WithUnits:Boolean;
+  begin
+    Result:=False; Source:=Arg(2);
+    WithUnits:=(Kind<>'ang') and (Copy(Name,1,3)<>'num');
+    Values:=TStringList.Create; Values.StrictDelimiter:=True; Values.QuoteChar:=#0;
+    if Kind='range' then begin Values.Add(Source); Values.Add(Arg(3)); end
+    else begin
+      Separator:=Settings.Option(Kind+'-input-separator',IfThen(Kind='product','x',';'));
+      if Length(Separator)<>1 then Exit;
+      Values.Delimiter:=Separator[1]; Values.DelimitedText:=Source;
+    end;
+    Mode:=Settings.Option(Kind+'-units','repeat'); Joiner:=''; RepeatUnit:='';
+    if WithUnits then begin
+      UnitIndex:=3+Ord(Kind='range'); if UnitIndex>Length(Arguments) then Exit;
+      Joiner:=Product(UnitIndex);
+      { Only the final copy of a repeated unit maps to the editable field. }
+      if (Values.Count>1) and ((Mode='repeat') or (Mode='independent')) then
+        RepeatUnit:=Joiner+UnitTokens(Arg(UnitIndex),Settings,Display,nil);
+      if Int64(Values.Count)*Length(RepeatUnit)>262144 then Exit;
+    end;
+    case Kind of
+      'range':Separator:=Settings.Option('range-phrase','\text{ to }');
+      'product':if Settings.Values['product-mode']='phrase' then Separator:=Settings.Option('product-phrase','\text{ by }')
+                else Separator:=Settings.Option('product-symbol','\times')+' ';
+    end;
+    if Kind='range' then begin
+      Template:=Marker(2)+RepeatUnit+Separator+Marker(3);
+      Formatted[2]:=Number(3);
+    end else begin
+      Offset:=0; Map.Start(Parts(2)); Text:=TAnsiStringBuilder.Create;
+      try
+        for Index:=0 to Values.Count-1 do begin
+          if (Kind='ang') and (Index>2) then Break;
+          if (Index>0) and (Kind<>'ang') then begin
+            if Kind='list' then begin
+              if Values.Count=2 then Separator:=Settings.Option('list-pair-separator','\text{ and }')
+              else if Index=Values.Count-1 then Separator:=Settings.Option('list-final-separator','\text{ and }')
+              else Separator:=Settings.Option('list-separator',',\ ');
+            end;
+            Text.Append(RepeatUnit).Append(Separator);
+          end;
+          Source:=Values[Index]; Map.Position:=1; Map.Characters:=Offset;
+          if Source<>'' then begin
+            Text.Append(NumberTokens(Source,Settings,Map));
+            if Kind='ang' then case Index of
+              0:Text.Append('{}^{\circ}'); 1:Text.Append('{}^{\prime}'); 2:Text.Append('{}^{\prime\prime}');
+            end;
+          end;
+          for J:=1 to Length(Source) do if Byte(Source[J]) and $C0<>$80 then Inc(Offset);
+          Inc(Offset);
+        end;
+        Formatted[1]:=Text.ToString;
+      finally Text.Free; end;
+      Map.Finish; NumberIndex:=0; Template:=Marker(2);
+    end;
+    if WithUnits then begin
+      if (Mode='bracket') or (Mode='bracket-power') then Template:='('+Template+')';
+      if ((Mode='power') or (Mode='bracket-power')) and (Values.Count>1) then
+        Template:=Template+Joiner+'{'+Marker(UnitIndex)+'}^{'+IntToStr(Values.Count)+'}'
+      else Template:=Template+Joiner+Marker(UnitIndex);
+    end;
+    Result:=True;
+  end;
 begin
   Template:=''; if Mapping<>nil then begin Mapping^:=nil; SetLength(Mapping^,Length(Arguments)); end; SetLength(Formatted,Length(Arguments)); for I:=0 to High(Formatted) do Formatted[I]:=#0;
-  Result:=False; Settings:=TStringList.Create; Values:=TStringList.Create; Orders:=TStringList.Create;
+  Result:=False; Settings:=nil; Values:=nil; Orders:=nil;
+  EnterCriticalSection(PreviewLock);
   try
+    LoadSettings(Context); Settings:=TPackageSettings.Create;
     Star:=Pos('*',Name)>0; Slash:=Pos('/',Name)>0; Compact:=Pos('!',Name)>0;
     Part:=StringReplace(StringReplace(StringReplace(Name,'*','',[]),'/','',[]),'!','',[]);
+    if Length(Arguments)<2 then Exit;
     if (Pos('dv',Part)>0) or (Pos('dif',Part)>0) or (Part='slashfrac') then begin
-      ContextOptions(Context,'derivative','derivset',Settings); Options(Arg(1),Settings);
+      if (Pos('dif',Part)=0) and (Length(Arguments)<3) then Exit;
+      Settings.Assign(PackageOptions[pkDerivative]); Options(Arg(1),Settings);
       if Part='slashfrac' then begin Template:=Marker(2)+'/'+Marker(3); Exit(True); end;
       case Part of
         'odv','odif':Differential:='\mathrm{d}'; 'mdv','mdif':Differential:='\mathrm{D}';
@@ -448,6 +616,7 @@ begin
         Template:=Template+' '+Marker(2); Exit(True);
       end;
       if Compact or (Part='jdv') then Exit;
+      Values:=TStringList.Create; Orders:=TStringList.Create;
       Values.StrictDelimiter:=True; Values.Delimiter:=','; Values.DelimitedText:=Arg(3);
       if Values.Count=0 then Values.Add('');
       Orders.StrictDelimiter:=True; Orders.Delimiter:=','; Orders.DelimitedText:=Order;
@@ -467,54 +636,32 @@ begin
       else Template:='\frac{'+Numerator+'}{'+Denominator+'}';
       if Star then Template:=Template+' '+Marker(2); Exit(True);
     end;
-    ContextOptions(Context,'siunitx','sisetup',Settings); Options(Arg(1),Settings); LoadCustomUnits(Context);
+    Settings.Assign(PackageOptions[pkUnits]); Options(Arg(1),Settings); LoadUnits;
     UnitIndex:=0; NumberIndex:=2;
     case Part of
       'unit','si':begin UnitIndex:=2; NumberIndex:=0; Template:=Marker(2); end;
-      'qty':begin UnitIndex:=3; Template:=Marker(2)+'\,'+Marker(3); end;
-      'SI':begin UnitIndex:=4; Template:=Marker(2)+'\,'+Marker(4); if Arg(3)<>'' then Template:=Template+Marker(3); end;
+      'qty':begin UnitIndex:=3; Template:=Marker(2)+Product(3)+Marker(3); end;
+      'SI':begin UnitIndex:=4; Template:=Marker(2)+Product(4)+Marker(4); if Arg(3)<>'' then Template:=Marker(3)+Template; end;
       'num','tablenum':Template:=Marker(2);
-      'numrange','qtyrange','SIrange':begin
-        Template:=Marker(2)+'\text{ to }'+Marker(3); Formatted[2]:=NumberTokens(Arg(3),Settings,Parts(3));
-        if Part<>'numrange' then begin UnitIndex:=4; Template:=Template+'\,'+Marker(4); end;
-      end;
-      'numlist','qtylist','SIlist','numproduct','qtyproduct':begin
-        Values.StrictDelimiter:=True; Values.Delimiter:=';';
-        if Pos('product',Name)>0 then Values.Delimiter:='x';
-        Part:=Settings.Values['list-input-separator']; if Pos('product',Name)>0 then Part:=Settings.Values['product-input-separator'];
-        if Part<>'' then Values.Delimiter:=Part[1];
-        Values.DelimitedText:=Arg(2); Part:='';
-        for I:=0 to Values.Count-1 do begin
-          if I>0 then begin
-            if Pos('product',Name)>0 then Part:=Part+'\times '
-            else if I=Values.Count-1 then Part:=Part+'\text{ and }' else Part:=Part+'{,}\,';
-          end;
-          Part:=Part+NumberTokens(Values[I],Settings);
-        end;
-        Formatted[1]:=Part; NumberIndex:=0; Template:=Marker(2);
-        if (Name='qtylist') or (Name='SIlist') or (Name='qtyproduct') then begin UnitIndex:=3; Template:=Template+'\,'+Marker(3); end;
-      end;
-      'ang':begin
-        Values.StrictDelimiter:=True; Values.Delimiter:=';'; Values.DelimitedText:=Arg(2); Part:=''; Offset:=0;
-        for I:=0 to Min(2,Values.Count-1) do begin
-          if Values[I]<>'' then begin
-            First:=0; if Mapping<>nil then First:=Length(Mapping^[1]);
-            Part:=Part+NumberTokens(Values[I],Settings,Parts(2));
-            if Mapping<>nil then for J:=First to High(Mapping^[1]) do Inc(Mapping^[1][J].First,Offset);
-            case I of 0:Part:=Part+'{}^{\circ}'; 1:Part:=Part+'{}^{\prime}'; 2:Part:=Part+'{}^{\prime\prime}'; end;
-          end;
-          for J:=1 to Length(Values[I]) do if Byte(Values[I][J]) and $C0<>$80 then Inc(Offset);
-          Inc(Offset);
-        end;
-        Formatted[1]:=Part; NumberIndex:=0; Template:=Marker(2);
-      end;
+      'numrange','qtyrange','SIrange':if (Length(Arguments)<3) or not Series('range') then Exit;
+      'numlist','qtylist','SIlist':if not Series('list') then Exit;
+      'numproduct','qtyproduct':if not Series('product') then Exit;
+      'ang':if not Series('ang') then Exit;
       else Exit;
     end;
-    if NumberIndex>0 then Formatted[NumberIndex-1]:=NumberTokens(Arg(NumberIndex),Settings,Parts(NumberIndex));
-    if UnitIndex>0 then Formatted[UnitIndex-1]:=UnitTokens(Arg(UnitIndex),Settings,0,Parts(UnitIndex));
+    if NumberIndex>0 then Formatted[NumberIndex-1]:=Number(NumberIndex);
+    if UnitIndex>Length(Arguments) then Exit;
+    if UnitIndex>0 then Formatted[UnitIndex-1]:=UnitTokens(Arg(UnitIndex),Settings,Display,Parts(UnitIndex));
     Result:=True;
-  finally Orders.Free; Values.Free; Settings.Free; end;
+  finally Orders.Free; Values.Free; Settings.Free; LeaveCriticalSection(PreviewLock); end;
 end;
+var Kind:TPackageKind;
+initialization
+  InitCriticalSection(PreviewLock);
+  CustomUnits:=TStringList.Create; CustomUnits.CaseSensitive:=True;
+  for Kind in TPackageKind do PackageOptions[Kind]:=TStringList.Create;
 finalization
+  DoneCriticalSection(PreviewLock);
+  for Kind in TPackageKind do PackageOptions[Kind].Free;
   CustomUnits.Free; Prefixes.Free; Units.Free;
 end.

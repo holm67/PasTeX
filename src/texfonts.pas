@@ -5,6 +5,8 @@ interface
 uses Graphics, TeXFontConfig;
 var BlackboardFont,ScriptFont,FrakturFont:string;
 function ResolveTeXFont(const PostScript:string):string;
+function MathFallbackFont:string;
+function WidgetTeXFace(const Family:string; Size:Integer):string;
 function ContainsCJK(const Text:string):Boolean;
 function DefaultCJKFont(const Preamble:string; Style:TFontStyles=[]; const Family:string='rm'):string;
 function CJKTextFont(const Preamble,Family,Series,Shape:string):string;
@@ -21,16 +23,16 @@ type TFcAdd=function(Config:Pointer; FileName:PChar):LongBool; cdecl;
      TFcMatch=function(Config,Pattern:Pointer; out MatchResult:Integer):Pointer; cdecl;
      TFcString=function(Pattern:Pointer; Name:PChar; Index:Integer; out Value:PChar):Integer; cdecl;
      TFcDestroy=procedure(Pattern:Pointer); cdecl;
-type TTFMChar=record Height,Depth,Skew:Double; Valid:Boolean; end;
 {$IFDEF MSWINDOWS}
 function AddPrivateFont(FileName:PWideChar; Flags:DWORD; Reserved:Pointer):Integer; stdcall;
   external 'gdi32.dll' name 'AddFontResourceExW';
 {$ENDIF}
-var RomanMetrics,ItalicMetrics,SymbolMetrics:array[0..255] of TTFMChar;
+var RomanMetrics,ItalicMetrics,SymbolMetrics:TTeXFontMetric;
     CommonFonts,OpenTypeFiles,RegisteredFonts:TStringList;
+    UnicodeMathFace:string;
   FontContext,FontDirectory,FontEngine:string;
     ConfiguredFonts:TDocumentFonts;
-    FaceCache:array of record Key:string; Face:TFontFace; end;
+    FaceCache:array of record Family,Series,Shape:string; CJK:Boolean; Face:TFontFace; end;
     LibraryHandle:TLibHandle=NilHandle; AddFont:TFcAdd;
     ParseName:TFcNameParse; MatchFont:TFcMatch; FontString:TFcString; DestroyPattern:TFcDestroy;
 procedure RegisterFont(const FileName,Family:string; var Selected:string);
@@ -133,6 +135,30 @@ begin
   if CommonFonts.Count>=512 then CommonFonts.Delete(16);
   CommonFonts.Add(Key+'='+Result);
 end;
+function MathFallbackFont:string;
+begin
+  { Widget rendering needs a Unicode math face, including the supplementary
+    alphabets. Load it only when a formula falls back to the widget. }
+  if UnicodeMathFace='' then begin
+    UnicodeMathFace:=ResolveTeXFont('latinmodern-math.otf');
+    if UnicodeMathFace='' then UnicodeMathFace:='Latin Modern Math';
+  end;
+  Result:=UnicodeMathFace;
+end;
+function WidgetTeXFace(const Family:string; Size:Integer):string;
+var Key:string;
+begin
+  { The private OpenType families include the optical size in their names. }
+  case Family of
+    'Latin Modern Roman':Key:='CMR';
+    'Latin Modern Sans':Key:='CMSS';
+    'Latin Modern Mono':Key:='CMTT';
+    else Exit(Family);
+  end;
+  if (Size>=12) and (Key<>'CMTT') then Key:=Key+'12' else Key:=Key+'10';
+  Result:=CommonFonts.Values[Key];
+  if Result='' then Result:=Family;
+end;
 function OpenTypeFontFile(const Family:string; Style:TFontStyles):string;
 var Pattern,Match:Pointer; Key,Spec:string; Value:PChar; MatchResult,I:Integer;
 begin
@@ -149,10 +175,10 @@ begin
   {$IFDEF MSWINDOWS}
   if Result='' then begin
     Spec:='';
-    if SameText(Family,'SimSun') then Spec:='simsun.ttc'
-    else if SameText(Family,'SimHei') then Spec:='simhei.ttf'
-    else if SameText(Family,'KaiTi') then Spec:='simkai.ttf'
-    else if SameText(Family,'FangSong') then Spec:='simfang.ttf'
+    if SameText(Family,'SimSun') or (Pos('FandolSong',Family)=1) then Spec:='simsun.ttc'
+    else if SameText(Family,'SimHei') or (Pos('FandolHei',Family)=1) then Spec:='simhei.ttf'
+    else if SameText(Family,'KaiTi') or (Pos('FandolKai',Family)=1) then Spec:='simkai.ttf'
+    else if SameText(Family,'FangSong') or (Pos('FandolFang',Family)=1) then Spec:='simfang.ttf'
     else if SameText(Family,'Microsoft YaHei') then begin
       Spec:='msyh.ttc'; if fsBold in Style then Spec:='msyhbd.ttc';
     end;
@@ -163,7 +189,15 @@ begin
   {$ENDIF}
   if (Result='') and Assigned(ParseName) and Assigned(MatchFont) and Assigned(FontString) and Assigned(DestroyPattern) then begin
     Spec:=Family;
-    if fsBold in Style then Spec:=Spec+':weight=bold';
+    if Pos('Fandol',Family)=1 then begin
+      if Pos('FandolHei',Family)=1 then Spec:='FandolHei,Source Han Sans SC,Noto Sans CJK SC,sans-serif'
+      else if Pos('FandolFang',Family)=1 then Spec:='FandolFang,FangSong,Source Han Mono SC,monospace'
+      else if Pos('FandolKai',Family)=1 then Spec:='FandolKai,KaiTi,AR PL KaitiM GB,serif'
+      else Spec:='FandolSong,Source Han Serif SC,Noto Serif CJK SC,serif';
+      Spec:=Spec+':lang=zh-cn';
+    end;
+    if (fsBold in Style) or (Pos('-Bold',Family)>0) then Spec:=Spec+':weight=bold'
+    else if Spec<>Family then Spec:=Spec+':weight=regular';
     if fsItalic in Style then Spec:=Spec+':slant=italic';
     Pattern:=ParseName(PChar(Spec)); Match:=nil;
     try
@@ -183,7 +217,7 @@ begin
   end;
 end;
 function DocumentTextFace(const Preamble,Family,Series,Shape,Directory:string; CJK:Boolean; const Engine:string):TFontFace;
-var Key,Fontset,Source,Path,Subfamily,Resolved,Active:string; P,Q,I:Integer; Style:TFontStyles;
+var Fontset,Source,Path,Subfamily,Resolved,Active:string; P,Q,I:Integer; Style:TFontStyles;
 begin
   if (Preamble<>FontContext) or (Directory<>FontDirectory) or (Engine<>FontEngine) then begin
     FontContext:=Preamble; FontDirectory:=Directory; FontEngine:=Engine; FaceCache:=nil; Fontset:='';
@@ -203,8 +237,9 @@ begin
       ReadTeXSource(ResolveTeXSource('ctex-fontset-'+Fontset+'.def',Directory));
     ConfiguredFonts:=DocumentFonts(ActiveTeXSource(Source,Engine)+LineEnding+Active);
   end;
-  Key:=IntToStr(Ord(CJK))+'/'+Family+'/'+Series+'/'+Shape;
-  for I:=0 to High(FaceCache) do if FaceCache[I].Key=Key then Exit(FaceCache[I].Face);
+  for I:=0 to High(FaceCache) do
+    if (FaceCache[I].CJK=CJK) and (FaceCache[I].Family=Family) and
+      (FaceCache[I].Series=Series) and (FaceCache[I].Shape=Shape) then Exit(FaceCache[I].Face);
   Result:=DocumentFontFace(ConfiguredFonts,CJK,Family,Series,Shape,Directory);
   if Result.Name<>'' then begin
     Style:=[]; if Result.Bold then Include(Style,fsBold); if Result.Italic then Include(Style,fsItalic);
@@ -226,9 +261,12 @@ begin
     end;
     if (Family='tt') or (Family='zhfs') then Result.Name:='FandolFang-Regular';
     if Family='zhkai' then Result.Name:='FandolKai-Regular';
+    Result.Bold:=Pos('-Bold',Result.Name)>0;
   end;
   if Length(FaceCache)<128 then begin
-    I:=Length(FaceCache); SetLength(FaceCache,I+1); FaceCache[I].Key:=Key; FaceCache[I].Face:=Result;
+    I:=Length(FaceCache); SetLength(FaceCache,I+1);
+    FaceCache[I].CJK:=CJK; FaceCache[I].Family:=Family; FaceCache[I].Series:=Series;
+    FaceCache[I].Shape:=Shape; FaceCache[I].Face:=Result;
   end;
 end;
 function CJKTextFont(const Preamble,Family,Series,Shape:string):string;
@@ -240,69 +278,26 @@ begin
   Name:=CJKTextFont(Preamble,Family,Series,Shape);
   Result:=ResolveTeXFont(Name); if Result='' then Result:=Name;
 end;
-procedure LoadTFM(const Name:string; var Metrics:array of TTFMChar);
-var Path:string; Data:TMemoryStream; B:PByte;
-    LH,BC,EC,NW,NH,ND,NI,NL,NK,CharOffset,HOffset,DOffset,LOffset,KOffset,I,J,Step,C,Index:Integer;
-  function WordAt(Offset:Integer):Integer;
-  begin Result:=(Integer(B[Offset]) shl 8)+B[Offset+1]; end;
-  function FixedAt(Offset:Integer):Double;
-  var V:LongWord;
-  begin V:=(LongWord(B[Offset]) shl 24) or (LongWord(B[Offset+1]) shl 16) or
-    (LongWord(B[Offset+2]) shl 8) or B[Offset+3]; Result:=LongInt(V)/1048576.0; end;
-begin
-  Data:=TMemoryStream.Create;
-  try
-    try
-    Path:=FindTeXFile(Name); if Path='' then Exit;
-    Data.LoadFromFile(Path); if Data.Size<24 then Exit; B:=Data.Memory;
-    LH:=WordAt(2); BC:=WordAt(4); EC:=WordAt(6); NW:=WordAt(8); NH:=WordAt(10);
-    ND:=WordAt(12); NI:=WordAt(14); NL:=WordAt(16); NK:=WordAt(18);
-    CharOffset:=24+LH*4; HOffset:=CharOffset+(EC-BC+1+NW)*4; DOffset:=HOffset+NH*4;
-    LOffset:=DOffset+(ND+NI)*4; KOffset:=LOffset+NL*4;
-    if (BC>EC) or (EC>High(Metrics)) or (NW=0) or (NH=0) or (ND=0) or
-       (KOffset+NK*4>Data.Size) then Exit;
-    for I:=BC to EC do begin
-      C:=CharOffset+(I-BC)*4;
-      if (B[C]>=NW) or (B[C+1] shr 4>=NH) or (B[C+1] and 15>=ND) then Continue;
-      Metrics[I].Valid:=B[C]<>0;
-      Metrics[I].Height:=FixedAt(HOffset+(B[C+1] shr 4)*4);
-      Metrics[I].Depth:=FixedAt(DOffset+(B[C+1] and 15)*4);
-      if (B[C+2] and 3)<>1 then Continue;
-      Index:=B[C+3];
-      for Step:=0 to NL-1 do begin
-        if Index>=NL then Break; J:=LOffset+Index*4;
-        if B[J]>128 then begin Index:=256*B[J+2]+B[J+3]; Continue; end;
-        if (B[J+1]=127) and (B[J+2]>=128) then begin
-          Index:=256*(B[J+2]-128)+B[J+3];
-          if Index<NK then Metrics[I].Skew:=FixedAt(KOffset+Index*4);
-          Break;
-        end;
-        if B[J]>=128 then Break; Inc(Index,B[J]+1);
-      end;
-    end;
-    except { Optional metrics must not prevent the editor from starting. } end;
-  finally Data.Free; end;
-end;
 function MathInkMetrics(const Text,Style:string; out Height,Depth:Double):Boolean;
-var I,C:Integer; M:TTFMChar;
+var I,C:Integer; Font:TTeXFontMetric;
 begin
   Result:=Text<>''; Height:=0; Depth:=0;
   for I:=1 to Length(Text) do begin
     C:=Ord(Text[I]);
     if Text[I] in ['a'..'z','A'..'Z'] then begin
-      if (Style='') or (Style='\mathit') then M:=ItalicMetrics[C] else M:=RomanMetrics[C];
-    end else if Text[I]='-' then M:=SymbolMetrics[0]
-    else if Text[I] in ['0'..'9','+','=','(',')','[',']','/','.',',','!',';',':'] then M:=RomanMetrics[C]
+      if (Style='') or (Style='\mathit') then Font:=ItalicMetrics else Font:=RomanMetrics;
+    end else if Text[I]='-' then begin Font:=SymbolMetrics; C:=0; end
+    else if Text[I] in ['0'..'9','+','=','(',')','[',']','/','.',',','!',';',':'] then Font:=RomanMetrics
     else begin Result:=False; Exit; end;
-    if not M.Valid then begin Result:=False; Exit; end;
-    Height:=Math.Max(Height,M.Height); Depth:=Math.Max(Depth,M.Depth);
+    if not Font.Valid or not Font.Chars[C].Valid then Exit(False);
+    Height:=Math.Max(Height,Font.Chars[C].Height); Depth:=Math.Max(Depth,Font.Chars[C].Depth);
   end;
 end;
 function MathAccentSkew(const Text,Style:string):Double;
 begin
   Result:=0;
   if (Length(Text)=1) and (Text[1] in ['a'..'z','A'..'Z']) and
-     ((Style='') or (Style='\mathit')) then Result:=ItalicMetrics[Ord(Text[1])].Skew;
+     ((Style='') or (Style='\mathit')) then Result:=ItalicMetrics.KernBetween(Ord(Text[1]),127);
 end;
 initialization
   CommonFonts:=TStringList.Create; OpenTypeFiles:=TStringList.Create;
@@ -326,7 +321,7 @@ initialization
   CommonFont('CMTI10','PasTeX Italic Ten'); CommonFont('CMTI12','PasTeX Italic Twelve');
   CommonFont('CMSL10','PasTeX Slanted Ten'); CommonFont('CMTT10','PasTeX Mono Ten');
   CommonFont('CMSS10','PasTeX Sans Ten'); CommonFont('CMSS12','PasTeX Sans Twelve');
-  LoadTFM('cmr10.tfm',RomanMetrics); LoadTFM('cmmi10.tfm',ItalicMetrics); LoadTFM('cmsy10.tfm',SymbolMetrics);
+  RomanMetrics:=TeXFontMetric('cmr10'); ItalicMetrics:=TeXFontMetric('cmmi10'); SymbolMetrics:=TeXFontMetric('cmsy10');
 finalization
   CommonFonts.Free; OpenTypeFiles.Free; RegisteredFonts.Free;
   if LibraryHandle<>NilHandle then UnloadLibrary(LibraryHandle);

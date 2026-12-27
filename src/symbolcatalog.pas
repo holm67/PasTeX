@@ -3,11 +3,17 @@ unit SymbolCatalog;
 {$mode objfpc}{$H+}
 interface
 uses Classes, TeXMacros;
+function SymbolPackageAvailable(const Name:string):Boolean;
 procedure InstalledSymbolPackages(Dest:TStrings);
 procedure ComprehensiveSymbolNames(Dest:TStrings; Packages:TStrings=nil);
 procedure PackageSymbolNames(const PackageName:string; Registry:TMacroRegistry; Dest:TStrings);
 implementation
-uses SysUtils, Process, ZStream, TeXFontData, RegExpr, StrUtils;
+uses SysUtils, TeXFileSearch, ZStream, TeXFontData, RegExpr, StrUtils, BundledTeX;
+function SymbolPackageAvailable(const Name:string):Boolean;
+begin
+  Result:=(Name='amssymb') or (Name='amsmath') or
+    ((Name='wasysym') and LoadBundledText('wasysym.tsv',nil)) or (FindTeXFile(Name+'.sty')<>'');
+end;
 procedure InstalledSymbolPackages(Dest:TStrings);
 const Packages='amssymb,wasysym,stmaryrd,latexsym,marvosym,bbding,ifsym,pifont,manfnt,'+
   'textcomp,gensymb,eurosym,esint,mathabx,mathabx-type1, MnSymbol,fdsymbol,stix,stix2,'+
@@ -17,7 +23,7 @@ begin
   Dest.Clear; Names:=TStringList.Create;
   try
     Names.CommaText:=Packages;
-    for Name in Names do if FindTeXFile(Trim(Name)+'.sty')<>'' then Dest.Add(Trim(Name));
+    for Name in Names do if SymbolPackageAvailable(Trim(Name)) then Dest.Add(Trim(Name));
   finally Names.Free; end;
 end;
 function ReadCatalogue(const Path:string):string;
@@ -60,17 +66,37 @@ begin
 end;
 procedure ComprehensiveSymbolNames(Dest:TStrings; Packages:TStrings);
 var Path,Name:string; Lines:TStringList; I,A:Integer; Valid:Boolean;
+  procedure NativeSymbols;
+  var Registry:TMacroRegistry; Item,PackageName:string;
+  begin
+    TeXCoreSymbolNames(Dest); Registry:=TMacroRegistry.Create;
+    try
+      for PackageName in TStringArray.Create('amssymb','wasysym') do begin
+        PackageSymbolNames(PackageName,Registry,Lines);
+        for Item in Lines do begin
+          Dest.Add(Item);
+          if Packages<>nil then Packages.Values[Item]:=PackageName;
+        end;
+      end;
+    finally Registry.Free; end;
+  end;
 begin
   { The catalogue belongs to the user's TeX distribution; do not retain its
     source or allocate a glyph for every entry. Loading happens on request. }
-  Dest.Clear; if Packages<>nil then Packages.Clear; Path:='';
-  try
-    if not RunCommand('kpsewhich',['--format=TeX system documentation','SYMLIST.gz'],Path,[poNoConsole]) then Exit;
-  except Exit; end;
-  Path:=Trim(Path); if not FileExists(Path) then Exit;
+  Dest.Clear;
+  if Dest is TStringList then begin
+    TStringList(Dest).CaseSensitive:=True; TStringList(Dest).UseLocale:=False;
+    TStringList(Dest).Sorted:=True; TStringList(Dest).Duplicates:=dupIgnore;
+  end;
+  if Packages<>nil then begin
+    Packages.Clear;
+    if Packages is TStringList then TStringList(Packages).CaseSensitive:=True;
+  end;
+  Path:=SearchTeXFile('SYMLIST.gz');
   Lines:=TStringList.Create;
   try
-      Lines.Text:=ReadCatalogue(Path);
+      if FileExists(Path) then Lines.Text:=ReadCatalogue(Path);
+      if Lines.Count=0 then begin NativeSymbols; Exit; end;
       for Name in Lines do begin
         if (Length(Name)<2) or (Name[1]<>'\') or (Length(Name)>120) then Continue;
         I:=2; while (I<=Length(Name)) and (Name[I] in ['A'..'Z','a'..'z']) do Inc(I);
@@ -86,17 +112,15 @@ begin
         end;
         if Valid then Dest.Add(Name);
       end;
-      if Dest is TStringList then begin
-        TStringList(Dest).CaseSensitive:=True; TStringList(Dest).UseLocale:=False;
-        TStringList(Dest).Sorted:=True; TStringList(Dest).Duplicates:=dupIgnore;
-      end;
       if Packages<>nil then CataloguePackages(ReadCatalogue(ExtractFilePath(Path)+'source'+DirectorySeparator+'symbols.tex.gz'),Packages);
   finally Lines.Free; end;
 end;
 procedure PackageSymbolNames(const PackageName:string; Registry:TMacroRegistry; Dest:TStrings);
 var Names:TStringList; Name:string; Info:TMacroInfo;
 begin
-  Dest.Clear; Registry.Load('\documentclass{article}\usepackage{'+PackageName+'}',GetCurrentDir);
+  Dest.Clear;
+  if PackageName='amssymb' then begin TeXCoreSymbolNames(Dest,'amssymb.sty'); Exit; end;
+  Registry.Load('\documentclass{article}\usepackage{'+PackageName+'}',GetCurrentDir);
   Names:=TStringList.Create;
   try
     Registry.Names(Names);

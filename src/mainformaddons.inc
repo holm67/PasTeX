@@ -11,7 +11,7 @@ begin
   end;
 end;
 procedure TMainForm.RefreshAddonsRibbon;
-var Catalog:TEditorAddons; Addon:TEditorAddon; I,J,K,X,Slot,CellWidth:Integer; Group:TPanel;
+var Catalog:TEditorAddons; Addon:TEditorAddon; I,J,K,X,Slot,CellWidth,Count:Integer; Group:TPanel;
     Actions:TJSONArray; Entry:TJSONObject; Toggle:TPluginToggle; B:TPluginActionButton; Item:TMenuItem; LabelText:TLabel;
   function Button(const Title,Caption,ID,Icon:string; Available:Boolean=True):TPluginActionButton;
   begin
@@ -30,14 +30,9 @@ var Catalog:TEditorAddons; Addon:TEditorAddon; I,J,K,X,Slot,CellWidth:Integer; G
     LabelText.SetBounds(0,52,Group.Width,14);
     with TBevel.Create(Group) do begin Parent:=Group; Shape:=bsRightLine; SetBounds(Group.Width-2,3,2,60); end;
   end;
-begin
-  Catalog:=TEditorAddons.Create(True);
-  try
-    Catalog.Load;
-    if FAddonsTab=nil then begin FAddonsTab:=TTabSheet.Create(Self); FAddonsTab.Name:='AddonsTab'; FAddonsTab.PageControl:=Ribbon; FAddonsTab.Caption:='Add-ons'; end;
-    if FAddonsRow<>nil then FAddonsRow.OnResize:=nil;
-    FAddonsRow:=nil;
-    while FAddonsTab.ControlCount>0 do FAddonsTab.Controls[0].Free;
+  procedure CreateRow;
+  var I:Integer;
+  begin
     for I:=0 to 1 do begin
       FAddonScroll[I]:=TActionGlyphButton.Create(FAddonsTab); FAddonScroll[I].Parent:=FAddonsTab;
       FAddonScroll[I].Name:='AddonsScroll'+IntToStr(I); FAddonScroll[I].Width:=28;
@@ -52,17 +47,31 @@ begin
     FAddonsRow.HorzScrollBar.Tracking:=True;
     FAddonsRow.OnResize:=@ResizeAddons; FAddonsRow.OnMouseWheel:=@WheelAddons;
     X:=2; CellWidth:=110; BeginGroup('Add-ons',1); Button('Manage add-ons','Manage','configure','configure');
+    Canvas.Font.Assign(FAddonsRow.Font);
+  end;
+begin
+  Catalog:=TEditorAddons.Create(True);
+  try
+    Catalog.Load;
+    if FAddonsTab=nil then begin FAddonsTab:=TTabSheet.Create(Self); FAddonsTab.Name:='AddonsTab'; FAddonsTab.PageControl:=Ribbon; FAddonsTab.Caption:='Add-ons'; end;
+    if FAddonsRow<>nil then FAddonsRow.OnResize:=nil;
+    FAddonsRow:=nil;
+    while FAddonsTab.ControlCount>0 do FAddonsTab.Controls[0].Free;
+    FAddonScroll[0]:=nil; FAddonScroll[1]:=nil;
     for I:=0 to Catalog.Count-1 do begin
       Addon:=TEditorAddon(Catalog[I]); if not Addon.Installed or not Addon.Enabled then Continue;
-      if not (Addon.Manifest.Find('actions') is TJSONArray) then Continue; Actions:=Addon.Manifest.Arrays['actions'];
+      if FAddonsRow=nil then CreateRow;
+      Count:=0;
+      if Addon.Manifest.Find('actions') is TJSONArray then begin
+        Actions:=Addon.Manifest.Arrays['actions']; Count:=Actions.Count;
+      end;
       CellWidth:=110;
-      for J:=0 to Actions.Count-1 do begin
+      for J:=0 to Count-1 do begin
         Entry:=Actions.Objects[J];
-        Canvas.Font.Assign(FAddonsRow.Font);
         CellWidth:=Max(CellWidth,Canvas.TextWidth(Entry.Get('shortTitle',Entry.Get('title',Addon.Name)))+52);
       end;
-      BeginGroup(Addon.Name,Actions.Count+1);
-      for J:=0 to Actions.Count-1 do begin
+      BeginGroup(Addon.Name,Count+1);
+      for J:=0 to Count-1 do begin
         Entry:=Actions.Objects[J];
         if Entry.Get('kind','')='checkbox' then begin
           Toggle:=TPluginToggle.Create(Group); Toggle.Parent:=Group;
@@ -87,8 +96,13 @@ begin
       end;
       Button('Configure '+Addon.Name,'Settings','configure:'+Addon.ID,'configure');
     end;
-    FAddonsRow.HorzScrollBar.Range:=X; ResizeAddons(nil);
-    SetPageVisible(FAddonsTab,True); ApplyTheme(FAddonsTab); RefreshRibbonIcons(FAddonsTab); RefreshTabTheme(Ribbon);
+    if (FAddonsRow=nil) and (Ribbon.ActivePage=FAddonsTab) then Ribbon.ActivePage:=HomeTab;
+    SetPageVisible(FAddonsTab,FAddonsRow<>nil);
+    if FAddonsRow<>nil then begin
+      FAddonsRow.HorzScrollBar.Range:=X; ResizeAddons(nil);
+      ApplyTheme(FAddonsTab); RefreshRibbonIcons(FAddonsTab);
+    end;
+    RefreshTabTheme(Ribbon);
   finally Catalog.Free; end;
   RefreshDocumentFormatMenus;
   RefreshAddonChecks;
@@ -134,7 +148,7 @@ var Model:TPreambleModel;
     end;
   end;
 begin
-  if FAddonsTab=nil then Exit; Model:=TPreambleModel.Create;
+  if FAddonsRow=nil then Exit; Model:=TPreambleModel.Create;
   try
     Model.Load(Document.Preamble);
     Refresh(FAddonsTab);
@@ -146,7 +160,7 @@ var ID,ActionID,Scope,Source,Selection,Code,Language,Value,Format,Placement,Root
     A,B,P,Offset,First,Finish,InsertAt,CaretOffset,SelectionLength:Integer; Visual:TMathEditor; Target,Span:TMathSpan; Listing,DocumentContext:Boolean; Preamble:TPreambleModel; Session:TOpenDocument;
 begin
   if ToolJobBusy then Exit;
-  if DeferInput(@AddonActionClick,Sender) then Exit;
+  FinishInput;
   if Sender is TMenuItem then ID:=TMenuItem(Sender).Hint else ID:=TControl(Sender).HelpKeyword;
   if (ID='configure') or (Copy(ID,1,10)='configure:') then begin AddonsClick(Sender); Exit; end;
   if (Sender is TPluginToggle) and (TPluginToggle(Sender).StatePackage<>'') then begin
@@ -167,7 +181,7 @@ begin
     end;
     if (Scope='body') and (EditingMath or FPreambleEditing or Document.PreambleOnly) then begin StatusText:='Place the caret in body text to insert this environment.'; Exit; end;
     Session:=TOpenDocument(FSessions[FSessionIndex]); Visual:=CurrentVisualEditor;
-    if Editor.Visible then begin Source:=Editor.Text; Offset:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]); Selection:=Editor.SelText; end
+    if Editor.Visible then begin Source:=Editor.Text; Offset:=EditorCaretOffset(Editor); Selection:=Editor.SelText; end
     else begin Source:=Visual.Formula; Offset:=Visual.SourceCaret; Visual.GetSourceSelection(A,B); Selection:=Copy(Source,Min(A,B)+1,Abs(A-B)); end;
     Context:=TJSONObject.Create(['document',FileName,'directory',DocumentDirectory,'selection',Selection,'source',Source,'caret',Offset]);
     if DocumentContext then begin
@@ -230,28 +244,29 @@ begin
     if Placement='source-range' then begin
       A:=EnsureRange(Response.Get('offset',0),0,Length(Source)); B:=EnsureRange(A+Response.Get('count',0),A,Length(Source));
       CaretOffset:=EnsureRange(Response.Get('caretOffset',Length(Value)),0,Length(Value));
-      if Editor.Visible then begin Editor.BlockBegin:=BytePoint(Source,A); Editor.BlockEnd:=BytePoint(Source,B); Editor.SelText:=Value; end
-      else Visual.ReplaceSource(Copy(Source,1,A)+Value+Copy(Source,B+1,MaxInt),A+CaretOffset);
+      if Editor.Visible then ReplaceEditorText(Editor,Source,ReplaceSourceRange(Source,A,B,Value),A+CaretOffset,A+CaretOffset)
+      else Visual.ReplaceSource(ReplaceSourceRange(Source,A,B,Value),A+CaretOffset);
     end else if ((Placement='math-end') or (Placement='math-offset')) and (Target.Start>0) then begin
       if Placement='math-offset' then InsertAt:=Target.Start-1+EnsureRange(Response.Get('offset',Target.Count),0,Target.Count)
       else begin
         if Copy(TrimRight(Context.Get('math','')),Length(TrimRight(Context.Get('math',''))),1)<>'=' then Value:='='+Value;
         InsertAt:=Target.Start+Target.Count-1;
       end;
-      if Editor.Visible then begin Editor.LogicalCaretXY:=BytePoint(Source,InsertAt); Editor.BlockBegin:=Editor.LogicalCaretXY; Editor.BlockEnd:=Editor.BlockBegin; Editor.SelText:=Value; end
+      if Editor.Visible then begin SetEditorSelection(Editor,Source,InsertAt,InsertAt); Editor.SelText:=Value; end
       else begin Visual.SetSourceCaret(InsertAt); Visual.InsertTeX(Value); end;
     end else if Listing and (Placement='after-listing') then begin
       Value:=LineEnding+'\begin{verbatim}'+LineEnding+Value+LineEnding+'\end{verbatim}'+LineEnding;
-      if Editor.Visible then begin Editor.LogicalCaretXY:=BytePoint(Source,Finish); Editor.BlockBegin:=Editor.LogicalCaretXY; Editor.BlockEnd:=Editor.BlockBegin; Editor.SelText:=Value; end
+      if Editor.Visible then begin SetEditorSelection(Editor,Source,Finish,Finish); Editor.SelText:=Value; end
       else begin Visual.SetSourceCaret(Finish); Visual.InsertBody(Value,Length(Value)); end;
     end else begin
       if (Format='plain') and not PluginSourceActive then Value:=EscapeTeXText(Value);
-      if (Format='math') and not EditingMath then Value:='$'+Value+'$';
+      CaretOffset:=EnsureRange(Response.Get('caretOffset',Length(Value)),0,Length(Value));
+      SelectionLength:=EnsureRange(Response.Get('selectionLength',0),0,Length(Value)-CaretOffset);
+      if (Format='math') and not EditingMath then begin Value:='$'+Value+'$'; Inc(CaretOffset); end;
       if Response.Find('caretOffset')<>nil then begin
-        CaretOffset:=EnsureRange(Response.Get('caretOffset',Length(Value)),0,Length(Value)); SelectionLength:=Response.Get('selectionLength',0);
         if Editor.Visible then begin
-          A:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]); Editor.SelText:=Value;
-          Editor.BlockBegin:=BytePoint(Editor.Text,A+CaretOffset); Editor.BlockEnd:=BytePoint(Editor.Text,A+CaretOffset+SelectionLength);
+          EditorSelectionRange(Editor,A,B);
+          ReplaceEditorText(Editor,Source,ReplaceSourceRange(Source,A,B,Value),A+CaretOffset,A+CaretOffset+SelectionLength);
         end else begin
           Visual.InsertBody(Value,CaretOffset); A:=Visual.SourceCaret; if SelectionLength>0 then Visual.SetSourceSelection(A,A+SelectionLength);
         end;

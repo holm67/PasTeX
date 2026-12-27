@@ -12,17 +12,6 @@ function ListingTokens(const Source:string; Options:TStrings; const Context,Dire
 implementation
 uses SysUtils, Math, TeXMacros, TikZModel, TeXPackageSources;
 var LanguageCache:TStringList;
-function Uncomment(const Text:string):string;
-var P,A:Integer;
-begin
-  Result:=''; P:=1; A:=1;
-  while P<=Length(Text) do
-    if Text[P]='\' then Inc(P,2)
-    else if Text[P]='%' then begin
-      Result:=Result+Copy(Text,A,P-A); while (P<=Length(Text)) and (Text[P]<>#10) do Inc(P); A:=P;
-    end else Inc(P);
-  Result:=Result+Copy(Text,A,MaxInt);
-end;
 function Unbrace(const Text:string):string;
 var P:Integer;
 begin
@@ -32,12 +21,12 @@ begin
   end;
 end;
 procedure ListingOptions(const Context,Prefix:string; Dest:TStrings);
-var P,Q:Integer; Name,Value:string; Styles:TStringList;
+var P:Integer; Name,Value:string; Styles:TStringList;
   procedure Add(const Text:string; Depth:Integer=0);
   var Entry:TDiagramOption; V:string; I:Integer;
   begin
     if Depth>8 then Exit;
-    for Entry in DiagramOptions(Uncomment(Text)) do begin
+    for Entry in DiagramOptions(StripTeXComments(Text)) do begin
       V:=Unbrace(Entry.Value);
       if Entry.Name='style' then Add(Styles.Values[V],Depth+1)
       else begin
@@ -52,11 +41,7 @@ begin
   Styles:=TStringList.Create;
   try
     P:=1;
-    while P<=Length(Context) do begin
-      if Context[P]='%' then begin while (P<=Length(Context)) and (Context[P]<>#10) do Inc(P); Continue; end;
-      if Context[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Context,Q) then begin P:=Q; Continue; end;
-      Name:=ReadTeXCommand(Context,P);
+    while NextTeXCommand(Context,P,Name) do begin
       if Name='lstdefinestyle' then begin Value:=ReadTeXGroup(Context,P,'{','}'); Styles.Values[Value]:=ReadTeXGroup(Context,P,'{','}'); end
       else if Name='lstset' then Add(ReadTeXGroup(Context,P,'{','}'));
     end;
@@ -93,20 +78,20 @@ begin
       if Text[P]<>'\' then begin Inc(P); Continue; end;
       Cmd:=ReadTeXCommand(Text,P); if Cmd<>'lstset' then Continue;
       Value:=ReadTeXGroup(Text,P,'{','}');
-      for Entry in DiagramOptions(Uncomment(Value)) do if Entry.Name='defaultdialect' then begin
+      for Entry in DiagramOptions(StripTeXComments(Value)) do if Entry.Name='defaultdialect' then begin
         Q:=1; D:=ReadTeXGroup(Entry.Value,Q,'[',']');
         if SameText(Trim(Copy(Entry.Value,Q,MaxInt)),Name) then Dialect:=D;
       end;
     end;
   end;
   Settings:=''; Base:='';
-  if Find(Uncomment(Context)) then begin
+  if Find(StripTeXComments(Context)) then begin
     Result:=LanguageSettings(Base,Context,Directory,Depth+1)+','+Settings; Exit;
   end;
   Key:=Directory+'|['+LowerCase(Dialect)+']'+LowerCase(Name); I:=LanguageCache.IndexOfName(Key);
   if I>=0 then Exit(LanguageCache.ValueFromIndex[I]);
   for I:=0 to 3 do begin
-    Text:=Uncomment(ReadTeXSource(ResolveTeXSource('lstlang'+IntToStr(I)+'.sty',Directory)));
+    Text:=StripTeXComments(ReadTeXSource(ResolveTeXSource('lstlang'+IntToStr(I)+'.sty',Directory)));
     if Find(Text) then begin Result:=LanguageSettings(Base,Context,Directory,Depth+1)+','+Settings; Break; end;
   end;
   if LanguageCache.Count>=16 then LanguageCache.Delete(0); LanguageCache.Add(Key+'='+Result);

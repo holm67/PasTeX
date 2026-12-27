@@ -6,20 +6,128 @@ uses Types;
 type
   TSourceRange=record Start,Finish,Row,Col:Integer; end;
   TSourceRanges=array of TSourceRange;
+  PSourceRanges=^TSourceRanges;
   TSourceBoundary=record
     Offset:Integer;
     Caption,Path:string;
     Ending,Collapsed:Boolean;
   end;
   TSourceBoundaries=array of TSourceBoundary;
+function SourceLineOffset(const Source:string; Line:Integer):Integer;
 function SourceBytePoint(const Source:string; Offset:Integer):TPoint;
+function AdvanceSourcePoint(const Source:string; First,After:Integer; Start:TPoint):TPoint;
 function ClipSourceRanges(const Ranges:TSourceRanges; Offset,Count:Integer):TSourceRanges;
 function SourceCovered(const Source:string; const Ranges:TSourceRanges):Boolean;
+function SourceLineBreak(const Source:string):string;
+function MatchSourceBreaks(const Source,Text:string; First,After:Integer):string;
+procedure InsertSourceLines(var Source:string; Position:Integer; const Text:string);
+function ReplaceSourceRange(const Source:string; First,After:Integer; const Value:string=''):string;
 { Zero-based replacement [First,OldAfter) -> After[First,NewAfter).
   Keep UTF-8 characters whole, even when their leading bytes are equal. }
 procedure SourceDifference(const Before,After:string; out First,OldAfter,NewAfter:Integer);
+type
+  TSourceSearchOption=(soMatchCase,soWholeWords,soPrevious,soReplaceAll);
+  TSourceSearchOptions=set of TSourceSearchOption;
+  TSourceMatches=record
+    First,After,Index,Count:Integer;
+    Edited:string;
+  end;
+{ Search the zero-based byte range [Start,Limit). Navigation wraps once. }
+function SearchSource(const Source,Query,Replacement:string; Start,Limit,Origin:Integer;
+  Options:TSourceSearchOptions):TSourceMatches;
 implementation
-uses Math, SysUtils;
+uses Math, SysUtils, TeXUnicode;
+function SearchSource(const Source,Query,Replacement:string; Start,Limit,Origin:Integer;
+  Options:TSourceSearchOptions):TSourceMatches;
+var Pattern:array of record Letter:Cardinal; Fallback,Offset:Integer; end;
+    P,N,Matched,Next,First,After,Unused,Written:Integer; C:Cardinal; Previous,Chosen:Boolean;
+    Buffer:TAnsiStringBuilder;
+  function Letter(const S:string):Cardinal; inline;
+  begin
+    Result:=NextUTF8CodePoint(S,P);
+    if not (soMatchCase in Options) then Result:=FoldLetter(Result);
+  end;
+  procedure TakeMatch;
+  begin
+    Result.First:=First; Result.After:=After; Result.Index:=Result.Count;
+  end;
+begin
+  Result:=Default(TSourceMatches);
+  Start:=Max(0,Start); Limit:=Min(Length(Source),Limit);
+  if (Query='') or (Start>=Limit) then Exit;
+  { Prefix lengths avoid rescanning repeated text. Only the most recent
+    query-length sequence of byte positions is needed for Unicode matches. }
+  SetLength(Pattern,Length(Query)); N:=0; P:=1; Matched:=0;
+  while P<=Length(Query) do begin
+    C:=Letter(Query);
+    while (Matched>0) and (Pattern[Matched].Letter<>C) do Matched:=Pattern[Matched-1].Fallback;
+    if (N>0) and (Pattern[Matched].Letter=C) then Inc(Matched);
+    Pattern[N].Letter:=C; Pattern[N].Fallback:=Matched; Inc(N);
+  end;
+  Previous:=soPrevious in Options; Chosen:=False;
+  P:=Start+1; Matched:=0; Next:=0; Written:=0; Buffer:=nil;
+  try
+    while P<=Limit do begin
+      Pattern[Next].Offset:=P-1; Inc(Next); if Next=N then Next:=0;
+      C:=Letter(Source);
+      while (Matched>0) and (Pattern[Matched].Letter<>C) do Matched:=Pattern[Matched-1].Fallback;
+      if Pattern[Matched].Letter=C then Inc(Matched);
+      if Matched<N then Continue;
+      First:=Pattern[Next].Offset; After:=P-1;
+      if After>Limit then Break;
+      if (soWholeWords in Options) and
+         (((First>Start) and (WordChar(Source,First,-1,Unused)=wcWord)) or
+          ((After<Limit) and (WordChar(Source,After,1,Unused)=wcWord))) then begin
+        Matched:=Pattern[N-1].Fallback; Continue;
+      end;
+      Matched:=0; Inc(Result.Count);
+      if soReplaceAll in Options then begin
+        if Buffer=nil then Buffer:=TAnsiStringBuilder.Create(Length(Source));
+        Buffer.Append(Source,Written,First-Written).Append(Replacement);
+        if Written=0 then Result.First:=First;
+        Written:=After; Result.After:=After;
+      end else if Previous then begin
+        if (After<=Origin) or not Chosen then TakeMatch;
+        if After<=Origin then Chosen:=True;
+      end else if not Chosen then begin
+        if (First>=Origin) or (Result.Count=1) then TakeMatch;
+        if First>=Origin then Chosen:=True;
+      end;
+    end;
+    if Buffer<>nil then begin
+      Buffer.Append(Source,Written,Length(Source)-Written);
+      Result.Edited:=Buffer.ToString;
+    end;
+  finally Buffer.Free; end;
+end;
+function SourceLineBreak(const Source:string):string;
+var P:Integer;
+begin
+  P:=Pos(#10,Source);
+  if P=0 then Result:=LineEnding else if (P>1) and (Source[P-1]=#13) then Result:=#13#10 else Result:=#10;
+end;
+procedure InsertSourceLines(var Source:string; Position:Integer; const Text:string);
+var Code,EOL:string;
+begin
+  if Text='' then Exit;
+  Position:=EnsureRange(Position,1,Length(Source)+1);
+  EOL:=SourceLineBreak(Source); Code:=Text;
+  if (Position>1) and not (Source[Position-1] in [#10,#13]) then Code:=EOL+Code;
+  if not (Code[Length(Code)] in [#10,#13]) then Code:=Code+EOL;
+  Insert(Code,Source,Position);
+end;
+function ReplaceSourceRange(const Source:string; First,After:Integer; const Value:string):string;
+var Tail:SizeInt;
+begin
+  First:=EnsureRange(First,0,Length(Source)); After:=EnsureRange(After,First,Length(Source));
+  Tail:=Length(Source)-After;
+  if (First=0) and (Tail=0) then Exit(Value);
+  if (First=After) and (Value='') then Exit(Source);
+  SetLength(Result,First+Length(Value)+Tail);
+  if First>0 then Move(Source[1],Result[1],First);
+  if Value<>'' then Move(Value[1],Result[First+1],Length(Value));
+  if Tail>0 then Move(Source[After+1],Result[First+Length(Value)+1],Tail);
+end;
 function ClipSourceRanges(const Ranges:TSourceRanges; Offset,Count:Integer):TSourceRanges;
 var R:TSourceRange; N:Integer;
 begin
@@ -52,10 +160,74 @@ begin
   while (OldAfter<Length(Before)) and (NewAfter<Length(After)) and
     ((Byte(Before[OldAfter+1]) and $C0)=$80) do begin Inc(OldAfter); Inc(NewAfter); end;
 end;
-function SourceBytePoint(const Source:string; Offset:Integer):TPoint;
-var I:Integer;
+{ Start is the number of bytes already consumed. Count CRLF as one break
+  even when the selection starts or ends between its two bytes. }
+function NextSourceLine(const Source:string; Start,Limit:Integer; var LF:Integer):Integer;
+var CR:Integer;
 begin
-  Result:=Point(1,1); for I:=1 to EnsureRange(Offset,0,Length(Source)) do
-    if Source[I]=#10 then begin Inc(Result.Y); Result.X:=1; end else if Source[I]<>#13 then Inc(Result.X);
+  Result:=0;
+  if Start>=Limit then Exit;
+  if LF<=Start then begin
+    LF:=IndexByte(Source[Start+1],Limit-Start,10);
+    if LF<0 then LF:=Limit+1 else Inc(LF,Start+1);
+  end;
+  if LF<=Limit then Result:=LF;
+  CR:=IndexByte(Source[Start+1],LF-Start-1,13);
+  if (CR>=0) and ((Start+CR+1=Length(Source)) or (Source[Start+CR+2]<>#10)) then
+    Result:=Start+CR+1;
 end;
+function MatchSourceBreaks(const Source,Text:string; First,After:Integer):string;
+var I,J,P,LF,OldLF:Integer; EOL:string; Builder:TAnsiStringBuilder;
+begin
+  { Preserve the original separator on each replaced line. Additional lines
+    inherit the separator at the insertion point. }
+  I:=0; LF:=0; J:=NextSourceLine(Text,I,Length(Text),LF);
+  if J=0 then Exit(Text);
+  OldLF:=0; EOL:=SourceLineBreak(Source);
+  Builder:=TAnsiStringBuilder.Create(Length(Text));
+  try
+    repeat
+      if First<=After then begin
+        P:=NextSourceLine(Source,First,Length(Source),OldLF);
+        if P=0 then First:=Length(Source)+1
+        else begin
+          if (P>1) and (Source[P]=#10) and (Source[P-1]=#13) then EOL:=#13#10
+          else EOL:=Source[P];
+          First:=P;
+        end;
+      end;
+      P:=J-1;
+      if (P>I) and (Text[J]=#10) and (Text[P]=#13) then Dec(P);
+      Builder.Append(Text,I,P-I).Append(EOL);
+      I:=J; J:=NextSourceLine(Text,I,Length(Text),LF);
+    until J=0;
+    Result:=Builder.Append(Text,I,Length(Text)-I).ToString;
+  finally Builder.Free; end;
+end;
+function SourceLineOffset(const Source:string; Line:Integer):Integer;
+var After,LF:Integer;
+begin
+  Result:=0; LF:=0;
+  while Line>1 do begin
+    After:=NextSourceLine(Source,Result,Length(Source),LF);
+    if After=0 then Break;
+    Result:=After; Dec(Line);
+  end;
+end;
+function AdvanceSourcePoint(const Source:string; First,After:Integer; Start:TPoint):TPoint;
+var Next,LF:Integer;
+begin
+  After:=EnsureRange(After,0,Length(Source));
+  if (First<0) or (First>After) then begin First:=0; Start:=Point(1,1); end;
+  Result:=Start; LF:=0;
+  repeat
+    Next:=NextSourceLine(Source,First,After,LF);
+    if Next=0 then Break;
+    Inc(Result.Y); Result.X:=1; First:=Next;
+  until False;
+  Inc(Result.X,After-First);
+  if (After>First) and (Source[After]=#13) then Dec(Result.X);
+end;
+function SourceBytePoint(const Source:string; Offset:Integer):TPoint;
+begin Result:=AdvanceSourcePoint(Source,0,Offset,Point(1,1)); end;
 end.

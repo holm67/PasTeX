@@ -73,8 +73,8 @@ procedure TTeXLayout.Clear;
 begin FGlyphs:=nil; Anchors:=nil; Links:=nil; Source:=''; Width:=0; Height:=0; end;
 procedure TTeXLayout.Load(const XML:string; Page:Integer; Canvas:TCanvas);
 var Doc:TXMLDocument; Stream:TStringStream; PageNode,N,C:TDOMNode; E,F:TDOMElement;
-    Fonts:TStringList; I,J,Count,X,Y,W,H,Size,Total,Advance,ColorValue,RunStart,CharIndex:Integer;
-    S,Family,Lower,ExactFont,PostScript:string; Style:TFontStyles; G:TTeXGlyph;
+    Fonts:TStringList; I,J,Count,X,Y,W,H,Size,Total,P,Bytes,ColorValue,RunStart,CharIndex:Integer;
+    S,Family,Lower,ExactFont,PostScript:string; Style:TFontStyles; G:TTeXGlyph; Stops:TCharStops;
   procedure ReadLinks(Node:TDOMNode);
   var Child:TDOMNode; First,Last,I,N,P:Integer; Link:TVectorLink; Target:string; R:TRect;
   begin
@@ -99,7 +99,7 @@ var Doc:TXMLDocument; Stream:TStringStream; PageNode,N,C:TDOMNode; E,F:TDOMEleme
   end;
 begin
   Clear; if XML='' then Exit;
-  Doc:=nil; Stream:=TStringStream.Create(XML); Fonts:=TStringList.Create;
+  Doc:=nil; Stops:=nil; Stream:=TStringStream.Create(XML); Fonts:=TStringList.Create;
   try
     ReadXMLFile(Doc,Stream);
     PageNode:=Doc.DocumentElement.FirstChild;
@@ -114,13 +114,6 @@ begin
       if (PageNode.NodeName='page') and (StrToIntDef(string(TDOMElement(PageNode).GetAttribute('number')),0)=Page) then
       begin
         E:=TDOMElement(PageNode); Width:=Round(Number(E,'width')); Height:=Round(Number(E,'height'));
-        N:=PageNode.FirstChild;
-        while N<>nil do
-        begin
-          if N.NodeName='fontspec' then
-            Fonts.AddObject(string(TDOMElement(N).GetAttribute('id')),TObject(N));
-          N:=N.NextSibling;
-        end;
         N:=PageNode.FirstChild;
         while N<>nil do
         begin
@@ -159,14 +152,17 @@ begin
             ExactFont:=ResolveTeXFont(PostScript);
             if ExactFont<>'' then Family:=ExactFont;
             Canvas.Font.Name:=Family; Canvas.Font.Height:=-Size; Canvas.Font.Style:=Style;
-            Total:=Max(1,TeXTextWidth(Canvas,S)); Advance:=0; RunStart:=Length(FGlyphs);
-            for J:=1 to UTF8Length(S) do
+            Total:=Max(1,TeXTextWidth(Canvas,S)); RunStart:=Length(FGlyphs);
+            Count:=UTF8Length(S); SetLength(FGlyphs,RunStart+Count);
+            SetLength(Stops,Count+1); Stops[0]:=0; SourceTextStops(Canvas,S,Total,Stops);
+            G.FontName:=Family; G.FontHeight:=Size; G.Style:=Style;
+            G.Color:=TColor(((ColorValue and $FF) shl 16) or (ColorValue and $FF00) or ((ColorValue shr 16) and $FF));
+            P:=1;
+            for J:=1 to Count do
             begin
-              G.Text:=UTF8Copy(S,J,1); G.FontName:=Family; G.FontHeight:=Size; G.Style:=Style;
-              G.Color:=TColor(((ColorValue and $FF) shl 16) or (ColorValue and $FF00) or ((ColorValue shr 16) and $FF));
-              G.Bounds:=Rect(X+Round(W*Advance/Total),Y,0,Y+H);
-              Advance:=TeXTextWidth(Canvas,UTF8Copy(S,1,J)); G.Bounds.Right:=X+Round(W*Advance/Total);
-              Count:=Length(FGlyphs); SetLength(FGlyphs,Count+1); FGlyphs[Count]:=G;
+              Bytes:=Max(1,UTF8CodepointSize(PChar(S)+P-1)); G.Text:=Copy(S,P,Bytes); Inc(P,Bytes);
+              G.Bounds:=Rect(X+Round(W*Double(Stops[J-1])/Total),Y,X+Round(W*Double(Stops[J])/Total),Y+H);
+              FGlyphs[RunStart+J-1]:=G;
             end;
             CharIndex:=0; ReadLinks(N);
           end;
@@ -180,8 +176,14 @@ begin
   Fonts.Free; Doc.Free; Stream.Free;
 end;
 procedure TTeXLayout.Bind(Root:TMathNode; const ASource:string);
-var Fields:TList; I,J,K,P,Start,Matched,N,First,Leading,Trailing,Gap,Leftmost:Integer; Node:TMathNode;
-    Wanted,CharText:string; A:TTeXAnchor; Found:Boolean;
+var Fields:TList; I,J,K,P,Start,NextByte,N,First,Leading,Trailing,Gap,Leftmost:Integer; Node:TMathNode;
+    Wanted:string; A:TTeXAnchor; Found:Boolean;
+  function MatchGlyph(const Glyph:string):Boolean; inline;
+  begin
+    Result:=(Glyph<>'') and (NextByte+Length(Glyph)-1<=Length(Wanted)) and
+      CompareMem(@Wanted[NextByte],@Glyph[1],Length(Glyph));
+    if Result then Inc(NextByte,Length(Glyph));
+  end;
 begin
   Anchors:=nil; Source:=ASource; P:=0; Fields:=TList.Create;
   try
@@ -192,11 +194,6 @@ begin
       if IsLabelField(Node) then Continue;
       if Node.Kind in [mkText,mkCommand] then Continue;
       Wanted:=Trim(Normal(Node.Text));
-      if (Node.Kind=mkCommand) and (Length(Wanted)>1) then
-      begin
-        CharText:=SymbolDisplay(Copy(Wanted,2,MaxInt));
-        if CharText<>'' then Wanted:=CharText;
-      end;
       if Node.Kind=mkTextCommand then
       begin
         if Pos('\LaTeX',Wanted)=1 then Wanted:='LaTeX'
@@ -210,22 +207,20 @@ begin
           next word's cached image as well. }
         while (Start<Length(FGlyphs)) and (Trim(FGlyphs[Start].Text)='') do Inc(Start);
         if Start>=Length(FGlyphs) then Break;
-        J:=Start; Matched:=0;
-        while (J<Length(FGlyphs)) and (Matched<UTF8Length(Wanted)) do
+        J:=Start; NextByte:=1;
+        while (J<Length(FGlyphs)) and (NextByte<=Length(Wanted)) do
         begin
-          CharText:=UTF8Copy(Wanted,Matched+1,1);
-          if FGlyphs[J].Text=CharText then Inc(Matched)
-          else if (FGlyphs[J].Text='-') and (J+1<Length(FGlyphs)) and
-                  (FGlyphs[J+1].Bounds.Top>FGlyphs[J].Bounds.Top+3) then
-          begin { TeX's discretionary end-of-line hyphen is not in the source. } end
-          else if Trim(FGlyphs[J].Text)<>'' then Break;
+          { Spaces and discretionary hyphens can exist only in PDF output. }
+          if not MatchGlyph(FGlyphs[J].Text) and (Trim(FGlyphs[J].Text)<>'') and
+             not ((FGlyphs[J].Text='-') and (J+1<Length(FGlyphs)) and
+                  (FGlyphs[J+1].Bounds.Top>FGlyphs[J].Bounds.Top+3)) then Break;
           Inc(J);
         end;
-        if Matched=UTF8Length(Wanted) then begin Found:=True; Break; end;
+        if NextByte>Length(Wanted) then begin Found:=True; Break; end;
         Inc(Start);
       end;
       if not Found then Continue;
-      K:=Start; First:=0; Leading:=UTF8Length(Node.Text)-UTF8Length(TrimLeft(Node.Text));
+      K:=Start; First:=0; NextByte:=1; Leading:=UTF8Length(Node.Text)-UTF8Length(TrimLeft(Node.Text));
       while K<J do
       begin
         A.IsContainer:=False; A.ID:=Node.ID; A.SourceStart:=MathSourceOffset(Node); A.SourceLength:=Length(Node.Text);
@@ -239,7 +234,7 @@ begin
           A.Bounds.Right:=Max(A.Bounds.Right,FGlyphs[K].Bounds.Right);
           A.Bounds.Bottom:=Max(A.Bounds.Bottom,FGlyphs[K].Bounds.Bottom);
           A.Text:=A.Text+FGlyphs[K].Text;
-          if (First<UTF8Length(Wanted)) and (FGlyphs[K].Text=UTF8Copy(Wanted,First+1,1)) then
+          if MatchGlyph(FGlyphs[K].Text) then
           begin
             Inc(First); Inc(A.CharCount); SetLength(A.Stops,A.CharCount+1);
             A.Stops[A.CharCount]:=FGlyphs[K].Bounds.Right-A.Bounds.Left;

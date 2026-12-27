@@ -7,9 +7,9 @@
 \section{Commutative diagrams}
 These examples draw the same square in TikZ-cd and XY-pic. Insert either
 environment from Insert, Environment. Click objects and arrow labels to edit
-their mathematics instantly. Hover over a diagram and click the plus button to
-expand its source; the minus button collapses it. Native PasTeX draws matrix diagrams directly;
-Cached TeX handles the packages' full programmable drawing syntax.
+their mathematics. Hover over a diagram and click plus to expand its source
+or minus to collapse it. Native PasTeX draws matrix diagrams directly.
+Cached \TeX{} runs the packages' own drawing code.
 
 \subsection{TikZ-cd: objects and arrow labels}
 Separate columns with \verb|&| and rows with \verb|\\|. Arrow directions such
@@ -93,6 +93,6 @@ independently at either end of a path.
   A \arrow[r,out=45,in=135,looseness=1.2,"f"] & B
 \end{tikzcd}
 \end{center}
-XY-pic uses its own technical-style arrow tips; its curve height is a
-\TeX{} dimension. Edit an object or label while preserving the arrow route.
+XY-pic specifies curve height as a \TeX{} dimension. The arrow follows
+the same route as you edit an object or label.
 \end{document}

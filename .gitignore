@@ -66,3 +66,8 @@ __pycache__/
 
 # Reproducible toolbar previews; SVG masters and ICO resources are tracked
 /icons/toolbar/*.png
+
+/.token
+/.*-token
+/.env
+/.env.*

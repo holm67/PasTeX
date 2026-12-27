@@ -1,20 +1,18 @@
 \documentclass{article}
 \usepackage{amsmath,amssymb,amsthm}
-\usepackage{hyperref}
+\usepackage{hyperref,lastpage}
 \newtheorem{theorem}{Theorem}[section]
 
-% Compile with: pdflatex references; bibtex references; pdflatex references;
-% pdflatex references. The matching database is references.bib.
+% Run pdfLaTeX, BibTeX, then pdfLaTeX twice.
 \begin{document}
 \tableofcontents
 \section{Cross-references\label{sec:references}}
 
-\LaTeX{} keeps references connected to their labels. This is
-Section~\ref{sec:references}; \autoref{thm:identity} and
-Equation~\eqref{eq:identity} below can be cited before their definitions.
-Use \nameref{sec:references} for a heading name and
-page~\pageref{eq:identity} for an object's page number.
-Change a label in PasTeX to update the commands that refer to it.
+Section~\ref{sec:references} uses a numbered reference.
+The command \verb|\autoref| supplies the name in \autoref{thm:identity}.
+Equation~\eqref{eq:identity} appears on page~\pageref{eq:identity}.
+The section title is \nameref{sec:references}.
+The document ends on page~\pageref{LastPage}.
 
 \begin{theorem}[An elementary identity]\label{thm:identity}
 For every real number $x$, the following identity holds.
@@ -29,29 +27,24 @@ For every real number $x$, the following identity holds.
 The manually tagged formula is Equation~\eqref{eq:tagged}.
 
 \section{Bibliography citations}
-The typesetting system is described in~\cite{knuth1984}, and
-\LaTeX{} document preparation in~\cite{lamport1994}.
-Several entries can be cited together: \cite{knuth1984,lamport1994}.
-A page note can be added: \cite[Chapter~2]{lamport1994}.
+The sample database contains two fictional field manuals.
+Streamflow measurements~\cite{field2021} and water quality
+surveys~\cite{survey2023} share a sampling protocol~\cite{field2021,survey2023}.
+For a specific procedure, see~\cite[Chapter~2]{survey2023}.
 
 \begin{description}
 \item[Labels] Use \verb|\ref| for sections and \verb|\eqref| for equations.
 \item[Citations] Use \verb|\cite| to refer to entries in the bibliography.
 \end{description}
 
-\section{Try the reference tools}
-Click a reference to choose a different target, and edit a label beside its
-object to update its uses. Ctrl+hover underlines actionable entries; Ctrl+click
-follows the target. Normal clicks remain editing actions. Compare a numbered
-reference, \ref{sec:references}, with its named form, \autoref{sec:references}.
+\section{Editing references}
+Select a reference to change its target. Rename a label to update the
+references that use it. Hold Ctrl and click a reference to follow it.
 
-Click a bibliography citation to edit its keys or page note. References,
-Bibliography selects the database, backend and installed styles. This file uses
-traditional BibTeX and the plain style; a saved copy can be used to try another
-style or biblatex. Refresh the preview after changing the setup. The contents
-and bibliography blocks are read only, but their displayed text can be copied;
-Ctrl+click follows their links. Edit the source heading or database entry to
-change generated text.
+Select a citation to edit its keys and notes. Open References, then
+Bibliography, to change the database or style. This document uses Bib\TeX{}
+with the plain style. Compare the author--year citations in
+\texttt{bibliography-biblatex.tex}.
 
 \bibliographystyle{plain}
 \bibliography{references}

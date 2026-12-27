@@ -14,7 +14,7 @@ type
     procedure Store(Values:TJSONObject);
   end;
 implementation
-uses SysUtils, Math, IniFiles, SourceFonts, SourceStyle, SynEditWrappedView, UITheme;
+uses SysUtils, Math, IniFiles, SourceFonts, SourceStyle, UITheme;
 constructor TPluginDialog.Create(AOwner:TComponent);
 begin
   inherited CreateNew(AOwner); Name:='PluginConfiguration'; Position:=poOwnerFormCenter;
@@ -60,7 +60,7 @@ begin
             Code.Font.Size:=EnsureRange(Preferences.ReadInteger('Editor','FontSize',12),8,36);
           finally Preferences.Free; end;
           ApplySourceStyle(Code);
-          TLazSynEditLineWrapPlugin.Create(Code); Code.Text:=Value; FInputs[I]:=Code;
+          TWrappedSource.Create(Code); Code.Text:=Value; FInputs[I]:=Code;
         end else if Field.Find('choices') is TJSONArray then begin
           Choice:=TComboBox.Create(Self); Choice.Parent:=Row; Choice.Align:=alTop; Choice.Style:=csDropDown;
           for J:=0 to Field.Arrays['choices'].Count-1 do Choice.Items.Add(Field.Arrays['choices'].Strings[J]);

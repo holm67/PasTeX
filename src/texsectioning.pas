@@ -3,18 +3,15 @@ unit TeXSectioning;
 {$mode objfpc}{$H+}{$codepage utf8}
 interface
 uses SysUtils, TeXMacros;
-const SectionNames:array[0..6] of string=('part','chapter','section','subsection','subsubsection','paragraph','subparagraph');
 type
-  TSectionState=record
-    Values:array[0..6] of Integer;
-    NumberDepth:Integer;
-    Chapters,MainMatter,Appendix:Boolean;
-  end;
   TSectionFormat=array of record Text,Format:string; Counter:Integer; end;
 function InitialSectionState(Chapters:Boolean; NumberDepth:Integer):TSectionState;
 function SectionIndex(const Name:string):Integer;
+function SectionControl(const Name:string):Boolean;
+function SectionTitleAt(const Source:string; Position:Integer; out Starred:Boolean):Integer;
 function StepSection(var State:TSectionState; Index:Integer; Starred:Boolean):Boolean;
 function ApplySectionCommand(var State:TSectionState; const Source:string):Boolean;
+function DefaultSectionBody(Index:Integer; Chapters:Boolean):string;
 function FormatTeXCounter(Value:Integer; const Format:string):string;
 function CompileSectionFormat(const Source:string; Registry:TMacroRegistry; Chapters:Boolean=False):TSectionFormat;
 function RenderSectionFormat(const Template:TSectionFormat; const State:TSectionState):string;
@@ -24,12 +21,25 @@ uses Math;
 function SectionIndex(const Name:string):Integer;
 var I:Integer;
 begin
+  if (Length(Name)<4) or not (Name[1] in ['p','c','s']) then Exit(-1);
   Result:=-1; for I:=0 to High(SectionNames) do if Name=SectionNames[I] then Exit(I);
+end;
+function SectionControl(const Name:string):Boolean;
+begin Result:=(Name='appendix') or (Name='frontmatter') or (Name='mainmatter') or (Name='backmatter'); end;
+function SectionTitleAt(const Source:string; Position:Integer; out Starred:Boolean):Integer;
+begin
+  SkipTeXSpace(Source,Position); Starred:=Copy(Source,Position,1)='*';
+  if Starred then Inc(Position);
+  SkipTeXSpace(Source,Position);
+  if Copy(Source,Position,1)='[' then begin
+    ReadTeXGroup(Source,Position,'[',']'); SkipTeXSpace(Source,Position);
+  end;
+  if Copy(Source,Position,1)='{' then Result:=Position else Result:=0;
 end;
 function InitialSectionState(Chapters:Boolean; NumberDepth:Integer):TSectionState;
 begin
   Result:=Default(TSectionState); Result.Chapters:=Chapters;
-  Result.MainMatter:=True; Result.NumberDepth:=NumberDepth;
+  Result.MainMatter:=True; Result.NumberDepth:=NumberDepth; Result.Enabled:=True;
 end;
 function StepSection(var State:TSectionState; Index:Integer; Starred:Boolean):Boolean;
 var I,Level:Integer;
@@ -72,11 +82,13 @@ end;
 function FormatTeXCounter(Value:Integer; const Format:string):string;
 const RomanValues:array[0..12] of Integer=(1000,900,500,400,100,90,50,40,10,9,5,4,1);
       RomanDigits:array[0..12] of string=('M','CM','D','CD','C','XC','L','XL','X','IX','V','IV','I');
+      FootnoteSymbols:array[0..9] of UTF8String=('','*','†','‡','§','¶','‖','**','††','‡‡');
       ChineseDigits:array[0..9] of string=('零','一','二','三','四','五','六','七','八','九');
       ChineseUnits:array[0..3] of string=('','十','百','千');
 var I,Place,Digit:Integer; Zero:Boolean;
 begin
   Result:=IntToStr(Value);
+  if (Format='fnsymbol') and (Value in [Low(FootnoteSymbols)..High(FootnoteSymbols)]) then Exit(FootnoteSymbols[Value]);
   if (Format='roman') or (Format='Roman') then begin
     Result:=''; if Value<=0 then Exit;
     if Value>3999 then Exit(IntToStr(Value));
@@ -102,6 +114,12 @@ begin
     end;
   end;
 end;
+function DefaultSectionBody(Index:Integer; Chapters:Boolean):string;
+begin
+  if Index=0 then Exit('\@Roman\c@part');
+  Result:='\@arabic\c@'+SectionNames[Index];
+  if (Index>2) or ((Index=2) and Chapters) then Result:='\the'+SectionNames[Index-1]+'.'+Result;
+end;
 function CompileSectionFormat(const Source:string; Registry:TMacroRegistry; Chapters:Boolean):TSectionFormat;
 var Budget:Integer;
   procedure Add(const Text,Format:string; Counter:Integer);
@@ -126,11 +144,7 @@ var Budget:Integer;
       if Copy(Command,1,3)='the' then Index:=SectionIndex(Copy(Command,4,MaxInt));
       if Index>=0 then begin
         if (Info<>nil) and not Info.Undefined and (Info.ArgCount=0) and (Info.Body<>'') then Expand(Info.Body,Depth+1)
-        else begin
-          Format:='arabic'; if Index=0 then Format:='Roman';
-          if (Index>2) or ((Index=2) and Chapters) then begin Expand('\the'+SectionNames[Index-1],Depth+1); Add('.','',-1); end;
-          Add('',Format,Index);
-        end;
+        else Expand(DefaultSectionBody(Index,Chapters),Depth+1);
         SkipTeXSpace(Code,P); Continue;
       end;
       Format:=Command; if Copy(Format,1,1)='@' then Delete(Format,1,1);
@@ -138,7 +152,7 @@ var Budget:Integer;
         (Format='Alph') or (Format='alph') or (Format='chinese') or
         (Format='value') or (Format='number') or (Format='the') then begin
         SkipTeXSpace(Code,P);
-        if Copy(Code,P,1)='{' then Name:=ReadTeXGroup(Code,P,'{','}')
+        if Copy(Code,P,1)='{' then Name:=Trim(ReadTeXGroup(Code,P,'{','}'))
         else begin Name:=ReadTeXCommand(Code,P); if Copy(Name,1,2)='c@' then Delete(Name,1,2); end;
         Index:=SectionIndex(Name);
         if Index>=0 then begin Add('',Format,Index); Continue; end;

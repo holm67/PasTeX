@@ -2,22 +2,30 @@ unit TeXFontFeatures;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
+uses Classes;
+procedure FontFeatureRules(const Source:string; Rules:TStrings);
 function NativeFontFeatures(const Options,Directory:string):string;
 implementation
-uses Classes, SysUtils, StrUtils, TeXMacros, TeXPackageSources;
+uses SysUtils, StrUtils, TeXMacros, TeXPackageSources, BundledTeX;
 var Rules:TStringList; RuleSource:string;
-procedure LoadRules(const Directory:string);
-var Source,Command,Group,Name,Tag,Added,Removed:string; P,Q:Integer;
+procedure FontFeatureRules(const Source:string; Rules:TStrings);
+var Command,Group,Name,Tag,Added,Removed:string; P,Q:Integer;
+  function Codes:string;
+  var I,N:Integer;
+  begin
+    Result:=ReadTeXGroup(Source,P,'{','}'); N:=0;
+    for I:=1 to Length(Result) do if Result[I]>' ' then begin Inc(N); Result[N]:=Result[I]; end;
+    SetLength(Result,N);
+  end;
 begin
-  Source:=ReadTeXSource(ResolveTeXSource('fontspec-xetex.sty',Directory));
-  if RuleSource=Source then Exit; RuleSource:=Source; Rules.Clear;
+  Rules.Clear;
   for Command in TStringArray.Create('\__fontspec_define_opentype_onoffreset:nnnnn',
     '\__fontspec_define_opentype_feature:nnnnn','\__fontspec_define_opentype_onreset:nnnnn') do begin
     P:=1;
     repeat
       Q:=PosEx(Command,Source,P); if Q=0 then Break; P:=Q+Length(Command);
       Group:=ReadTeXGroup(Source,P,'{','}'); Name:=ReadTeXGroup(Source,P,'{','}');
-      Tag:=ReadTeXGroup(Source,P,'{','}'); Added:=ReadTeXGroup(Source,P,'{','}'); Removed:=ReadTeXGroup(Source,P,'{','}');
+      ReadTeXGroup(Source,P,'{','}'); Added:=Codes; Removed:=Codes;
       if (Group='') or (Name='') or (Pos('#',Group+Name+Added+Removed)>0) then Continue;
       if Pos('onoffreset',Command)>0 then begin
         Rules.Values[Group+'/'+Name+'Off']:='-'+Added+'|'; Rules.Values[Group+'/No'+Name]:='-'+Added+'|';
@@ -35,11 +43,24 @@ begin
   Rules.Values['Ligatures/TeX']:='+tlig|'; Rules.Values['Ligatures/TeXOff']:='-tlig|';
   Rules.Values['Ligatures/TeXReset']:='|+tlig,-tlig';
 end;
+procedure LoadRules(const Directory:string);
+var Source:string;
+begin
+  Source:=ReadTeXSource(ResolveTeXSource('fontspec-xetex.sty',Directory));
+  if (RuleSource=Source) and (Rules.Count>0) then Exit;
+  RuleSource:=Source; Rules.Sorted:=False;
+  if (Source<>'') or not LoadBundledText('font-features.tsv',Rules) then FontFeatureRules(Source,Rules);
+  Rules.Sorted:=True;
+end;
 function NativeFontFeatures(const Options,Directory:string):string;
-var Features:TStringList; P,Q,A,B,I,N:Integer; Key,Value,Spec,Rule,Setting:string;
-  function Unbrace(const S:string):string;
-  var P:Integer;
-  begin Result:=Trim(S); if Copy(Result,1,1)='{' then begin P:=1; Result:=ReadTeXGroup(Result,P,'{','}'); end; end;
+var Features:TStringList; P,A,I,N:Integer; Key,Value,Rule,Setting:string;
+  function Lookup(const Name:string):string;
+  var Index:Integer;
+  begin
+    Rules.Find(Name+#9,Index);
+    if (Index<Rules.Count) and (Rules.Names[Index]=Name) then Exit(Rules.ValueFromIndex[Index]);
+    Result:='';
+  end;
   procedure Change(const Codes:string; Remove:Boolean);
   var P,Q,A,I:Integer; Code,Tag,Value:string;
   begin
@@ -59,19 +80,17 @@ var Features:TStringList; P,Q,A,B,I,N:Integer; Key,Value,Spec,Rule,Setting:strin
     end;
   end;
 begin
+  if Pos('=',Options)=0 then Exit('');
   LoadRules(Directory); Features:=TStringList.Create; Features.CaseSensitive:=True;
   try
     P:=1;
     while P<=Length(Options) do begin
-      Q:=TopLevelDelimiter(Options,',',P); if Q=0 then Q:=Length(Options)+1;
-      Spec:=Trim(Copy(Options,P,Q-P)); P:=Q+1; A:=TopLevelDelimiter(Spec,'='); if A=0 then Continue;
-      Key:=Trim(Copy(Spec,1,A-1)); Value:=Unbrace(Copy(Spec,A+1,MaxInt));
+      if not SplitTeXOption(NextTeXListItem(Options,P),Key,Value) then Continue;
       if Key='RawFeature' then begin Change(Value,False); Continue; end;
       if Key='Mapping' then begin if Value='tex-text' then Change('+tlig',False); Continue; end;
       A:=1;
       while A<=Length(Value) do begin
-        B:=TopLevelDelimiter(Value,',',A); if B=0 then B:=Length(Value)+1;
-        Setting:=Trim(Copy(Value,A,B-A)); A:=B+1; Rule:=Rules.Values[Key+'/'+Setting];
+        Setting:=NextTeXListItem(Value,A); Rule:=Lookup(Key+'/'+Setting);
         I:=Pos('|',Rule);
         if I>0 then begin Change(Copy(Rule,I+1,MaxInt),True); Change(Copy(Rule,1,I-1),False); end
         else if (Key='StylisticSet') or (Key='Style') then begin
@@ -83,7 +102,7 @@ begin
   finally Features.Free; end;
 end;
 initialization
-  Rules:=TStringList.Create; Rules.CaseSensitive:=True;
+  Rules:=TStringList.Create; Rules.CaseSensitive:=True; Rules.UseLocale:=False; Rules.NameValueSeparator:=#9;
 finalization
   Rules.Free;
 end.

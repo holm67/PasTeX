@@ -19,8 +19,11 @@ $Modes = if ($Mode -eq 'All') { @('Default', 'Debug', 'Release') } else { @($Mod
 Push-Location $PSScriptRoot
 try {
     foreach ($BuildMode in $Modes) {
-        & $LazBuild '--ws=win32' "--cpu=$TargetCPU" "--os=$TargetOS" `
-            "--build-mode=$BuildMode" '--pcp=bin/.lazarus-windows' 'pastex.lpi'
+        $Flags = @('--ws=win32', "--cpu=$TargetCPU", "--os=$TargetOS",
+                   "--build-mode=$BuildMode", '--pcp=bin/.lazarus-windows')
+        if ($BuildMode -eq 'Release') { $Flags += '--build-all' }
+        if ($PSBoundParameters.ContainsKey('Fpc')) { $Flags += "--compiler=$Fpc" }
+        & $LazBuild @Flags 'pastex.lpi'
         if ($LASTEXITCODE -ne 0) { throw "PasTeX $BuildMode build failed ($LASTEXITCODE)." }
     }
 } finally { Pop-Location }

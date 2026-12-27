@@ -22,7 +22,7 @@ type
     property WholeSource:Boolean read FWholeSource;
   end;
 implementation
-uses SourceRanges, SysUtils, Math, TeXMacros, TeXTables;
+uses SourceRanges, SysUtils, StrUtils, Math, TeXMacros, TeXTables;
 function InForm(const Command:string):Boolean;
 begin
   Result:=(Command='documentclass') or (Command='usepackage') or (Command='RequirePackage') or
@@ -100,6 +100,39 @@ var Position:Integer;
 begin Result:=Apply(Text,Length(Text),Position); end;
 function TEditablePreamble.Apply(const Text:string; Caret:Integer; out Position:Integer):string;
 var A,B,C,I,L,R,InsertAt,Start,FirstField,LastField:Integer; InReplacement:Boolean;
+  function ReplaceFields(out Updated:string):Boolean;
+  var Buffer:TAnsiStringBuilder; J,P,Q,SourceAt,Local,Stop,NewPosition:Integer;
+  begin
+    Result:=False; P:=FFields[FirstField].DisplayStart; SourceAt:=0;
+    Stop:=FFields[LastField].DisplayFinish+C-B;
+    NewPosition:=Position;
+    if Caret>Stop then NewPosition:=SourceOffset(Caret+B-C)+C-B;
+    Buffer:=TAnsiStringBuilder.Create(Max(0,Length(FSource)+C-B));
+    try
+      for J:=FirstField to LastField do with FFields[J] do begin
+        Q:=P;
+        for Local:=DisplayStart+1 to DisplayFinish do if FText[Local]=#10 then begin
+          Q:=PosEx(#10,Text,Q+1);
+          if (Q=0) or (Q>Stop) then Exit;
+        end;
+        Q:=PosEx(#10,Text,Q+1);
+        if J=LastField then begin
+          if (Q>0) and (Q<=Stop) then Exit;
+          Q:=Stop;
+        end else begin
+          if (Q=0) or (Q>Stop) then Exit;
+          Dec(Q,Length(LineEnding));
+          if Q<P then Exit;
+        end;
+        Buffer.Append(FSource,SourceAt,Start-SourceAt);
+        if (Caret>=P) and (Caret<=Q) then NewPosition:=Buffer.Length+Caret-P;
+        Buffer.Append(Text,P,Q-P);
+        P:=Q+Length(LineEnding); SourceAt:=Finish;
+      end;
+      Updated:=Buffer.Append(FSource,SourceAt,Length(FSource)-SourceAt).ToString;
+      Position:=NewPosition; Result:=True;
+    finally Buffer.Free; end;
+  end;
 begin
   Caret:=EnsureRange(Caret,0,Length(Text)); Position:=SourceOffset(Caret);
   Result:=FSource; if Text=FText then Exit;
@@ -110,6 +143,10 @@ begin
       if FirstField<0 then FirstField:=I; LastField:=I;
     end;
   if (FirstField>=0) and (LastField>FirstField) then begin
+    { Edits that keep the line breaks in each field preserve intervening
+      package declarations at their original positions. }
+    if ReplaceFields(Result) then Exit;
+    Result:=FSource;
     { Keep the resulting command contiguous. A common closing brace belongs
       beside its replacement, before any intervening protected commands. }
     Inc(C,FFields[LastField].DisplayFinish-B);

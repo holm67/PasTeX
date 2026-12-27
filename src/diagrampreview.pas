@@ -18,7 +18,7 @@ function DiagramNeedsPlots(const Source:string):Boolean;
 function DiagramDocument(const Preamble,Source:string):string;
 procedure ClearDiagramPreviews;
 implementation
-uses Contnrs, TeXMacros, TeXRenderer, FormulaRender, NativeDiagrams, TikZModel, ToolJobs;
+uses Contnrs, TeXMacros, TeXRenderer, FormulaRender, NativeDiagrams, TikZModel, ToolJobs, SourceBuffers;
 const CacheLimit=8*1024*1024; EntryLimit=24; Delay=500;
 type TDiagramEntry=class
   Preamble,Source,Directory,Engine,Site,Error:string;
@@ -34,30 +34,11 @@ var Entries:TObjectList; Worker:TRenderThread; Current:TDiagramEntry;
     Enabled:Boolean; Backend:TDiagramBackend; Revision:QWord; CheckedEngine:string; CompilerPresent:Boolean;
 destructor TDiagramEntry.Destroy;
 begin Inputs.Free; Picture.Free; inherited Destroy; end;
-function Stamp(const Name:string; Native:Boolean=False):string;
-var S:TSearchRec; Stream:TFileStream; Buffer:array[0..8191] of Byte; Count,I:Integer; Hash:LongWord;
-begin
-  Result:='missing'; if FindFirst(Name,faAnyFile,S)<>0 then Exit;
-  try Result:=IntToStr(S.Time)+':'+IntToStr(S.Size); finally FindClose(S); end;
-  { Native data files are limited to 1 MiB. Compare their contents too: a
-    same-size edit within one timestamp tick must refresh the plot. }
-  if Native and (S.Size<=1024*1024) then try
-    Stream:=TFileStream.Create(Name,fmOpenRead or fmShareDenyNone);
-    try
-      Hash:=0;
-      repeat
-        Count:=Stream.Read(Buffer,SizeOf(Buffer));
-        for I:=0 to Count-1 do Hash:=((Hash shl 5) or (Hash shr 27)) xor Buffer[I];
-      until Count=0;
-      Result:=Result+':'+IntToStr(Hash);
-    finally Stream.Free; end;
-  except on E:Exception do Result:='unreadable'; end;
-end;
 function InputsValid(E:TDiagramEntry):Boolean;
 var I:Integer;
 begin
   Result:=True; if E.Inputs=nil then Exit;
-  for I:=0 to E.Inputs.Count-1 do if Stamp(E.Inputs.Names[I],E.Native)<>E.Inputs.ValueFromIndex[I] then Exit(False);
+  for I:=0 to E.Inputs.Count-1 do if PreviewFileStamp(E.Inputs.Names[I],E.Native)<>E.Inputs.ValueFromIndex[I] then Exit(False);
 end;
 procedure RecordInputs(E:TDiagramEntry; const Path:string);
 var Lines:TStringList; Line,Name,Base:string;
@@ -72,7 +53,7 @@ begin
       if Name='' then Continue;
       if (ExtractFileDrive(Name)='') and not (Name[1] in ['/','\']) then Name:=Base+Name;
       Name:=ExpandFileName(Name);
-      if (Pos(Base,Name)=1) and FileExists(Name) then E.Inputs.Values[Name]:=Stamp(Name);
+      if (Pos(Base,Name)=1) and FileExists(Name) then E.Inputs.Values[Name]:=PreviewFileStamp(Name);
     end;
   finally Lines.Free; end;
 end;
@@ -193,7 +174,7 @@ begin
     if UseNative then begin
       Found.Inputs:=TStringList.Create; Found.Inputs.NameValueSeparator:=#1; Found.Inputs.CaseSensitive:=True;
       Found.PDF:=NativeDiagram(Preamble,Source,Directory,Found.Bytes,Engine,nil,Found.Inputs); Found.Ready:=True;
-      for I:=0 to Found.Inputs.Count-1 do begin Name:=Found.Inputs[I]; Found.Inputs[I]:=Name+#1+Stamp(Name,True); end;
+      for I:=0 to Found.Inputs.Count-1 do begin Name:=Found.Inputs[I]; Found.Inputs[I]:=Name+#1+PreviewFileStamp(Name,True); end;
       { Native scenes retain coordinates, never a full-size raster per zoom. }
     end;
   end;
@@ -235,6 +216,6 @@ end;
 initialization
   Entries:=TObjectList.Create(True); Revision:=1;
 finalization
-  if Worker<>nil then begin Worker.Terminate; Worker.WaitFor; Worker.Free; end;
+  Worker.Free;
   Entries.Free;
 end.

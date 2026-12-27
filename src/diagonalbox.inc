@@ -2,7 +2,7 @@
 threadvar DiagonalBoxDepth:Integer;
 function TParagraphDraft.DiagonalBox(Node:TMathNode; Size:Integer):TDraftBox;
 var Options:TStringList; Entry:TDiagramOption; Field,Content:TMathNode; Draft:TParagraphDraft;
-    Labels:array[0..2] of TDraftBox; Seed:TTeXTextStyle; Direction,Value,Settings:string;
+    Labels:array[0..2] of TDraftBox; Seed:TTeXTextStyle; Direction,Value:string;
     I,Count,Width,BoxHeight,Left,Right,OuterLeft,OuterRight,Stroke,LineHeight,Middle,StrutAbove,StrutBelow:Integer;
     Points,Stretch,XA,XB,XM,YA,YB,YM,S,T,U,V,Delta,Root:Double;
   function Dimension(const Name:string; Default:Integer):Integer;
@@ -38,7 +38,7 @@ var Options:TStringList; Entry:TDiagramOption; Field,Content:TMathNode; Draft:TP
       end;
       if Top=MaxInt then Top:=Base;
       Above:=Max(StrutAbove,Base-Top); Result.Baseline:=Above; Result.H:=Above+Max(StrutBelow,Bottom-Base);
-      for K:=0 to Result.Children.Count-1 do Inc(TDraftBox(Result.Children[K]).Y,Above-Base);
+      Result.OffsetChildren(0,Above-Base);
     finally Draft.Free; Content.Free; end;
   end;
   procedure Line(X1,Y1,X2,Y2:Integer);
@@ -57,12 +57,11 @@ begin
     if Field.Prefix<>'' then Value:=Copy(Value,Length(Field.Prefix)+1,Length(Value)-Length(Field.Prefix)-Length(Field.Suffix)) else Value:=Field.Text;
     for Entry in DiagramOptions(Value) do Options.Values[Entry.Name]:=Entry.Value;
     Seed:=FTextStyle; ApplyTextStyle(Seed,Options.Values['font'],Directory);
-    Points:=MeasureEm(FMathBaseSize)/MathFontPoints(0); LineHeight:=Round(FTextStyle.Baseline*FTextStyle.Spread*Points);
-    Settings:=HeadingContext+Copy(FSource,1,MathSourceOffset(Node)-Length(Node.Prefix));
-    Stretch:=DraftArrayStretch(Settings);
-    StrutAbove:=Round((LineHeight*0.7+DraftDimension(DraftSetting(Settings,'extrarowheight','0pt'),
-      MeasureEm(Size),FMathWidth,0,Points))*Stretch); StrutBelow:=Round(LineHeight*0.3*Stretch);
-    Left:=DraftDimension(DraftSetting(Settings,'tabcolsep','6pt'),MeasureEm(Size),FMathWidth,Round(6*Points),Points);
+    Points:=FPointPixels; LineHeight:=Round(FTextStyle.Baseline*FTextStyle.Spread*Points);
+    Stretch:=FStyles.ArrayStretch(Macros);
+    StrutAbove:=Round((LineHeight*0.7+Round(Points*FStyles.BoxPoints(lmExtraRowHeight,Macros)))*Stretch);
+    StrutBelow:=Round(LineHeight*0.3*Stretch);
+    Left:=Max(0,Round(Points*FStyles.BoxPoints(lmTabColSep,Macros)));
     OuterLeft:=-Left; Right:=Left; OuterRight:=-Right;
     Left:=Dimension('leftsep',Dimension('innerleftsep',Left)); Right:=Dimension('rightsep',Dimension('innerrightsep',Right));
     if Options.Values['leftsep']<>'' then OuterLeft:=-Left; if Options.Values['rightsep']<>'' then OuterRight:=-Right;
@@ -112,7 +111,7 @@ begin
           Line(0,Round(YM),Width,BoxHeight); Line(Middle,0,Width,BoxHeight); end;
       end;
     end;
-    if Options.Values['linecolor']<>'' then Result.Color:=NamedColor(Options.Values['linecolor']);
+    if Options.Values['linecolor']<>'' then Result.Color:=DocumentColor(Options.Values['linecolor'],'',HeadingContext);
     Result.W:=Max(1,Width+OuterLeft+OuterRight); Result.H:=Max(1,BoxHeight);
     Result.Baseline:=Result.H div 2+Round(MeasureEm(Size)*0.25);
    except Result.Free; Result:=nil; raise; end;

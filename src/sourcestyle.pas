@@ -2,8 +2,22 @@ unit SourceStyle;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, Graphics, IniFiles, SynEdit;
+uses Classes, Graphics, IniFiles, SynEdit, SynEditWrappedView;
 type
+  {$IF DECLARED(TLazSynWordWrapView)}
+  TWrappedSource=TLazSynEditLineWrapPlugin;
+  {$ELSE}
+  TWrappedSource=class(TLazSynEditLineWrapPlugin)
+  private
+    FFirst,FLast:TPoint;
+    FRowCount,FColumnCount,FWrappedRows:Integer;
+    procedure Rewrap(Sender:TObject);
+    procedure RepaintBrackets(FirstLine,LastLine:Integer);
+  public
+    constructor Create(AOwner:TComponent); override;
+    destructor Destroy; override;
+  end;
+  {$ENDIF}
   TSourceScheme=(ssAppearance,ssLight,ssDark,ssCustom);
   TSourceToken=(stText,stCommand,stComment,stMath,stBrace,stBracket);
   TSourcePalette=array[TSourceToken] of TColor;
@@ -14,15 +28,125 @@ function SourcePalette(const Settings:TSourceHighlight):TSourcePalette;
 function SourceBackgroundColor:TColor;
 function SourceForegroundColor:TColor;
 function SourceCommentStart(const Code:string; First:Integer):Integer;
-procedure PaintSourceLine(Canvas:TCanvas; X,Y:Integer; const Code:string; InComment:Boolean=False);
+procedure PaintSourceLine(Canvas:TCanvas; X,Y:Integer; const Code:string; const Stops:array of Integer; InComment:Boolean);
 procedure ApplySourceStyle(Editor:TSynEdit); overload;
 function SourceEditorText(Editor:TSynEdit):string;
 procedure ApplySourceStyle(Editor:TSynEdit; const Settings:TSourceHighlight); overload;
 procedure ReadSourceHighlight(Ini:TCustomIniFile);
 procedure WriteSourceHighlight(Ini:TCustomIniFile);
 implementation
-uses Math, Types, UITheme, SourceFonts, SynHighlighterTeX, EditorClipboard, SourceCompletion;
+uses SysUtils, Math, Types, LazUTF8, LCLIntf, SynEditTypes, UITheme, SourceFonts,
+  {$IF NOT DECLARED(TLazSynWordWrapView)}SynEditMarkupBracket, LazSynEditText,{$ENDIF}
+  SynHighlighterTeX, {$IFNDEF LCLgtk3}EditorClipboard,{$ENDIF} SourceCompletion, TeXTextMetrics;
+type TSourceCanvas=class(TCanvas);
 var CodeHighlighter:TSynTeXSyn;
+{$IF NOT DECLARED(TLazSynWordWrapView)}
+{ Earlier SynEdit versions need explicit invalidation for changes within a wrapped line. }
+type TBracketAccess=class(TSynEditMarkupBracket);
+  {$IF DEFINED(LCLqt5) or DEFINED(LCLqt6)}
+  TSourceDisplay=class(TLazSynDisplayWordWrap)
+  private
+    FLine,FRow:string;
+    FAscii:Boolean;
+    FOffset:Integer;
+  public
+    procedure SetHighlighterTokensLine(Row:TLineIdx; out Line:TLineIdx;
+      out First,Count:Integer); override;
+    function GetNextHighlighterToken(out Token:TLazSynDisplayTokenInfo):Boolean; override;
+  end;
+  {$ENDIF}
+{$IF DEFINED(LCLqt5) or DEFINED(LCLqt6)}
+procedure TSourceDisplay.SetHighlighterTokensLine(Row:TLineIdx; out Line:TLineIdx; out First,Count:Integer);
+var S:string;
+begin
+  inherited SetHighlighterTokensLine(Row,Line,First,Count);
+  FOffset:=0; FRow:='';
+  if (Count<=0) or (Line<0) or (Line>=FLineMappingView.NextLines.Count) then begin FLine:=''; Exit; end;
+  S:=FLineMappingView.NextLines.Strings[Line];
+  { Qt converts each glyph from a zero-terminated string. Bound that scan to
+    the display row and leave Unicode runs intact for bidirectional shaping. }
+  if Pointer(S)<>Pointer(FLine) then begin
+    FLine:=S;
+    FAscii:=(Length(S)>512) and (UTF8Length(S)=Length(S));
+  end;
+  if FAscii then FRow:=Copy(S,First,Count);
+end;
+function TSourceDisplay.GetNextHighlighterToken(out Token:TLazSynDisplayTokenInfo):Boolean;
+begin
+  Result:=inherited GetNextHighlighterToken(Token);
+  if not Result or (FRow='') or (Token.TokenLength<=0) then Exit;
+  if (Token.TokenStart=nil) or (Token.TokenLength>Length(FRow)-FOffset) or
+     not CompareMem(Token.TokenStart,@FRow[FOffset+1],Token.TokenLength) then begin
+    FOffset:=Length(FRow); Exit;
+  end;
+  Token.TokenStart:=@FRow[FOffset+1]; Inc(FOffset,Token.TokenLength);
+end;
+{$ENDIF}
+constructor TWrappedSource.Create(AOwner:TComponent);
+begin
+  inherited Create(AOwner);
+  {$IF DEFINED(LCLqt5) or DEFINED(LCLqt6)}
+  FLineMapView.SetDisplayView(TSourceDisplay.Create(FLineMapView,Self));
+  {$ENDIF}
+  FLineMapView.AddLinesChangedHandler(@Rewrap);
+  if Editor.MarkupByClass[TSynEditMarkupBracket]<>nil then
+    Editor.MarkupByClass[TSynEditMarkupBracket].InvalidateLinesMethod:=@RepaintBrackets;
+end;
+destructor TWrappedSource.Destroy;
+begin
+  if Assigned(Editor) and not (csDestroying in Editor.ComponentState) then
+    FLineMapView.RemoveLinesChangedHandler(@Rewrap);
+  if Assigned(Editor) and not (csDestroying in Editor.ComponentState) and
+     (Editor.MarkupByClass[TSynEditMarkupBracket]<>nil) then
+    Editor.MarkupByClass[TSynEditMarkupBracket].InvalidateLinesMethod:=@Editor.InvalidateLines;
+  inherited Destroy;
+end;
+procedure TWrappedSource.Rewrap(Sender:TObject);
+var LowLine,HighLine,First,Last:TLineIdx; W,I,Rows,Extra:Integer;
+begin
+  if not FLineMapView.Tree.NeedsValidation then Exit;
+  W:=WrapColumn; Rows:=FLineMapView.NextLines.Count;
+  First:=Rows; Last:=-1;
+  while FLineMapView.Tree.NextBlockForValidation(LowLine,HighLine) do begin
+    First:=Min(First,LowLine); Last:=Max(Last,HighLine);
+    for I:=LowLine to HighLine do
+      FLineMapView.Tree.ValidateLine(I,CalculateWrapForLine(I,W));
+  end;
+  FLineMapView.Tree.EndValidate;
+  Extra:=FLineMapView.Tree.ViewedLineCountDifference;
+  { An edit that preserves the number of rows leaves every other line in place. }
+  if (First=Last) and (Rows=FRowCount) and (W=FColumnCount) and (Extra=FWrappedRows) then
+    Editor.InvalidateLines(First+1,First+1)
+  else begin
+    FRowCount:=Rows; FColumnCount:=W; FWrappedRows:=Extra;
+    FLineMapView.SendNotification(senrLineMappingChanged,FLineMapView,0,0);
+    Editor.Invalidate;
+  end;
+end;
+procedure TWrappedSource.RepaintBrackets(FirstLine,LastLine:Integer);
+var A,B:TPoint;
+  procedure Redraw(const P:TPoint);
+  var Pixel:TPoint; R:TRect;
+  begin
+    if (P.Y<1) or (P.Y>Editor.Lines.Count) or (P.X<1) or (P.X>Length(Editor.Lines[P.Y-1])) then Exit;
+    Pixel:=Editor.RowColumnToPixels(Editor.LogicalToPhysicalPos(P));
+    R:=Rect(0,Pixel.Y,Editor.ClientWidth,Pixel.Y+Editor.LineHeight);
+    if (R.Bottom>0) and (R.Top<Editor.ClientHeight) then InvalidateRect(Editor.Handle,@R,False);
+  end;
+begin
+  if (Editor=nil) or (csDestroying in Editor.ComponentState) or not Editor.HandleAllocated then Exit;
+  if (FirstLine<>LastLine) or (FirstLine<1) or (FirstLine>Editor.Lines.Count) or
+     (Length(Editor.Lines[FirstLine-1])<=WrapColumn) then begin
+    Editor.InvalidateLines(FirstLine,LastLine); Exit;
+  end;
+  { SynEdit invalidates the entire logical line. A paragraph can span hundreds of rows. }
+  A:=Point(0,0); B:=A;
+  if eoBracketHighlight in Editor.Options then
+    TBracketAccess(Editor.MarkupByClass[TSynEditMarkupBracket]).FindMatchingBracketPair(Editor.LogicalCaretXY,A,B);
+  Redraw(FFirst); Redraw(FLast); Redraw(A); Redraw(B);
+  FFirst:=A; FLast:=B;
+end;
+{$ENDIF}
 function SourceBackgroundColor:TColor;
 var Dark:Boolean;
 begin
@@ -48,29 +172,43 @@ begin
   end;
   Result:=0;
 end;
-procedure PaintSourceLine(Canvas:TCanvas; X,Y:Integer; const Code:string; InComment:Boolean);
-var Palette:TSourcePalette; Color,Foreground:TColor; Token:string; Left:Integer;
+procedure PaintSourceLine(Canvas:TCanvas; X,Y:Integer; const Code:string; const Stops:array of Integer; InComment:Boolean);
+const TokenStyle:array[TtkTokenKind] of TSourceToken=(
+  stBrace,stBracket,stText,stText,stText,stComment,stCommand,stMath);
+var Palette:TSourcePalette; Token:PChar; Count,Left,Offset:Integer; Kind:TtkTokenKind;
 begin
-  Palette:=SourcePalette(SourceHighlight); Foreground:=SourceForegroundColor;
+  if Code='' then Exit;
   Canvas.Brush.Style:=bsClear;
-  if InComment then begin
-    Canvas.Font.Color:=Foreground; if SourceHighlight.Enabled then Canvas.Font.Color:=Palette[stComment];
+  if InComment or not SourceHighlight.Enabled then begin
+    if SourceHighlight.Enabled then Canvas.Font.Color:=SourcePalette(SourceHighlight)[stComment]
+    else Canvas.Font.Color:=SourceForegroundColor;
     Canvas.TextOut(X,Y,Code); Exit;
   end;
+  Palette:=SourcePalette(SourceHighlight); Offset:=0;
   if CodeHighlighter=nil then CodeHighlighter:=TSynTeXSyn.Create(nil);
-  CodeHighlighter.ResetRange; CodeHighlighter.SetLine(Code,0);
-  while not CodeHighlighter.GetEol do begin
-    Token:=CodeHighlighter.GetToken; Color:=Foreground;
-    if SourceHighlight.Enabled then begin
-      if CodeHighlighter.GetTokenAttribute=CodeHighlighter.ControlSequenceAttri then Color:=Palette[stCommand]
-      else if CodeHighlighter.GetTokenAttribute=CodeHighlighter.CommentAttri then Color:=Palette[stComment]
-      else if CodeHighlighter.GetTokenAttribute=CodeHighlighter.MathmodeAttri then Color:=Palette[stMath]
-      else if CodeHighlighter.GetTokenAttribute=CodeHighlighter.BraceAttri then Color:=Palette[stBrace]
-      else if CodeHighlighter.GetTokenAttribute=CodeHighlighter.BracketAttri then Color:=Palette[stBracket];
+  CodeHighlighter.ResetRange;
+  {$IF DECLARED(TSynControlFont)}
+  CodeHighlighter.SetAlternativeLineTextForGetTokens(Code,0);
+  {$ELSE}
+  CodeHighlighter.SetLine(Code,0);
+  {$ENDIF}
+  { Layout already supplies the next token's position. TextOut measures
+    it again to advance the pen, even for spaces. }
+  Canvas.Changing;
+  try
+    while not CodeHighlighter.GetEol do begin
+      CodeHighlighter.GetTokenEx(Token,Count); Kind:=CodeHighlighter.GetTokenID;
+      if (Count>0) and (Kind<>tkSpace) then begin
+        if Offset<Length(Stops) then Left:=X+Stops[Offset]
+        else Left:=X+TeXTextWidth(Canvas,Copy(Code,1,CodeHighlighter.GetTokenPos));
+        Canvas.Font.Color:=Palette[TokenStyle[Kind]];
+        TSourceCanvas(Canvas).RequiredState([csHandleValid,csFontValid,csBrushValid]);
+        ExtUTF8Out(Canvas.Handle,Left,Y,0,nil,Token,Count,nil);
+      end;
+      Inc(Offset,UTF8Length(Token,Count));
+      CodeHighlighter.Next;
     end;
-    Left:=X+Canvas.TextWidth(Copy(Code,1,CodeHighlighter.GetTokenPos));
-    Canvas.Font.Color:=Color; Canvas.TextOut(Left,Y,Token); CodeHighlighter.Next;
-  end;
+  finally Canvas.Changed; end;
 end;
 function SourcePalette(const Settings:TSourceHighlight):TSourcePalette;
 var Dark:Boolean;
@@ -89,7 +227,9 @@ procedure ApplySourceStyle(Editor:TSynEdit; const Settings:TSourceHighlight);
 var Palette:TSourcePalette; I:Integer; Highlighter:TSynTeXSyn; Background,Foreground,GutterText:TColor; Dark:Boolean;
 begin
   if Editor=nil then Exit;
-  ConfigureClipboard(Editor);
+  { Trailing whitespace can be TeX input, including a control space. }
+  Editor.Options:=Editor.Options-[eoTrimTrailingSpaces];
+  {$IFNDEF LCLgtk3}ConfigureClipboard(Editor);{$ENDIF}
   EnsureSourceCompletion(Editor);
   Dark:=(Settings.Scheme=ssDark) or ((Settings.Scheme=ssAppearance) and DarkMode);
   if Settings.Scheme=ssCustom then Dark:=Settings.CustomDark;

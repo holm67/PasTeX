@@ -1,7 +1,7 @@
-# Artwork
+# PasTeX artwork
 
-- `pastex.svg` is the application icon master. Its exports are PNG and ICO.
-- `toolbar/` contains the toolbar masters and their light and dark ICO exports.
-- `src/toolbaricons.lrs` and `src/vectorartwork.lrs` embed the artwork in PasTeX.
+Edit [pastex.svg](pastex.svg) for the application icon and the
+[toolbar SVGs](toolbar/) for ribbon buttons. Lazarus loads the project
+icon from [pastex.ico](../pastex.ico).
 
-See the [developer reference](../docs/developer-guide.tex) for regeneration commands.
+See the [developer guide](../docs/developer-guide.tex) for export commands.

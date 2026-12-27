@@ -5,7 +5,6 @@ interface
 uses Classes;
 function ExtensionSyntaxRevision:QWord;
 function ExtensionCodeLanguage(const Environment:string):string;
-function ExtensionPackage(const Name:string):Boolean;
 procedure ExtensionCommands(const PackageName:string; Dest:TStrings);
 implementation
 uses SysUtils, FPJSON, AddonModel;
@@ -33,7 +32,6 @@ begin
       for J:=0 to Group.Count-1 do begin
         if not (Group.Items[J] is TJSONArray) then Continue;
         Name:=ChangeFileExt(ExtractFileName(Group.Names[J]),''); Commands:=TJSONArray(Group.Items[J]);
-        Packages.Add(Name+#9);
         for K:=0 to Commands.Count-1 do if Commands.Items[K] is TJSONObject then begin
           Command:=Commands.Objects[K]; Adapter:=''; if Command.Get('literal',False) then Adapter:='literal';
           Packages.Add(Name+#9+Command.Get('name','')+#9+Command.Get('signature','')+#9+Command.Get('body','')+#9+Adapter);
@@ -50,20 +48,14 @@ begin
   EnterCriticalSection(Lock);
   try Refresh; Result:=Environments.Values[Environment]; finally LeaveCriticalSection(Lock); end;
 end;
-function ExtensionPackage(const Name:string):Boolean;
-begin
-  EnterCriticalSection(Lock);
-  try Refresh; Result:=Packages.IndexOf(ChangeFileExt(ExtractFileName(Name),'')+#9)>=0;
-  finally LeaveCriticalSection(Lock); end;
-end;
 procedure ExtensionCommands(const PackageName:string; Dest:TStrings);
 var I:Integer; Prefix:string;
 begin
   EnterCriticalSection(Lock);
   try
     Refresh; Prefix:=PackageName+#9;
-    for I:=0 to Packages.Count-1 do if (Copy(Packages[I],1,Length(Prefix))=Prefix) and
-      (Length(Packages[I])>Length(Prefix)) then Dest.Add(Copy(Packages[I],Length(Prefix)+1,MaxInt));
+    for I:=0 to Packages.Count-1 do if Copy(Packages[I],1,Length(Prefix))=Prefix then
+      Dest.Add(Copy(Packages[I],Length(Prefix)+1,MaxInt));
   finally LeaveCriticalSection(Lock); end;
 end;
 initialization

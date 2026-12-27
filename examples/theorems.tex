@@ -41,12 +41,12 @@ The normalization is \eqref{eq:normal}; see also \autoref{def:norm}.
 Try the Equation ribbon to insert a matrix, an accent, or paired delimiters.
 \end{remark}
 
-\section{Practice theorem editing}
+\section{Definitions and lemmas}
 \begin{definition}[A positive sequence]\label{def:positive}
 A sequence $(a_n)$ is positive if $a_n>0$ for every $n$.
 
-This second paragraph is part of the definition. Press Enter in its body to
-add a paragraph using a blank source line.
+For example, the sequence $a_n=1/(n+1)$ is positive for every integer $n\geq 0$.
+
 \end{definition}
 
 \begin{lemma}[A simple consequence]
@@ -56,15 +56,15 @@ If $(a_n)$ is positive, then $a_n+a_{n+1}>0$.
 Add the two strict inequalities from Definition~\ref{def:positive}.
 \end{proof}
 
-Click a theorem title to add, edit or remove it. The Theorems tab appears only
-inside a theorem; Manage theorem environments edits name, printed title, style,
-counter sharing and numbering. Home, Paragraph also lists the declared theorem
-styles. Try a custom unnumbered remark and inspect its declaration in the preamble.
+Click a theorem title to edit it. On the Theorems tab, choose
+\textbf{Manage theorem environments} to set the printed name, style,
+numbering and shared counters. Press Enter to start a new paragraph
+within the theorem.
 
 \section{Prepare appendices}
 Appendices use ordinary headings after \verb|\appendix|. In PasTeX, choose
 Insert, Environment, Start appendices, then insert a Section heading from Home.
-The command changes numbering for the following sections. Sections before it keep their original numbers.
+The command changes the numbering of subsequent sections.
 
 The supporting calculation is in Appendix~\ref{app:calculation}; the extra
 assumptions are in Appendix~\ref{app:assumptions}. References, equations and

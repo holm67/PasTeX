@@ -1,7 +1,8 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 procedure TMainForm.BuildRibbon;
+const GroupHeight={$IFDEF LCLgtk3}90{$ELSE}80{$ENDIF};
 var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
-    B:TSpeedButton; C:TComboBox; MenuRoot,GroupMenu,FontItem:TMenuItem; Ini:TIniFile; Separator:TBevel;
+    B:TSpeedButton; C:TComboBox; MenuRoot,GroupMenu,FontItem,CrossReferences:TMenuItem; Ini:TIniFile; Separator:TBevel;
   procedure Tab(P:TTabSheet);
   var K:Integer;
   begin
@@ -23,15 +24,18 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
     Row.BorderStyle:=bsNone; Row.VertScrollBar.Visible:=False;
     Row.HorzScrollBar.Tracking:=True; X:=6;
   end;
-  procedure Group(const Title:string; Width:Integer);
+  procedure Group(const Title:string; Width:Integer; Commands:TMenuItem=nil);
   begin
-    G:=TPanel.Create(Self); G.Parent:=Row; G.SetBounds(X,2,Width,80);
+    G:=TPanel.Create(Self); G.Parent:=Row; G.SetBounds(X,2,Width,GroupHeight);
     G.BevelOuter:=bvNone; Inc(X,Width+8);
     Separator:=TBevel.Create(Self); Separator.Parent:=Row; Separator.Shape:=bsLeftLine;
     Separator.SetBounds(X-4,7,2,64);
-    GroupMenu:=TMenuItem.Create(Self); GroupMenu.Caption:=Title; GroupMenu.Visible:=False; MenuRoot.Add(GroupMenu);
+    GroupMenu:=Commands;
+    if GroupMenu=nil then begin
+      GroupMenu:=TMenuItem.Create(Self); GroupMenu.Caption:=Title; GroupMenu.Visible:=False; MenuRoot.Add(GroupMenu);
+    end;
     L:=TLabel.Create(Self); L.Parent:=G; L.Caption:=Title; L.Alignment:=taCenter;
-    L.AutoSize:=False; L.SetBounds(0,62,Width,16); L.Font.Size:=9;
+    L.AutoSize:=False; L.SetBounds(0,GroupHeight-18,Width,16); L.Font.Size:=9;
   end;
   function Button(const Title,Symbol:string; Left,Width:Integer; Event:TNotifyEvent):TSpeedButton;
   begin
@@ -41,6 +45,10 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
     if Symbol<>'' then begin
       Result.HelpKeyword:='literal'; Result.Font.Size:=14;
       if UTF8Length(Symbol)>5 then Result.Font.Size:=10;
+      if (Length(Symbol)>UTF8Length(Symbol)) and (Pos('…',Symbol)=0) then begin
+        Result.Font.Name:=MathFallbackFont;
+        {$IFDEF WINDOWS}Result.Font.Style:=[fsBold];{$ENDIF}
+      end;
     end;
   end;
   function DefinitionButton(const Title,Symbol:string; Left,Width,ID:Integer):TSpeedButton;
@@ -50,61 +58,79 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
     A:=TMenuItem.Create(Self); A.Caption:=Title; A.Tag:=ID; A.OnClick:=@DefinitionAction;
     GroupMenu.Add(A); GroupMenu.Visible:=True;
   end;
+  function Command(Menu:TMenuItem; const Title,Code:string):TMenuItem;
+  var K:Integer;
+  begin
+    for K:=0 to Menu.Count-1 do if Menu.Items[K].Hint=Code then Exit(Menu.Items[K]);
+    Result:=TMenuItem.Create(Self); Result.Caption:=Title; Result.Hint:=Code;
+    Result.OnClick:=@ToolCommandClick; Menu.Add(Result); Menu.Visible:=True;
+  end;
   procedure Action(const Title,Code,Symbol:string; Left:Integer; Width:Integer=34);
   var A:TMenuItem; Btn:TSpeedButton;
   begin
-    A:=TMenuItem.Create(Self); A.Caption:=Title; A.Hint:=Code; A.OnClick:=@ToolCommandClick;
-    { Every new ribbon command has a keyboard-accessible menu counterpart. }
-    GroupMenu.Add(A); GroupMenu.Visible:=True;
+    A:=Command(GroupMenu,Title,Code);
+    if Code='@bibliography' then FBibliographyCommand:=A;
     Btn:=Button(Title,Symbol,Left,Width,@RibbonAction); Btn.Tag:=PtrInt(A);
     TCommandRibbonButton(Btn).MenuCommand:=A;
   end;
-  procedure Popup(const Title,Symbol:string; Left,Category:Integer; Width:Integer=42);
-  var Btn:TSpeedButton; A,M:TMenuItem; K:Integer;
+  procedure SearchItem(const Title,Code:string; AAction:TFindAction; Key:TShortCut; Left:Integer=-1);
+  var Item:TMenuItem; Btn:TSpeedButton;
   begin
-    Btn:=Button(Title,Symbol,Left,Width,@ToolPopupClick); Btn.Tag:=Category;
-    for K:=0 to ToolPopups[Category].Items.Count-1 do begin
-      A:=ToolPopups[Category].Items[K]; M:=TMenuItem.Create(Self);
-      M.Caption:=A.Caption; M.Hint:=A.Hint; M.Tag:=A.Tag; M.OnClick:=A.OnClick; GroupMenu.Add(M);
-    end;
-    GroupMenu.Visible:=True;
+    Item:=Command(GroupMenu,Title,Code);
+    if Code='@DocumentGoTo' then Item.OnClick:=@GoToClick else Item.OnClick:=@FindClick;
+    Item.ShortCut:=Key; Item.Tag:=Ord(AAction);
+    if Left<0 then Exit;
+    Btn:=Button(Title+' ('+ShortCutToText(Key)+')','',Left,36,@RibbonAction);
+    Btn.Tag:=PtrInt(Item); TCommandRibbonButton(Btn).MenuCommand:=Item;
+    Btn.Name:=Copy(Code,2,MaxInt)+'Button'; Btn.SetBounds(Left,33,36,26);
   end;
   procedure Palette(const Title,Symbol,Commands:string; Left,Width:Integer);
-  var Btn:TSpeedButton; Pop:TPopupMenu; Words:TStringList; K:Integer; A,M:TMenuItem;
+  var Btn:TSpeedButton; Pop:TPopupMenu; Code,LabelText:string;
   begin
-    Pop:=TPopupMenu.Create(Self); Words:=TStringList.Create;
-    try
-      Words.Delimiter:='|'; Words.StrictDelimiter:=True; Words.DelimitedText:=Commands;
-      for K:=0 to Words.Count-1 do begin
-        A:=TMenuItem.Create(Self); A.Caption:=Words[K];
-        if Copy(A.Caption,1,5)='@new:' then A.Caption:=Copy(A.Caption,6,MaxInt)
-        else if Copy(A.Caption,1,12)='@bodyinsert:' then A.Caption:=Copy(A.Caption,13,MaxInt)
-        else if A.Caption='@list:description' then A.Caption:='Description list'
-        else if A.Caption='@textcolor:default' then A.Caption:='Document default color';
-        A.Hint:=Words[K]; A.OnClick:=@ToolCommandClick; Pop.Items.Add(A);
-        M:=TMenuItem.Create(Self); M.Caption:=A.Caption; M.Hint:=A.Hint; M.OnClick:=@ToolCommandClick; GroupMenu.Add(M);
-      end;
-    finally Words.Free; end;
-    GroupMenu.Visible:=True; Btn:=Button(Title,Symbol,Left,Width,@RibbonDropDown); Btn.PopupMenu:=Pop;
+    Pop:=TPopupMenu.Create(Self);
+    if Commands='@textcolor:default' then Pop.OnPopup:=@TextColorMenu;
+    for Code in Commands.Split(['|']) do begin
+      LabelText:=Code;
+      if (Copy(Code,1,5)='@new:') or (Copy(Code,1,5)='@env:') then LabelText:=Copy(Code,6,MaxInt)
+      else if Copy(Code,1,12)='@bodyinsert:' then LabelText:=Copy(Code,13,MaxInt)
+      else if Code='\ ' then LabelText:='Word space'
+      else if (Commands=MathAccents) or (Title='Math fonts') then LabelText:=Copy(Code,2,MaxInt)
+      else if Code='\dfrac' then LabelText:='Display fraction'
+      else if Code='\tfrac' then LabelText:='Inline fraction'
+      else if Code='\binom' then LabelText:='Binomial coefficient'
+      else if Code='\dbinom' then LabelText:='Display binomial'
+      else if Code='\tbinom' then LabelText:='Inline binomial'
+      else if Code='\cfrac' then LabelText:='Continued fraction'
+      else if Code='\genfrac' then LabelText:='Custom fraction'
+      else if Code='@list:description' then LabelText:='Description list'
+      else if Code='@textcolor:default' then LabelText:='Document default color';
+      Command(Pop.Items,LabelText,Code); Command(GroupMenu,LabelText,Code);
+    end;
+    Btn:=Button(Title,Symbol,Left,Width,@RibbonDropDown); Btn.PopupMenu:=Pop;
+    if Symbol<>'' then Btn.HelpKeyword:='dropdown';
   end;
   function Choice(const Choices,Hint:string; Left,Width,ID:Integer):TComboBox;
   var Menu,A:TMenuItem; K:Integer;
   begin
-    Result:=TComboBox.Create(Self); Result.Parent:=G; Result.SetBounds(Left,7,Width,30);
+    Result:=TComboBox.Create(Self); Result.Parent:=G;
+    if ID<=3 then Result.SetBounds(Left,1,Width,28) else Result.SetBounds(Left,7,Width,30);
+    {$IFDEF LCLgtk3}
+    { A fixed row height avoids repeated GTK size requests when a selection changes. }
+    Result.AutoSize:=False; Result.Height:=34;
+    {$ENDIF}
     Result.Style:=csDropDownList; Result.Items.Delimiter:=';'; Result.Items.StrictDelimiter:=True;
     Result.Items.DelimitedText:=Choices; Result.ItemIndex:=0; Result.Hint:=Hint; Result.ShowHint:=True;
     Result.Tag:=ID; Result.OnChange:=@RibbonChoice;
+    if ID in [1..3] then Result.OnEnter:=@StyleChoiceEntered;
     Menu:=TMenuItem.Create(Self); Menu.Caption:=Hint; Menu.Tag:=PtrInt(Result); GroupMenu.Add(Menu); GroupMenu.Visible:=True;
     for K:=0 to Result.Items.Count-1 do begin
       A:=TMenuItem.Create(Self); A.Caption:=Result.Items[K]; A.Tag:=K; A.OnClick:=@RibbonChoiceMenu; Menu.Add(A);
     end;
   end;
-  procedure MoveButton(Control:TControl; Left:Integer; const Title:string);
+  procedure MoveButton(Control:TSpeedButton; Left:Integer; const Title:string);
   begin
     Control.Parent:=G; Control.Visible:=True; Control.SetBounds(Left,4,34,34);
-    Control.Hint:=Title;
-    if Control is TBitBtn then TBitBtn(Control).Caption:='';
-    if Control is TSpeedButton then TSpeedButton(Control).Caption:='';
+    Control.Hint:=Title; Control.Caption:=''; Control.Flat:=True;
   end;
   procedure RowAction(const Title,Code,Symbol:string; Left,Top:Integer);
   var Btn:TSpeedButton;
@@ -118,58 +144,69 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
     {$IFDEF LCLgtk3}Control.Top:=40;{$ELSE}Control.Top:=31;{$ENDIF}
     Control.Height:=28;
   end;
+  procedure FontToggle(ID:Integer; const Title,Name,Symbol:string);
+  var Item:TMenuItem;
+  begin
+    Action(Title,TextStylePrefix+Name,Symbol,60+30*(ID-30),29);
+    B:=TSpeedButton(G.Controls[G.ControlCount-1]);
+    B.AllowAllUp:=True; B.GroupIndex:=ID; FontRow(B);
+    Item:=TCommandRibbonButton(B).MenuCommand; Item.OnClick:=@FormatClick;
+    if Name='\underline' then Item.ShortCut:=ShortCut(VK_U,[ssCtrl]);
+  end;
+  procedure Alignment(const Title,Environment:string; Left:Integer);
+  var Btn:TControl;
+  begin
+    Action(Title,'@bodyenv:'+Environment,'',Left,38);
+    Btn:=G.Controls[G.ControlCount-1]; Btn.HelpKeyword:='align:'+Environment; FontRow(Btn);
+  end;
 begin
   FUpdatingRibbon:=True;
   try
-  Ribbon.Height:=112;
+  Ribbon.Height:=GroupHeight+{$IFDEF LCLgtk3}42{$ELSE}32{$ENDIF};
   Tab(HomeTab);
   Group('Clipboard',112);
   MoveButton(HomeEditingPasteButton,0,'Paste'); HomeEditingPasteButton.SetBounds(0,2,42,56);
-  MoveButton(HomeEditingCutButton,46,'Cut'); HomeEditingCutButton.Height:=28;
-  MoveButton(HomeEditingCopyButton,78,'Copy'); HomeEditingCopyButton.Height:=28;
+  MoveButton(HomeEditingCutButton,46,'Cut'); HomeEditingCutButton.SetBounds(46,2,30,28);
+  MoveButton(HomeEditingCopyButton,78,'Copy'); HomeEditingCopyButton.SetBounds(78,2,30,28);
   MoveButton(HomeEditingSelectallButton,46,'Select all'); HomeEditingSelectallButton.SetBounds(46,32,64,28);
-  Group('Font',336); G.Height:=80; L.Top:=62;
-  {$IFDEF LCLgtk3}
-  { The native GTK3 combo has a taller minimum allocation. }
-  G.Height:=90; L.Top:=72; Ribbon.Height:=122;
-  {$ENDIF}
-  C:=Choice('Roman;Sans serif;Monospace','Text font family',0,184,1); C.Name:='TextFamilyChoice'; C.Top:=1; C.Height:=28;
+  Group('Font',336);
+  C:=Choice('Roman;Sans serif;Monospace','Text font family',0,184,1); C.Name:='TextFamilyChoice';
+  FFamilyChoice:=C;
   C:=Choice('tiny;scriptsize;footnotesize;small;normal;large;Large;LARGE;huge;Huge;Custom…','Text size',188,108,2);
-  C.Name:='TextSizeChoice'; C.ItemIndex:=4; C.Top:=1; C.Height:=28;
-  MoveButton(HomeTextBoldButton,0,'Bold'); FontRow(HomeTextBoldButton);
-  MoveButton(HomeTextItalicButton,36,'Italic'); FontRow(HomeTextItalicButton);
-  Action('Sans serif (\textsf)','@textstyle:\textsf','S',72,32);
-  B:=TSpeedButton(G.Controls[G.ControlCount-1]); B.AllowAllUp:=True; B.GroupIndex:=31; B.Font.Name:='Sans';
-  FontRow(B);
-  Action('Monospace (\texttt)','@textstyle:\texttt','T',106,32);
-  B:=TSpeedButton(G.Controls[G.ControlCount-1]); B.AllowAllUp:=True; B.GroupIndex:=32; B.Font.Name:=DefaultSourceFont;
-  FontRow(B);
-  Action('Small caps (\textsc)','@textstyle:\textsc','Sc',140,32);
-  B:=TSpeedButton(G.Controls[G.ControlCount-1]); B.AllowAllUp:=True; B.GroupIndex:=33;
-  FontRow(B);
-  Action('Slanted (\textsl)','@textstyle:\textsl','Sl',174,32);
-  B:=TSpeedButton(G.Controls[G.ControlCount-1]); B.AllowAllUp:=True; B.GroupIndex:=34; B.Font.Style:=[fsItalic];
-  FontRow(B);
-  Action('Upright (\textup)','@textstyle:\textup','U',208,32);
-  B:=TSpeedButton(G.Controls[G.ControlCount-1]); B.AllowAllUp:=True; B.GroupIndex:=35;
-  FontRow(B);
+  C.Name:='TextSizeChoice'; C.ItemIndex:=4;
+  FSizeChoice:=C;
+  MoveButton(HomeTextBoldButton,0,'Bold'); HomeTextBoldButton.Width:=29; FontRow(HomeTextBoldButton);
+  MoveButton(HomeTextItalicButton,30,'Italic'); HomeTextItalicButton.Width:=29; FontRow(HomeTextItalicButton);
+  BoldMenuItem.ShortCut:=ShortCut(VK_B,[ssCtrl]); ItalicMenuItem.ShortCut:=ShortCut(VK_I,[ssCtrl]);
+  FontToggle(30,'Underline','\underline','U'); B.Font.Style:=[fsUnderline];
+  FontToggle(31,'Sans serif (\textsf)','\textsf','S'); B.Font.Name:='Sans';
+  FontToggle(32,'Monospace (\texttt)','\texttt','T'); B.Font.Name:=DefaultSourceFont;
+  FontToggle(33,'Small caps (\textsc)','\textsc','Sc');
+  FontToggle(34,'Slanted (\textsl)','\textsl','Sl'); B.Font.Style:=[fsItalic];
+  FontToggle(35,'Upright (\textup)','\textup','Up'); B.Font.Size:=11;
   Action('Text color…','@textcolor','A',242,30); FontRow(G.Controls[G.ControlCount-1]);
-  Palette('Text color options','▾','@textcolor:default',272,18);
+  Palette('Text color options','','@textcolor:default',272,18);
   B:=TSpeedButton(G.Controls[G.ControlCount-1]); B.Font.Size:=9; FontRow(B);
   Action('Clear formatting','@clearformat','A×',296,32); G.Controls[G.ControlCount-1].Name:='ClearFormattingButton'; FontRow(G.Controls[G.ControlCount-1]);
-  Group('Paragraph',176); G.Height:=80; L.Top:=62;
-  {$IFDEF LCLgtk3}G.Height:=90; L.Top:=72;{$ENDIF}
-  C:=Choice('Normal','Heading style',0,176,3); C.Top:=1; C.Height:=28;
+  Group('Paragraph',176);
+  C:=Choice('Normal','Heading style',0,176,3);
   C.Name:='ParagraphStyles'; C.OnDropDown:=@RefreshParagraphStyles;
-  Action('Align left','@bodyenv:flushleft','≡L',0,38); FontRow(G.Controls[G.ControlCount-1]);
-  Action('Center','@bodyenv:center','≡',42,38); FontRow(G.Controls[G.ControlCount-1]);
-  Action('Align right','@bodyenv:flushright','≡R',84,38); FontRow(G.Controls[G.ControlCount-1]);
-  Action('Justify (normal paragraph)','@bodyenv:','≡J',126,38); FontRow(G.Controls[G.ControlCount-1]);
+  FParagraphChoice:=C;
+  Alignment('Align left','flushleft',0);
+  Alignment('Center','center',42);
+  Alignment('Align right','flushright',84);
+  Alignment('Justify (normal paragraph)','',126);
   Group('Editing',126);
   Action('Comment / uncomment','@comment','%',0,34);
   Button('Edit selection source in place (Ctrl+L)','</>',40,34,@SelectionSourceClick);
-  Action('Properties…','@properties','ƒ',80,38);
+  Action('Properties…','@properties','',80,38);
   G.Controls[G.ControlCount-1].Name:='BodyCommandArgumentsButton';
+  for I:=1 to G.ControlCount-1 do if G.Controls[I] is TSpeedButton then G.Controls[I].Height:=27;
+  SearchItem('Find…','@DocumentFind',faFind,ShortCut(VK_F,[ssCtrl]),4);
+  SearchItem('Replace…','@DocumentReplace',faShowReplace,ShortCut(VK_H,[ssCtrl]),44);
+  SearchItem('Go to…','@DocumentGoTo',faFind,ShortCut(VK_G,[ssCtrl]),84);
+  SearchItem('Find next','@DocumentNext',faNext,ShortCut(VK_F3,[]));
+  SearchItem('Find previous','@DocumentPrevious',faPrevious,ShortCut(VK_F3,[ssShift]));
   FontItem:=TMenuItem.Create(Self); FontItem.Caption:='Edit command and arguments…'; FontItem.Hint:='@command';
   FontItem.OnClick:=@ToolCommandClick; GroupMenu.Add(FontItem);
   B:=nil; MenuRoot:=ViewMenu;
@@ -180,9 +217,9 @@ begin
   RowAction('Bulleted list','@list:itemize','• ≡',4,2);
   RowAction('Numbered list','@list:enumerate','1 ≡',46,2);
   RowAction('Description list','@list:description','a:',4,32);
-  Group('Cross reference',90);
+  Group('Cross reference',90); CrossReferences:=GroupMenu;
   RowAction('Label…','@label','',4,2); RowAction('Tag…','@tag','#',46,2);
-  RowAction('Cite a label…','@citation','↗',4,32); RowAction('Edit reference…','@editref','↗✎',46,32);
+  RowAction('Cite a label…','@citation','↗',4,32); RowAction('Edit reference…','@editref','',46,32);
   Group('Environment',132);
   Action('Insert theorem…','@theorem','T+',0,38);
   Action('Insert environment…','@environmentinsert','',44,38);
@@ -199,7 +236,7 @@ begin
   Action('Insert displayed formula','@new:display','[x]',42,42);
   Palette('Equation environment list','','@new:equation|@new:equation*|@new:align|@new:align*|@new:gather|@new:gather*|@new:gathered|@new:eqnarray',88,48);
   Group('Tables',90);
-  Action('Insert table…','@tableinsert','▦',0,38);
+  Action('Insert table…','@tableinsert','',0,38);
   Button('Import spreadsheet data','',44,38,@ImportDataClick);
   Group('Illustrations',90);
   RowAction('Insert image…','@figureinsert','',4,2);
@@ -213,12 +250,12 @@ begin
   L:=TLabel.Create(Self); L.Parent:=G; L.SetBounds(2,36,54,18); L.Caption:='Columns'; L.Font.Size:=9;
   RowAction('Insert row above','@table:0','↑+',58,1); RowAction('Insert row below','@table:1','↓+',90,1);
   RowAction('Delete row','@table:2','R−',122,1); RowAction('Swap row up','@table:6','↑',154,1);
-  RowAction('Swap row down','@table:7','↓',186,1); RowAction('Duplicate row','@table:8','⧉',218,1);
+  RowAction('Swap row down','@table:7','↓',186,1); RowAction('Duplicate row','@table:8','',218,1);
   RowAction('Insert column before','@table:3','←+',58,25); RowAction('Insert column after','@table:4','→+',90,25);
   RowAction('Delete column','@table:5','C−',122,25); RowAction('Swap column left','@table:10','←',154,25);
-  RowAction('Swap column right','@table:11','→',186,25); RowAction('Duplicate column','@table:9','⧉',218,25);
+  RowAction('Swap column right','@table:11','→',186,25); RowAction('Duplicate column','@table:9','',218,25);
   Group('Cells',88); Action('Merge selected cells','@table:12','',0,38); Action('Split cell','@table:13','',42,38);
-  Group('Lines',186); Action('Table lines…','@tablelines','▦',0,42);
+  Group('Lines',186); Action('Table lines…','@tablelines','',0,42);
   RowAction('Add top border','@border:0','┬+',46,1); RowAction('Add bottom border','@border:1','┴+',80,1);
   RowAction('Add left border','@border:2','├+',114,1); RowAction('Add right border','@border:3','┤+',148,1);
   RowAction('Delete top border','@border:4','┬−',46,25); RowAction('Delete bottom border','@border:5','┴−',80,25);
@@ -236,21 +273,24 @@ begin
   Action('Caption and float placement…','@floatcaption','',0,44); FigureCaptionButton:=TSpeedButton(G.Controls[G.ControlCount-1]);
   Tab(EquationTab);
   Group('Symbols',234);
-  Action('Symbol gallery…','@symbols','α β ▾',0,96);
+  Action('Symbol gallery…','@symbols','α β',0,96);
   Action('Arrows…','@arrows','⇄',100,42);
   Action('Functions and limits…','@functions','sin',146,40);
-  Action('Insert math command…','@mathcommand','ƒ+',190,40);
+  Action('Insert math command…','@mathcommand','f+',190,40);
   Group('Structure',244);
-  RowAction('Superscript','^{}','x²',0,2); RowAction('Subscript','_{}','x₂',36,2);
-  RowAction('Square root','\sqrt','√',72,2); RowAction('Nth root','@nroot','ⁿ√',108,2);
-  RowAction('Fraction','\frac','',0,32); RowAction('Matrix…','@matrix','▦',36,32);
+  RowAction('Superscript','^{}','',0,2); RowAction('Subscript','_{}','',36,2);
+  RowAction('Square root','\sqrt','',72,2); RowAction('Nth root','@nroot','',108,2);
+  RowAction('Fraction','\frac','',0,32); RowAction('Matrix…','@matrix','',36,32);
   Action('Paired delimiters…','@delimiters','( )',72,66); FontRow(G.Controls[G.ControlCount-1]);
-  Palette('Large operators','∑ ▾','\sum|\prod|\coprod|\int|\iint|\iiint|\oint|\bigcup|\bigcap|\lim',144,44);
-  Palette('Math spaces','␣ ▾','\,|\:|\;|\!|\ |\quad|\qquad',192,44);
-  Popup('Accents','â ▾',144,3,44); FontRow(G.Controls[G.ControlCount-1]);
-  Group('Math fonts',98); Popup('Math fonts','𝔸 ▾',0,2,94);
-  Group('Environments',112); Popup('Math environments','aligned ▾',0,4,108);
-  Group('Rows and columns',88);
+  Palette('Large operators','∑','\sum|\prod|\coprod|\int|\iint|\iiint|\oint|\bigcup|\bigcap|\lim',144,44);
+  Palette('Math spaces','␣','\,|\:|\;|\!|\ |\quad|\qquad',192,44);
+  Palette('Accents','â',MathAccents,144,44); FontRow(G.Controls[G.ControlCount-1]);
+  Palette('Fraction styles','','\'+StringReplace(AMSFractions,' ','|\',[rfReplaceAll]),192,44);
+  FontRow(G.Controls[G.ControlCount-1]);
+  Group('Math fonts',98); Palette('Math fonts','ℝ','\mathrm|\mathit|\mathbf|\mathsf|\mathtt|\mathcal|\mathscr|\mathbb|\mathfrak',0,94);
+  Group('Environments',112); Palette('Math environments','aligned',
+    '@env:align|@env:align*|@env:aligned|@env:gather|@env:gather*|@env:cases|@env:gathered|@env:eqnarray|@env:equation|@env:equation*',0,108);
+  Group('Duplicate',94);
   Action('Duplicate row','@grid:6','',0,38); DuplicateMathRowButton:=TSpeedButton(G.Controls[G.ControlCount-1]);
   Action('Duplicate column','@grid:7','',42,38); DuplicateMathColumnButton:=TSpeedButton(G.Controls[G.ControlCount-1]);
   Group('Display style',100); Action('Inline','@inline','x',0,44); Action('Displayed','@display','[x]',48,46);
@@ -262,8 +302,8 @@ begin
   Action('Table of contents','@bodyinsert:\tableofcontents','',0);
   Action('List of figures','@bodyinsert:\listoffigures','',42);
   Action('List of tables','@bodyinsert:\listoftables','',84);
-  Group('Labels',84); Action('Label…','@label','',0); Action('Tag…','@tag','#',42);
-  Group('Cite',198); Action('Choose reference and type…','@citation','↗ Cite…',0,110); Action('Edit reference…','@editref','↗✎',122,66);
+  Group('Labels',84,CrossReferences); Action('Label…','@label','',0); Action('Tag…','@tag','#',42);
+  Group('Cite',198,CrossReferences); Action('Choose reference and type…','@citation','Cite…',0,110); Action('Edit reference…','@editref','',122,66);
   Group('Bibliography',204); Action('Bibliography configuration…','@bibliography','',0);
   Action('Insert bibliography list…','@bibliographyinsert','≡+',40,38);
   Action('Bibliography citation…','@bibcite','Cite key…',84,112);
@@ -271,8 +311,8 @@ begin
   Tab(TheoremsTab);
   Group('Theorems',152);
   Action('Insert theorem…','@theorem','T+',0,42);
-  Action('Manage theorem environments…','@theoremmanager','T⚙',46,48);
-  Action('Edit theorem title','@theoremtitle','T✎',98,42);
+  Action('Manage theorem environments…','@theoremmanager','',46,48);
+  Action('Edit theorem title','@theoremtitle','',98,42);
   CommandsTab:=TTabSheet.Create(Self); CommandsTab.Name:='CommandDefinitionTab'; CommandsTab.PageControl:=Ribbon; CommandsTab.Caption:='Command definition'; Tab(CommandsTab);
   Group('Arguments',92);
   DefinitionButton('Add required argument','{#}',4,38,0);
@@ -283,7 +323,7 @@ begin
   DefinitionKind.Items.CommaText:='Define,Renew,Provide,Declare,Robust,"Math operator","Operator with limits","TeX definition"';
   DefinitionKind.Hint:='Definition form: newcommand, renewcommand, providecommand, DeclareDocumentCommand or DeclareRobustCommand'; DefinitionKind.ShowHint:=True;
   DefinitionKind.OnChange:=@DefinitionKindChanged;
-  DefinitionButton('Configure definition arguments…','ƒ',220,38,3);
+  DefinitionButton('Configure definition arguments…','',220,38,3);
   DefinitionSourceButton:=DefinitionButton('Edit definition source','</>',264,38,4);
   DefinitionSourceButton.GroupIndex:=12; DefinitionSourceButton.AllowAllUp:=True;
   ColorBoxesTab:=TTabSheet.Create(Self); ColorBoxesTab.Name:='ColorBoxesTab';
@@ -365,11 +405,11 @@ begin
     end;
   end;
   B:=TSpeedButton.Create(Self); B.Parent:=QuickAccessBar; B.Name:='QuickCustomize';
-  B.Hint:='Customize quick access toolbar'; B.Caption:='▾'; B.HelpKeyword:='literal';
+  B.Hint:='Customize quick access toolbar';
   B.OnClick:=@ConfigureQuickAccess;
   FCommandSearchButton:=TSpeedButton.Create(Self); FCommandSearchButton.Parent:=QuickAccessBar;
   FCommandSearchButton.Name:='FindCommandButton'; FCommandSearchButton.Caption:='Find a command…';
-  FCommandSearchButton.HelpKeyword:='literal'; FCommandSearchButton.Hint:='Find a command (Alt+Q)';
+  FCommandSearchButton.Spacing:=7; FCommandSearchButton.Hint:='Find a command (Alt+Q)';
   FCommandSearchButton.ShowHint:=True; FCommandSearchButton.OnClick:=@FindCommandClick; FCommandSearchButton.Flat:=True;
   Ini:=TIniFile.Create(GetAppConfigFile(False));
   try
@@ -386,10 +426,9 @@ begin
       FQuickOrder[J]:=StringReplace(FQuickOrder[J],'ribbon:Home/Edit command and arguments…','ribbon:Home/Properties…',[]);
     end;
     FRibbonFullHeight:=Ribbon.Height; FRibbonCollapsed:=Ini.ReadBool('View','CollapsedRibbon',False);
-    UpdateRibbonVisibility;
     SetMenuChecked(TMenuItem(FindComponent('CollapseRibbonMenu')),FRibbonCollapsed);
   finally Ini.Free; end;
-  BuildQuickCatalog; LayoutQuickAccess;
+  BuildQuickCatalog; UpdateRibbonVisibility; LayoutQuickAccess;
   StatusZoomLabel.Cursor:=crHandPoint; StatusZoomLabel.Hint:='Preview scale and fitting options'; StatusZoomLabel.ShowHint:=True; StatusZoomLabel.OnClick:=@StatusZoomClick;
   { Source tools stay next to the source editor, including an automatic-height reset. }
   B:=TSpeedButton.Create(Self); B.Parent:=SourceTools; B.SetBounds(42,2,108,28);
@@ -409,7 +448,7 @@ begin
   NewTable:=InTable and not TablesTab.TabVisible;
   NewFigure:=InFigure and not FiguresTab.TabVisible;
   NewTheorem:=InTheorem and not TheoremsTab.TabVisible;
-  InDefinition:=((BodyEditing and not FPreambleEditing) or FPreambleEditing) and CurrentVisualEditor.EditingDefinition;
+  InDefinition:=(BodyEditing or FPreambleEditing) and CurrentVisualEditor.EditingDefinition;
   NewDefinition:=InDefinition and not CommandsTab.TabVisible;
   InColorBox:=BodyEditing and not FPreambleEditing and (FormulaEditor.CurrentBoxSource<>'');
   InListing:=BodyEditing and not FPreambleEditing and (FormulaEditor.CurrentEnvironmentSource('lstlisting')<>'');
@@ -450,7 +489,7 @@ begin
 end;
 procedure TMainForm.UpdateCommandAvailability(InEquation,InTable,InFigure,InTheorem:Boolean);
 var Visual:TMathEditor; States:TTableActionStates; Command,Environment,Figure,Drawing,Float,BoxSource:string;
-    I:Integer; C:TComponent; B:TCommandRibbonButton; M:TMenuItem; Editable,SourceMode:Boolean;
+    I:Integer; C:TComponent; B:TCommandRibbonButton; M:TMenuItem; Editable,SourceMode,Plain:Boolean;
   function UsesAction(Event:TNotifyEvent):Boolean;
   begin Result:=TMethod(B.OnClick).Code=TMethod(Event).Code; end;
   function Available(const Code:string; Previous:Boolean):Boolean;
@@ -481,6 +520,9 @@ var Visual:TMathEditor; States:TTableActionStates; Command,Environment,Figure,Dr
       Name:=Copy(Code,21,MaxInt); N:=Pos(':',Name); if N>0 then Name:=Copy(Name,1,N-1);
       Result:=Visual.CurrentEnvironmentSource(Name)<>'';
     end
+    else if Code='@bibliography' then Result:=not PluginSourceActive
+    else if Code='@bibliographyinsert' then
+      Result:=Editable and not (Document.PreambleOnly or FPreambleEditing or InEquation or InTable or InFigure)
     else if Code='@tag' then Result:=InEquation
     else if (Code='@tableinsert') or (Code='@figureinsert') or (Code='@diagraminsert') or (Code='@pdfinsert') or
       (Code='@appendix') or (Code='@environmentinsert') or (Copy(Code,1,12)='@bodyinsert:') or
@@ -494,13 +536,21 @@ begin
     I:=LastDelimiter('\',FSourceCommandPath); Command:='';
     if I>0 then Command:=ReadTeXCommand(FSourceCommandPath,I);
   end;
-  Figure:=''; Drawing:=''; Float:=''; BoxSource:=''; FillChar(States,SizeOf(States),0);
+  BoxSource:=Visual.CurrentBoxSource;
+  { Moving within ordinary body text keeps the same set of commands. }
+  Plain:=Editable and not SourceMode and not FPreambleEditing and not InEquation and not InTable
+    and not InFigure and not InTheorem and (Command='') and (Environment='') and (BoxSource='');
+  if Plain and FPlainCommandsCurrent then begin SyncQuickAccess; Exit; end;
+  FPlainCommandsCurrent:=Plain;
+  Figure:=''; Drawing:=''; Float:=''; FillChar(States,SizeOf(States),0);
   if InTable and not SourceMode then Visual.GetTableActions(States);
   if InFigure then begin Figure:=Visual.CurrentFigureSource; Drawing:=Visual.CurrentDiagramSource; Float:=Visual.CurrentFloatSource; end;
-  BoxSource:=Visual.CurrentBoxSource;
   for I:=0 to ComponentCount-1 do begin
     C:=Components[I];
-    if C is TMenuItem then begin M:=TMenuItem(C); if M.Hint<>'' then M.Enabled:=Available(M.Hint,M.Enabled); end;
+    if C is TMenuItem then begin
+      M:=TMenuItem(C);
+      if (M.Hint<>'') and (M.Hint[1]='@') then M.Enabled:=Available(M.Hint,M.Enabled);
+    end;
   end;
   for I:=0 to ComponentCount-1 do if Components[I] is TCommandRibbonButton then begin
     B:=TCommandRibbonButton(Components[I]);
@@ -522,10 +572,10 @@ begin
   try
     DefinitionKind.ItemIndex:=-1;
     case D.Command of
-      'newcommand','NewDocumentCommand':DefinitionKind.ItemIndex:=0;
-      'renewcommand','RenewDocumentCommand':DefinitionKind.ItemIndex:=1;
-      'providecommand','ProvideDocumentCommand':DefinitionKind.ItemIndex:=2;
-      'DeclareDocumentCommand':DefinitionKind.ItemIndex:=3;
+      'newcommand','NewDocumentCommand','NewExpandableDocumentCommand':DefinitionKind.ItemIndex:=0;
+      'renewcommand','RenewDocumentCommand','RenewExpandableDocumentCommand':DefinitionKind.ItemIndex:=1;
+      'providecommand','ProvideDocumentCommand','ProvideExpandableDocumentCommand':DefinitionKind.ItemIndex:=2;
+      'DeclareDocumentCommand','DeclareExpandableDocumentCommand':DefinitionKind.ItemIndex:=3;
       'DeclareRobustCommand':DefinitionKind.ItemIndex:=4;
       'DeclareMathOperator':DefinitionKind.ItemIndex:=5+Ord(D.Starred);
       'def','gdef','edef','xdef':DefinitionKind.ItemIndex:=7;
@@ -565,6 +615,43 @@ begin
   RefreshDefinitionControls;
 end;
 
+procedure TMainForm.TextColorMenu(Sender:TObject);
+const Standard:array[0..9] of string=('Black','Gray','Red','Orange','Brown','Green','Teal','Blue','Purple','White');
+var Popup:TPopupMenu; Group,More:TMenuItem; Palette:TTeXPalette; Labels:TStringList; Key:string; I:Integer;
+  procedure Swatch(ParentItem:TMenuItem; const Name,Title:string);
+  var Item:TMenuItem; Side:Integer;
+  begin
+    Item:=TMenuItem.Create(Popup); Item.Caption:=StringReplace(Title,'&','&&',[rfReplaceAll]);
+    Item.Hint:='@namedcolor:'+Name; Item.OnClick:=@ToolCommandClick;
+    Side:=Scale96ToForm(16);
+    Item.Bitmap.SetSize(Side,Side);
+    Item.Bitmap.Canvas.Brush.Color:=Palette.Color(Name);
+    Item.Bitmap.Canvas.Pen.Color:=clGray;
+    Item.Bitmap.Canvas.Rectangle(0,0,Side,Side);
+    Item.Bitmap.Transparent:=True;
+    ParentItem.Add(Item);
+  end;
+begin
+  Popup:=TPopupMenu(Sender);
+  while Popup.Items.Count>1 do Popup.Items[1].Free;
+  if BodyEditing then Palette:=DocumentPalette(FormulaEditor.ColorContext)
+  else Palette:=DocumentPalette(Document.Preamble);
+  Labels:=TStringList.Create;
+  try
+    Palette.ListNames(Labels,False);
+    if Labels.Count>0 then begin
+      Group:=TMenuItem.Create(Popup); Group.Caption:='Document colors'; Popup.Items.Add(Group);
+      for I:=0 to Min(Labels.Count,MenuEntryLimit)-1 do Swatch(Group,Labels[I],Labels[I]);
+      if Labels.Count>MenuEntryLimit then begin
+        More:=TMenuItem.Create(Popup); More.Caption:=Format('Search all %d…',[Labels.Count]);
+        More.Hint:='@namedcolor:'; More.OnClick:=@ToolCommandClick; Group.Add(More);
+      end;
+    end;
+    Popup.Items.AddSeparator;
+    for Key in Standard do Swatch(Popup.Items,LowerCase(Key),Key);
+  finally Labels.Free; end;
+end;
+
 procedure TMainForm.RibbonDropDown(Sender:TObject);
 var B:TSpeedButton; P:TPoint;
 begin B:=TSpeedButton(Sender); P:=B.ClientToScreen(Point(0,B.Height)); B.PopupMenu.PopUp(P.X,P.Y); end;
@@ -588,7 +675,7 @@ var C:TComboBox; Names,Headings:TStringList; I:Integer; ChoiceMenu,Item:TMenuIte
     Item.OnClick:=@RibbonChoiceMenu; ChoiceMenu.Add(Item); C.Items.AddObject(Title,Item);
   end;
 begin
-  C:=TComboBox(FindComponent('ParagraphStyles'));
+  C:=FParagraphChoice;
   if (C=nil) or (FormulaEditor=nil) then Exit;
   ChoiceMenu:=nil;
   for I:=0 to ComponentCount-1 do
@@ -615,7 +702,7 @@ end;
 procedure TMainForm.RibbonChoice(Sender:TObject);
 const Sizes:array[0..9] of string=('tiny','scriptsize','footnotesize','small','normalsize','large','Large','LARGE','huge','Huge');
       Families:array[0..2] of string=('\textrm','\textsf','\texttt');
-var C:TComboBox; D:TSettingsForm; Value,Baseline,Command:string; SavedScroll,Index,Anchor,Focus:Integer; WasSource:Boolean;
+var C:TComboBox; D:TSettingsForm; Value,Baseline,Command:string; SavedScroll,Index:Integer;
 begin
   if FUpdatingRibbon or FApplyingSettings or FLoading then Exit;
   C:=TComboBox(Sender);
@@ -637,19 +724,11 @@ begin
     finally D.Free; end;
     Exit;
   end;
-  if DeferInput(@RibbonChoice,Sender) then Exit;
+  FinishInput;
   if C.ItemIndex<0 then Exit;
   Index:=C.ItemIndex; Command:='';
   if (C.Tag=3) and (C.Items.Objects[Index]<>nil) then Command:=TMenuItem(C.Items.Objects[Index]).Hint;
-  WasSource:=Editor.Visible;
-  if WasSource then begin
-    Anchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]);
-    Focus:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockEnd]);
-  end;
-  if not BodyEditing then begin
-    EquationModeClick(nil);
-    if WasSource then FormulaEditor.SetSourceSelection(Anchor,Focus);
-  end;
+  if not BodyEditing then EquationModeClick(nil);
   case C.Tag of
     1:FormulaEditor.SetTextFamily(Families[Index]);
     2:if Index<Length(Sizes) then FormulaEditor.SetTextSize('{\'+Sizes[Index]+' ')
@@ -667,17 +746,26 @@ begin
     end;
   end;
   RefreshFontControls;
-  { A style choice is an editing action. In particular an empty heading
-    must receive typing rather than leaving focus in this combo box. }
   if BodyEditing and FormulaEditor.CanFocus then begin
+    { A native dropdown may reactivate the form and focus its button after
+      OnChange. Return that focus to the editor when the popup closes. }
+    FClosingChoice:=nil;
+    if not Active then begin FClosingChoice:=C; FStyleCommitTick:=GetTickCount64; end;
     FormulaEditor.SetFocus;
     Application.QueueAsyncCall(@RestoreRibbonEditFocus,PtrInt(C));
   end;
+end;
+procedure TMainForm.StyleChoiceEntered(Sender:TObject);
+begin
+  if Sender<>FClosingChoice then Exit;
+  FClosingChoice:=nil;
+  if GetTickCount64-FStyleCommitTick<750 then RestoreRibbonEditFocus(PtrInt(Sender));
 end;
 procedure TMainForm.RestoreRibbonEditFocus(Data:PtrInt);
 begin
   if (csDestroying in ComponentState) or not Active or not BodyEditing then Exit;
   if (ActiveControl<>TWinControl(Data)) and (ActiveControl<>FormulaEditor) then Exit;
+  if TComboBox(Data).DroppedDown then Exit;
   if FormulaEditor.CanFocus then FormulaEditor.SetFocus;
 end;
 
@@ -717,7 +805,6 @@ begin
   if FCommandSearchButton<>nil then begin
     FCommandSearchButton.SetBounds(Max(0,Available),3,174,30); FCommandSearchButton.Visible:=True;
   end;
-  RefreshRibbonIcons(QuickAccessBar);
 end;
 
 procedure TMainForm.ConfigureQuickAccess(Sender:TObject);
@@ -731,7 +818,7 @@ begin
     try
       Ini.WriteString('QuickAccess','Order',FQuickOrder.CommaText);
     finally Ini.Free; end;
-    LayoutQuickAccess;
+    LayoutQuickAccess; RefreshRibbonIcons(QuickAccessBar,True);
   finally D.Free; end;
 end;
 procedure TMainForm.SourceGripDown(Sender:TObject; Button:TMouseButton; Shift:TShiftState; X,Y:Integer);

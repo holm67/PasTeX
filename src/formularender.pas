@@ -5,9 +5,13 @@ interface
 uses Classes, SysUtils;
 function FormulaDocument(const Preamble, Formula, Environment: string; DisplayMath, Instrumented:Boolean; Paragraph:Boolean=False):string;
 function ParagraphDocument(const Preamble:string; Blocks:TStrings; ActiveIndex:Integer;
-  const EditedSource:string; Instrumented:Boolean; const BeforeBody:string=''; const AfterBody:string=''):string;
+  const EditedSource:string; Instrumented:Boolean; const BeforeBody:string=''; const AfterBody:string='';
+  const Engine:string='pdflatex'):string;
 implementation
 uses Math, MathModel, ParagraphModel, TeXMacros, TeXEditing, TeXTables, TeXDocumentMetrics, TeXSectioning;
+{ preview.sty unboxes the last line if the preview ends in horizontal mode.
+  End paragraphs first so their final line keeps its TeX glue setting. }
+const FinishParagraph='\ifhmode\par\fi';
 function ParagraphStart(const Source:string; CTeX:Boolean):string;
 var P:Integer; Name:string;
 begin
@@ -19,20 +23,29 @@ begin
     Result:='\parindent=\PasTeXParagraphIndent\relax ';
   { Keep a short last line at the document's column width. This invisible
     vertical rule neither starts a paragraph nor adds vertical space. }
-  Result:=Result+'\hrule width\linewidth height0pt depth0pt\relax ';
+  Result:=Result+'\PasTeXStartIndent=\parindent\hrule width\linewidth height0pt depth0pt\relax ';
 end;
 function PreviewHeader(const Preamble:string; Instrumented:Boolean):string;
-var P:Integer;
+var Header:TTeXHeader;
 begin
-  Result:=TrimRight(Preamble); P:=Length(Result)-Length('\begin{document}')+1;
-  if (P>0) and (Copy(Result,P,MaxInt)='\begin{document}') then Delete(Result,P,MaxInt);
-  if Pos('\documentclass',Result)=0 then Result:='\documentclass{article}'+LineEnding+'\usepackage{amsmath,amssymb}'+LineEnding+Result;
+  Result:=TrimRight(Preamble); Header:=TeXHeader(Result);
+  if Header.BeginAt>0 then Delete(Result,Header.BeginAt,Header.Size-Header.BeginAt+1);
+  if Header.ClassAt=0 then Result:='\documentclass{article}'+LineEnding+'\usepackage{amsmath,amssymb}'+LineEnding+Result;
   Result:=Result+LineEnding+'\usepackage[active,tightpage]{preview}'+LineEnding+
     '\setlength\PreviewBorder{6pt}'+LineEnding+
-    { preview.sty invokes arrayparboxrestore, which resets parindent. Save
-      the document value before entering the preview environment. }
+    { preview.sty resets paragraph settings before boxing each card. }
     '\newlength\PasTeXParagraphIndent'+LineEnding+
-    '\AtBeginDocument{\PasTeXParagraphIndent=\parindent}'+LineEnding;
+    '\newdimen\PasTeXStartIndent'+LineEnding+
+    '\newskip\PasTeXLeftSkip\newskip\PasTeXRightSkip\newskip\PasTeXFinalSkip\newskip\PasTeXListRightSkip'+LineEnding+
+    '\def\PasTeXSaveParagraph{'+
+      '\global\PasTeXLeftSkip=\leftskip\global\PasTeXRightSkip=\rightskip'+
+      '\global\PasTeXFinalSkip=\parfillskip\global\PasTeXListRightSkip=\csname @rightskip\endcsname'+
+      '\global\let\PasTeXParagraphBreak\\'+
+      '\ifdim\parindent=\PasTeXStartIndent\else\global\PasTeXParagraphIndent=\parindent\fi}'+LineEnding+
+    '\def\PasTeXRestoreParagraph{'+
+      '\leftskip=\PasTeXLeftSkip\rightskip=\PasTeXRightSkip'+
+      '\parfillskip=\PasTeXFinalSkip\csname @rightskip\endcsname=\PasTeXListRightSkip'+
+      '\let\\\PasTeXParagraphBreak}'+LineEnding;
   { Paragraph previews place float contents where they occur in the source.
     Real float scheduling cannot run inside preview's boxed paragraph pages. }
   Result:=Result+'\makeatletter'+LineEnding+
@@ -155,7 +168,7 @@ begin
       '\makeatother'+'%'+LineEnding;
 end;
 function ExportParagraphMacros(const Source:string):string;
-var P,A,Depth:Integer; Name,Command:string; Delimiter:Char;
+var P,A,Depth:Integer; Name,Command:string;
   procedure ExportName(const Name:string);
   begin
     Result:=Result+'\ifcsname '+Name+'\endcsname'+
@@ -167,6 +180,7 @@ begin
     if Source[P]='%' then begin while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
     if Source[P]='{' then Inc(Depth) else if Source[P]='}' then Depth:=Max(0,Depth-1);
     if Source[P]<>'\' then begin Inc(P); Continue; end;
+    if SkipTeXLiteral(Source,P) then Continue;
     A:=P;
     if ReadTeXDefinition(Source,P) then begin
       if Depth<>0 then Continue;
@@ -177,13 +191,6 @@ begin
         Command:=ReadTeXGroup(Source,P,'{','}');
         P:=EnvironmentEnd(Source,A,Command);
         if P<=Length(Source) then begin ReadTeXCommand(Source,P); ReadTeXGroup(Source,P,'{','}'); end;
-      end else if (Command='verb') or (Command='Verb') then begin
-        if Copy(Source,P,1)='*' then Inc(P);
-        if P<=Length(Source) then begin
-          Delimiter:=Source[P]; Inc(P);
-          while (P<=Length(Source)) and (Source[P]<>Delimiter) and not (Source[P] in [#10,#13]) do Inc(P);
-          if (P<=Length(Source)) and (Source[P]=Delimiter) then Inc(P);
-        end;
       end;
       Continue;
     end;
@@ -195,23 +202,23 @@ begin
   end;
 end;
 function ParagraphDocument(const Preamble:string; Blocks:TStrings; ActiveIndex:Integer;
-  const EditedSource:string; Instrumented:Boolean; const BeforeBody:string; const AfterBody:string):string;
-var I,N,At:Integer; S,Context,Body,MacroExports:string; Root:TMathNode; Registry:TMacroRegistry;
+  const EditedSource:string; Instrumented:Boolean; const BeforeBody,AfterBody,Engine:string):string;
+var I:Integer; S,Context,Header,MacroExports:string; Root:TMathNode; Registry:TMacroRegistry; Needed:TPackageUses;
     Buffer:TMemoryStream; CTeX:Boolean;
   procedure Append(const Value:string);
   begin if Value<>'' then Buffer.WriteBuffer(Value[1],Length(Value)); end;
 begin
   Registry:=nil; if Instrumented then Registry:=TMacroRegistry.Create;
-  Context:=Preamble+BeforeBody; Buffer:=TMemoryStream.Create; CTeX:=DocumentUsesCTeX(Preamble);
+  Buffer:=TMemoryStream.Create;
   try
-  N:=0;
-  for I:=0 to Blocks.Count-1 do if I=ActiveIndex then Inc(N,Length(EditedSource)) else Inc(N,Length(Blocks[I]));
-  SetLength(Body,N); At:=1;
-  for I:=0 to Blocks.Count-1 do begin
-    if I=ActiveIndex then S:=EditedSource else S:=Blocks[I];
-    if S<>'' then Move(S[1],Body[At],Length(S)); Inc(At,Length(S));
-  end;
-  Append(PreviewHeader(SyncCitationPackages(Preamble,BeforeBody+Body+AfterBody),Instrumented)+'\begin{document}'+LineEnding+BeforeBody+LineEnding);
+  Needed:=ScanPackageUses(BeforeBody)+ScanPackageUses(AfterBody);
+  for I:=0 to Blocks.Count-1 do
+    if I=ActiveIndex then Needed:=Needed+ScanPackageUses(EditedSource)
+    else Needed:=Needed+ScanPackageUses(Blocks[I]);
+  Header:=SyncRequiredPackages(Preamble,Engine,Needed); CTeX:=DocumentUsesCTeX(Header);
+  if Instrumented then Context:=Header+BeforeBody;
+  Append(PreviewHeader(Header,Instrumented)+'\begin{document}'+LineEnding+
+    BeforeBody+LineEnding+'\PasTeXSaveParagraph'+LineEnding);
   for I:=0 to Blocks.Count-1 do
   begin
     if I=ActiveIndex then S:=EditedSource else S:=Blocks[I];
@@ -220,7 +227,7 @@ begin
       Root:=nil;
       try
       try
-        Registry.Load(Context,GetCurrentDir); Root:=ParseParagraph(S,Registry);
+        Registry.Load(Context,GetCurrentDir,Engine); Root:=ParseParagraph(S,Registry);
         if I<>ActiveIndex then S:=InstrumentParagraph(Root);
       except end;
       finally Root.Free; end;
@@ -229,23 +236,27 @@ begin
     if Instrumented then Append('\def\PasTeXBlock{'+IntToStr(I+1)+'}%'+LineEnding);
     { Keep vertical mode until the source starts its own paragraph. A strut
       before a heading enters horizontal mode and breaks titlesec/ctex. }
-    Append('\begin{preview}\PasTeXNotesBegin'+LineEnding+ParagraphStart(S,CTeX)+S+LineEnding+
-      MacroExports+'\PasTeXExportReferences\PasTeXNotesEnd%'+LineEnding+'\end{preview}'+LineEnding);
+    Append('\begin{preview}\PasTeXRestoreParagraph\PasTeXNotesBegin'+LineEnding+ParagraphStart(S,CTeX)+S+LineEnding+
+      MacroExports+'\PasTeXExportReferences'+FinishParagraph+'\PasTeXSaveParagraph\PasTeXNotesEnd%'+LineEnding+'\end{preview}'+LineEnding);
   end;
   Append(AfterBody+LineEnding+'\end{document}'+LineEnding);
   SetLength(Result,Buffer.Size); if Result<>'' then Move(Buffer.Memory^,Result[1],Length(Result));
   finally Buffer.Free; Registry.Free; end;
 end;
 function FormulaDocument(const Preamble,Formula,Environment:string; DisplayMath,Instrumented:Boolean; Paragraph:Boolean):string;
-var OpenMath,CloseMath:string;
+var OpenMath,CloseMath,Setup,Finish:string;
 begin
-  Result:=PreviewHeader(SyncCitationPackages(Preamble,Formula),Instrumented);
+  Result:=PreviewHeader(SyncPackages(Preamble,Formula),Instrumented);
   OpenMath:='$'; CloseMath:='$';
   if Environment<>'' then
   begin OpenMath:='\begin{'+Environment+'}'; CloseMath:='\end{'+Environment+'}'; end
   else if DisplayMath then begin OpenMath:='\['; CloseMath:='\]'; end;
-  if Paragraph then begin OpenMath:=ParagraphStart(Formula,DocumentUsesCTeX(Preamble)); CloseMath:=''; end;
-  Result:=Result+'\begin{document}'+LineEnding+'\begin{preview}\PasTeXNotesBegin'+LineEnding+
-    OpenMath+Formula+CloseMath+LineEnding+'\PasTeXNotesEnd\end{preview}'+LineEnding+'\end{document}'+LineEnding;
+  Setup:=''; Finish:='';
+  if Paragraph then begin
+    Setup:='\PasTeXSaveParagraph'+LineEnding;
+    OpenMath:='\PasTeXRestoreParagraph'+ParagraphStart(Formula,DocumentUsesCTeX(Preamble)); CloseMath:=''; Finish:=FinishParagraph;
+  end;
+  Result:=Result+'\begin{document}'+LineEnding+Setup+'\begin{preview}\PasTeXNotesBegin'+LineEnding+
+    OpenMath+Formula+CloseMath+LineEnding+Finish+'\PasTeXNotesEnd\end{preview}'+LineEnding+'\end{document}'+LineEnding;
 end;
 end.

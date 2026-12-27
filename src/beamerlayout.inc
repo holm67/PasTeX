@@ -22,11 +22,11 @@ begin
     Result:=Draft.DetachContent(Max(1,Width));
   finally Draft.Free; end;
 end;
-function TParagraphDraft.BeamerTitlePage(Node:TMathNode; Width:Integer):TDraftBox;
+function TParagraphDraft.BeamerTitlePage(Width:Integer):TDraftBox;
 var Theme:TBeamerTheme; Name,Value:string; Part:TMathNode; Band,ElementBox:TDraftBox; Top,Gap:Integer; Points:Double;
 begin
   Theme:=PresentationTheme; Result:=TDraftBox.Create; Result.W:=Width; Top:=0;
-  Points:=MeasureEm(FMathBaseSize)/MathFontPoints(0); Gap:=Round(8*Points);
+  Points:=FPointPixels; Gap:=Round(8*Points);
   for Name in TStringArray.Create('title','subtitle','author','institute','date','titlegraphic') do begin
     Value:=Theme.Information(Name); if Value='' then Continue;
     Part:=ParseParagraph('\centering '+Value,Macros);
@@ -172,7 +172,7 @@ var Theme:TBeamerTheme; Settings:TBeamerSettings; Header:TBeamerFrame;
   end;
 begin
   Theme:=PresentationTheme; Result:=TDraftBox.Create; Result.W:=Width; Result.ID:=-1;
-  Points:=MeasureEm(FMathBaseSize)/MathFontPoints(0); Body:=nil;
+  Points:=FPointPixels; Body:=nil;
   for I:=0 to Node.Children.Count-1 do if TMathNode(Node.Children[I]).Kind=mkRow then Body:=TMathNode(Node.Children[I]);
   if Body=nil then begin Result.Free; Exit(BeamerContent(Node,Width)); end;
   if Node.Text='overprint' then begin Overprint; Exit; end;

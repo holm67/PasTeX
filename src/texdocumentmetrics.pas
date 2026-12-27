@@ -2,73 +2,61 @@ unit TeXDocumentMetrics;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
+uses TeXDimensions;
+type
+  TDocumentMeasurements=record
+    PaperWidth,PaperHeight,Left,Top,Width,Height:Double;
+    Lengths:TLengthContext;
+  end;
+  TParskipOptions=record Skip,Fill,Indent:string; end;
+procedure ReadParskipOptions(const Text:string; var Options:TParskipOptions);
+procedure DocumentClassOptions(const Preamble:string; out Options,Name:string);
+function DocumentClassParagraphIndent(const Source:string; TextPoints:Double=0; const Engine:string=''):Double;
+function DocumentMeasurements(const Preamble:string; const Engine:string=''):TDocumentMeasurements;
 function DocumentTextWidth(const Preamble:string):Double;
 function DocumentFontPoints(const Preamble:string):Integer;
+function ClassBaseline(Points:Integer):Double;
+procedure ClassFontUnits(BaseSize:Integer; const Engine:string; out Em,Ex:Double);
 function DocumentPreviewWidth(const Preamble:string; Zoom:Double=1):Integer;
-function DocumentParagraphIndent(const Source:string; TextPoints:Double=0):Double;
 function DocumentUsesCTeX(const Source:string):Boolean;
+function CTeXChineseScheme(const Options:string):Boolean;
 procedure DocumentPaperSize(const Preamble:string; out Width,Height:Double);
 procedure DocumentPageArea(const Preamble:string; out Left,Top,Width,Height:Double);
 procedure DocumentMarginNote(const Source:string; Page:Integer; out Width,Separation,Push:Double; out LeftSide:Boolean);
 procedure DocumentMarginExtent(const Source:string; out Left,Right:Double);
 implementation
-uses Classes, SysUtils, Math, TeXMacros, BeamerModel;
-function Dimension(const Value:string; Em,Paper,Text:Double; out Points:Double):Boolean;
-var S,UnitName:string; P:Integer; Number:Double; Format:TFormatSettings;
+uses SysUtils, Math, TeXMacros, BeamerModel;
+procedure DocumentClassOptions(const Preamble:string; out Options,Name:string);
+var P:Integer;
 begin
-  S:=Trim(Value); P:=1;
-  while (P<=Length(S)) and (S[P] in ['0'..'9','+','-','.']) do Inc(P);
-  if P=1 then Number:=1 else begin
-    Format:=DefaultFormatSettings; Format.DecimalSeparator:='.';
-    if not TryStrToFloat(Copy(S,1,P-1),Number,Format) then Exit(False);
-  end;
-  UnitName:=Trim(Copy(S,P,MaxInt)); Result:=True;
-  case UnitName of
-    'pt':Points:=Number; 'bp':Points:=Number*72.27/72;
-    'in':Points:=Number*72.27; 'cm':Points:=Number*72.27/2.54;
-    'mm':Points:=Number*72.27/25.4; 'pc':Points:=Number*12;
-    'em':Points:=Number*Em; 'ex':Points:=Number*Em*0.431;
-    '\paperwidth':Points:=Number*Paper;
-    '\textwidth','\linewidth','\columnwidth':Points:=Number*Text;
-    else Result:=False;
-  end;
-  Result:=Result and not IsNan(Points) and not IsInfinite(Points) and (Points>0);
-end;
-procedure ClassOptions(const Preamble:string; out Options,Name:string);
-var P:Integer; Cmd:string;
-begin
-  Options:=''; Name:='article'; P:=1;
-  while P<=Length(Preamble) do begin
-    if Preamble[P]='%' then begin while (P<=Length(Preamble)) and (Preamble[P]<>#10) do Inc(P); Continue; end;
-    if Preamble[P]<>'\' then begin Inc(P); Continue; end;
-    Cmd:=ReadTeXCommand(Preamble,P); if Cmd<>'documentclass' then Continue;
-    SkipTeXSpace(Preamble,P); if Copy(Preamble,P,1)='[' then Options:=ReadTeXGroup(Preamble,P,'[',']');
-    Name:=ReadTeXGroup(Preamble,P,'{','}'); Exit;
-  end;
+  Options:=''; Name:='article';
+  P:=TeXHeader(Preamble,True).ClassAt; if P=0 then Exit;
+  Inc(P,Length('\documentclass'));
+  ReadPackageDeclaration(Preamble,P,Options,Name);
 end;
 procedure DocumentMarginNote(const Source:string; Page:Integer; out Width,Separation,Push:Double; out LeftSide:Boolean);
-var Options,Name,Header,Command,Key,Value:string; P,Q:Integer; Paper,Height,Text,Points:Double; TwoSided:Boolean;
+var Options,Name,Header,Command,Key,Value:string; P:Integer; Paper,Height,Text,Points:Double; TwoSided:Boolean; PageInfo:TDocumentMeasurements;
 begin
-  ClassOptions(Source,Options,Name); Header:='\documentclass['+Options+']{'+Name+'}';
-  DocumentPaperSize(Header,Paper,Height); Text:=DocumentTextWidth(Header);
+  DocumentClassOptions(Source,Options,Name); Header:='\documentclass['+Options+']{'+Name+'}';
+  PageInfo:=DocumentMeasurements(Header); Paper:=PageInfo.PaperWidth; Height:=PageInfo.PaperHeight; Text:=PageInfo.Lengths.Values[lmTextWidth]/ScaledPointsPerPoint;
   TwoSided:=(Pos('twoside',Options)>0) or ((Pos('book',Name)>0) and (Pos('oneside',Options)=0));
-  Separation:=11; if Pos('twocolumn',Options)>0 then Separation:=10; Push:=5;
+  Separation:=10;
+  if not TeXListContains(Options,'twocolumn') then begin
+    if Pos('book',Name)>0 then Separation:=7 else if DocumentFontPoints(Header)=10 then Separation:=11;
+  end;
+  Push:=5; if TeXListContains(Options,'12pt') then Push:=7;
   if TwoSided then Width:=0.6*(Paper-Text)-Separation-0.4*72.27
   else Width:=0.5*(Paper-Text)-Separation-0.8*72.27;
   Width:=Max(1,Trunc(Min(2*72.27,Width))); LeftSide:=TwoSided and not Odd(Max(1,Page)); P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) then begin P:=Q; Continue; end;
-    Command:=ReadTeXCommand(Source,P);
+  while NextTeXCommand(Source,P,Command) do begin
     if Command='reversemarginpar' then LeftSide:=not (TwoSided and not Odd(Max(1,Page)))
     else if Command='normalmarginpar' then LeftSide:=TwoSided and not Odd(Max(1,Page))
     else if (Command='setlength') or (Command='addtolength') then begin
       SkipTeXSpace(Source,P); if Copy(Source,P,1)='{' then Key:=ReadTeXGroup(Source,P,'{','}') else Key:='\'+ReadTeXCommand(Source,P);
       Value:=ReadTeXGroup(Source,P,'{','}');
-      if not Dimension(Value,DocumentFontPoints(Source),Paper,Text,Points) then begin
-        if Trim(Value)<>'0pt' then Continue; Points:=0;
-      end;
+      PageInfo.Lengths.Put(lmMarginWidth,Width); PageInfo.Lengths.Put(lmMarginSep,Separation);
+      PageInfo.Lengths.Put(lmMarginPush,Push);
+      if not TryTeXLength(Value,PageInfo.Lengths,Points) then Continue;
       case Key of
         '\marginparwidth':if Command='setlength' then Width:=Points else Width:=Width+Points;
         '\marginparsep':if Command='setlength' then Separation:=Points else Separation:=Separation+Points;
@@ -78,28 +66,24 @@ begin
   end;
   Width:=EnsureRange(Width,1,Paper); Separation:=EnsureRange(Separation,0,Paper); Push:=EnsureRange(Push,0,Height);
 end;
+function ClassFontPoints(const Options:string):Integer;
+begin
+  if TeXListContains(Options,'12pt') then Exit(12);
+  if TeXListContains(Options,'11pt') then Exit(11);
+  Result:=10;
+end;
 function DocumentFontPoints(const Preamble:string):Integer;
-var Options,Name:string; Items:TStringList; Slides:TBeamerSettings;
+var Options,Name:string; Slides:TBeamerSettings;
 begin
   Slides:=BeamerSettings(Preamble); if Slides.Enabled then Exit(Slides.FontPoints);
-  Result:=10; ClassOptions(Preamble,Options,Name); Items:=TStringList.Create;
-  try
-    Items.Delimiter:=','; Items.StrictDelimiter:=True; Items.DelimitedText:=Options;
-    for Name in Items do begin
-      if Trim(Name)='11pt' then Result:=11;
-      if Trim(Name)='12pt' then Result:=12;
-    end;
-  finally Items.Free; end;
+  DocumentClassOptions(Preamble,Options,Name); Result:=ClassFontPoints(Options);
 end;
 procedure DocumentMarginExtent(const Source:string; out Left,Right:Double);
 var P,Q,I:Integer; Name,Value,Optional,Header:string; Width,Separation,Push:Double; Side:Boolean;
 begin
   Left:=0; Right:=0; P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-    Name:=ReadTeXCommand(Source,P); if Name<>'marginpar' then Continue;
+  while NextTeXCommand(Source,P,Name,@Q) do begin
+    if Name<>'marginpar' then Continue;
     Optional:=ReadTeXGroup(Source,P,'[',']'); Value:=ReadTeXGroup(Source,P,'{','}');
     if (Trim(Value)='') and (Trim(Optional)='') then Continue;
     Header:=Copy(Source,1,Q-1);
@@ -109,212 +93,299 @@ begin
     end;
   end;
 end;
-function DocumentParagraphIndent(const Source:string; TextPoints:Double):Double;
-var P,Q,A,BaseSize:Integer; Command,Target,Value,Options,ClassName,UnitToken:string; Size,Number,Points:Double; F:TFormatSettings;
-  procedure SetIndent(const Text:string; Add:Boolean=False);
-  var I:Integer; S:string;
-  begin
-    S:=Trim(Text); I:=1; while (I<=Length(S)) and (S[I] in ['0'..'9','+','-','.']) do Inc(I);
-    if I=1 then Number:=1 else if not TryStrToFloat(Copy(S,1,I-1),Number,F) then Exit;
-    UnitToken:=Trim(Copy(S,I,MaxInt)); Points:=0;
-    case UnitToken of
-      'pt':Points:=Number; 'bp':Points:=Number*72.27/72; 'pc':Points:=Number*12;
-      'mm':Points:=Number*72.27/25.4; 'cm':Points:=Number*72.27/2.54; 'in':Points:=Number*72.27;
-      'em','\ccwd':Points:=Number*Size; 'ex':Points:=Number*Size*0.431;
-      else Exit;
-    end;
-    if not IsNan(Points) and not IsInfinite(Points) and (Abs(Points)<=500) then
-      if Add then Result:=Result+Points else Result:=Points;
-  end;
+procedure ReadParskipOptions(const Text:string; var Options:TParskipOptions);
+var P:Integer; Key,Value:string; HasValue:Boolean;
 begin
-  BaseSize:=DocumentFontPoints(Source); Size:=TextPoints; if Size<=0 then Size:=BaseSize;
-  Result:=15; if BaseSize=11 then Result:=17 else if BaseSize=12 then Result:=18;
-  F:=DefaultFormatSettings; F.DecimalSeparator:='.'; ClassOptions(Source,Options,ClassName);
-  if Pos('ctex',ClassName)=1 then Result:=2*Size;
-  if (ClassName='beamer') or (ClassName='ctexbeamer') then Result:=0;
   P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-    Command:=ReadTeXCommand(Source,P);
-    if (Command='usepackage') or (Command='RequirePackage') then begin
-      ReadTeXGroup(Source,P,'[',']'); Value:=StringReplace(ReadTeXGroup(Source,P,'{','}'),' ','',[rfReplaceAll]);
-      if (ClassName<>'beamer') and (ClassName<>'ctexbeamer') and
-        (Pos(',ctex,',','+Value+',')>0) then Result:=2*Size;
-      if Pos(',parskip,',','+Value+',')>0 then Result:=0;
-    end else if (Command='setlength') or (Command='addtolength') then begin
-      SkipTeXSpace(Source,P); Target:='';
-      if Copy(Source,P,1)='{' then Target:=ReadTeXGroup(Source,P,'{','}')
-      else if Copy(Source,P,1)='\' then Target:='\'+ReadTeXCommand(Source,P);
-      Value:=ReadTeXGroup(Source,P,'{','}');
-      if Target='\parindent' then SetIndent(Value,Command='addtolength');
-    end else if Command='parindent' then begin
-      SkipTeXSpace(Source,P); if Copy(Source,P,1)='=' then Inc(P); SkipTeXSpace(Source,P); A:=P;
-      while (P<=Length(Source)) and not (Source[P] in [' ',#9,#10,#13,'\','{','}','%']) do Inc(P);
-      SetIndent(Copy(Source,A,P-A));
+  while P<=Length(Text) do begin
+    HasValue:=SplitTeXOption(NextTeXListItem(Text,P),Key,Value);
+    case Key of
+      'skip':Options.Skip:=Value;
+      'parfill':begin Options.Fill:=Value; if not HasValue then Options.Fill:='30pt'; end;
+      'indent':begin Options.Indent:=Value; if not HasValue then Options.Indent:='\parindent'; end;
+    end;
+  end;
+end;
+function ClassBaseline(Points:Integer):Double;
+begin
+  case Points of
+    11:Result:=13.6;
+    12:Result:=14.5;
+  else if Points>0 then Result:=Points*1.2 else Result:=12; end;
+end;
+procedure ClassFontUnits(BaseSize:Integer; const Engine:string; out Em,Ex:Double);
+const
+  { Computer Modern \fontdimen6 and \fontdimen5 in scaled points.
+    The 11pt class uses cmr10 at 10.95pt. Unicode engines use Latin Modern. }
+  RomanEm:array[10..12] of Integer=(655361,717621,770040);
+  RomanEx:array[10..12] of Integer=(282168,308974,338603);
+begin
+  if (Engine='xelatex') or (Engine='lualatex') then begin
+    Em:=BaseSize; if BaseSize=11 then Em:=10.95;
+    Ex:=Em*0.431;
+  end else begin
+    Em:=RomanEm[BaseSize]/ScaledPointsPerPoint; Ex:=RomanEx[BaseSize]/ScaledPointsPerPoint;
+  end;
+end;
+function ClassIndent(BaseSize:Integer; Em:Double; TwoColumns:Boolean):Double;
+begin
+  if TwoColumns then Exit(Em);
+  case BaseSize of
+    11:Result:=17;
+    12:Result:=1.5*Em;
+    else Result:=15;
+  end;
+end;
+function DocumentClassParagraphIndent(const Source:string; TextPoints:Double; const Engine:string):Double;
+var BaseSize:Integer; Options,ClassName:string; Em,Ex:Double;
+begin
+  DocumentClassOptions(Source,Options,ClassName);
+  if (ClassName='beamer') or (ClassName='ctexbeamer') then Exit(0);
+  BaseSize:=ClassFontPoints(Options); ClassFontUnits(BaseSize,Engine,Em,Ex);
+  if (TextPoints>0) and (Abs(TextPoints-BaseSize)>0.1) then Em:=TextPoints;
+  Result:=ClassIndent(BaseSize,Em,TeXListContains(Options,'twocolumn'));
+end;
+function CTeXChineseScheme(const Options:string):Boolean;
+var P:Integer; Key,Value:string;
+begin
+  Result:=True; P:=1;
+  while P<=Length(Options) do begin
+    SplitTeXOption(NextTeXListItem(Options,P),Key,Value);
+    case Key of
+      'nocap':Result:=False;
+      'scheme':Result:=Value<>'plain';
     end;
   end;
 end;
 function DocumentUsesCTeX(const Source:string):Boolean;
-var P,Q:Integer; Command,Value:string;
+var P:Integer; Item:TTeXPreambleItem;
 begin
-  Result:=False; P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-    Command:=ReadTeXCommand(Source,P);
-    if (Command='documentclass') or (Command='usepackage') or (Command='RequirePackage') then begin
-      ReadTeXGroup(Source,P,'[',']'); Value:=StringReplace(ReadTeXGroup(Source,P,'{','}'),' ','',[rfReplaceAll]);
-      if (Pos('ctex',Value)=1) or (Pos(',ctex,',','+Value+',')>0) then Exit(True);
+  Result:=False; if Pos('ctex',Source)=0 then Exit;
+  P:=1;
+  while NextPreambleItem(Source,P,Item) do
+    if Item.Name='begin' then Break
+    else if Item.Name='documentclass' then begin
+      if Pos('ctex',Trim(StripTeXComments(Item.Argument)))=1 then Exit(True);
+    end else if IsPackageCommand(Item.Name) and TeXListContains(StripTeXComments(Item.Argument),'ctex') then Exit(True);
+end;
+type
+  TAxisLayout=record
+    First,Last,Body,Scale,Ratio:Double;
+    HasRatio:Boolean;
+  end;
+
+procedure ResolveAxis(const Axis:TAxisLayout; Paper:Double; out Margin,Body:Double);
+var Other:Double;
+begin
+  Margin:=Axis.First; Other:=Axis.Last; Body:=Axis.Body;
+  if (Margin>=0) and (Other>=0) then begin Body:=Paper-Margin-Other; Exit; end;
+  if Body<=0 then begin
+    Body:=Paper*Axis.Scale;
+    if Margin>=0 then begin
+      if Axis.HasRatio then Other:=Margin*(1-Axis.Ratio)/Axis.Ratio
+      else Other:=(Paper-Body)*(1-Axis.Ratio);
+      Body:=Paper-Margin-Other;
+    end else if Other>=0 then begin
+      if Axis.HasRatio then Margin:=Other*Axis.Ratio/(1-Axis.Ratio)
+      else Margin:=(Paper-Body)*Axis.Ratio;
+      Body:=Paper-Margin-Other;
     end;
   end;
+  if Margin<0 then begin
+    if Other>=0 then Margin:=Paper-Body-Other else Margin:=(Paper-Body)*Axis.Ratio;
+  end;
 end;
-function DocumentDimensions(const Preamble:string; out PaperWidth,PageHeight:Double):Double;
-var Options,Name,Cmd,Value,Target:string; P,Q,FontPoints:Integer;
-    Paper,PaperHeight,LeftMargin,RightMargin,ExplicitWidth,V:Double;
-    TwoColumns,GeometryLoaded:Boolean; Items:TStringList; Slides:TBeamerSettings;
+
+function DocumentMeasurements(const Preamble:string; const Engine:string):TDocumentMeasurements;
+const Inch=4736286/65536;
+      DefaultAxis:TAxisLayout=(First:-1;Last:-1;Body:-1;Scale:0.7;Ratio:0.4;HasRatio:False);
+var Options,Name,Cmd,Value,Target:string; P,FontPoints:Integer;
+    HeadHeight,HeadSep,FootSkip,Binding,Baseline,ColumnSep,V:Double;
+    TwoColumns,TwoSided,Book,Landscape,IncludeHead,IncludeFoot:Boolean;
+    H,Y:TAxisLayout; Slides:TBeamerSettings; Em,Ex:Double;
+    C:TLengthContext;
   procedure PaperOption(const Option:string);
   begin
-    case Trim(Option) of
-      'letterpaper':begin Paper:=8.5*72.27; PaperHeight:=11*72.27; end;
-      'a4paper':begin Paper:=210*72.27/25.4; PaperHeight:=297*72.27/25.4; end;
-      'a5paper':begin Paper:=148*72.27/25.4; PaperHeight:=210*72.27/25.4; end;
-      'b5paper':begin Paper:=176*72.27/25.4; PaperHeight:=250*72.27/25.4; end;
-      'legalpaper':begin Paper:=8.5*72.27; PaperHeight:=14*72.27; end;
-      'executivepaper':begin Paper:=7.25*72.27; PaperHeight:=10.5*72.27; end;
+    case Option of
+      'letterpaper','letter':begin Result.PaperWidth:=8.5*72.27; Result.PaperHeight:=52099153/65536; end;
+      'a3paper','a3':begin Result.PaperWidth:=297*72.27/25.4; Result.PaperHeight:=420*72.27/25.4; end;
+      'a4paper','a4':begin Result.PaperWidth:=210*72.27/25.4; Result.PaperHeight:=297*72.27/25.4; end;
+      'a5paper','a5':begin Result.PaperWidth:=148*72.27/25.4; Result.PaperHeight:=210*72.27/25.4; end;
+      'b5paper','b5':begin Result.PaperWidth:=176*72.27/25.4; Result.PaperHeight:=250*72.27/25.4; end;
+      'legalpaper','legal':begin Result.PaperWidth:=8.5*72.27; Result.PaperHeight:=14*72.27; end;
+      'executivepaper','executive':begin Result.PaperWidth:=7.25*72.27; Result.PaperHeight:=10.5*72.27; end;
       'twocolumn':TwoColumns:=True;
       'onecolumn':TwoColumns:=False;
+      'twoside':TwoSided:=True;
+      'oneside':TwoSided:=False;
+      'landscape':Landscape:=True;
+      'portrait':Landscape:=False;
     end;
   end;
-  procedure GeometryOptions(const Options:string);
-  var Parts:TStringList; Part,Key,Val:string; K,Start,Depth:Integer;
+  procedure OrientPaper;
+  var Temp:Double;
   begin
-    GeometryLoaded:=True; Parts:=TStringList.Create; Start:=1; Depth:=0;
-    try
-      for K:=1 to Length(Options)+1 do begin
-        if K<=Length(Options) then begin if Options[K]='{' then Inc(Depth); if Options[K]='}' then Dec(Depth); end;
-        if (K>Length(Options)) or ((Options[K]=',') and (Depth=0)) then begin Parts.Add(Trim(Copy(Options,Start,K-Start))); Start:=K+1; end;
-      end;
-      for Part in Parts do begin
-        PaperOption(Part); K:=Pos('=',Part); if K=0 then Continue;
-        Key:=Trim(Copy(Part,1,K-1)); Val:=Trim(Copy(Part,K+1,MaxInt));
-        if not Dimension(Val,FontPoints,Paper,Result,V) then Continue;
-        case Key of
-          'paperwidth':Paper:=V;
-          'paperheight':PaperHeight:=V;
-          'textwidth','width':ExplicitWidth:=V;
-          'margin','hmargin':begin LeftMargin:=V; RightMargin:=V; end;
-          'left','lmargin','inner':LeftMargin:=V;
-          'right','rmargin','outer':RightMargin:=V;
+    if Landscape=(Result.PaperWidth>Result.PaperHeight) then Exit;
+    Temp:=Result.PaperWidth; Result.PaperWidth:=Result.PaperHeight; Result.PaperHeight:=Temp;
+  end;
+  procedure UpdateLengths;
+  begin
+    C.SetWidth(Result.Width); C.Put(lmTextHeight,Result.Height);
+    C.Put(lmPaperWidth,Result.PaperWidth); C.Put(lmPaperHeight,Result.PaperHeight);
+    C.Put(lmColumnSep,ColumnSep); C.Put(lmBaseline,Baseline); C.Put(lmTopSkip,FontPoints);
+  end;
+  procedure SetRatio(var Axis:TAxisLayout; const Text:string);
+  var K,A,B:Integer;
+  begin
+    K:=Pos(':',Text);
+    if (K>1) and TryStrToInt(Copy(Text,1,K-1),A) and TryStrToInt(Copy(Text,K+1,MaxInt),B)
+       and (A>0) and (B>0) then begin Axis.Ratio:=A/(Int64(A)+B); Axis.HasRatio:=True; end;
+  end;
+  procedure Geometry(const Text:string);
+  var K,J,E:Integer; Key,A,B:string; X1,X2:Double; Enabled:Boolean;
+  begin
+    K:=1;
+    while K<=Length(Text) do begin
+      SplitTeXOption(NextTeXListItem(Text,K),Key,A);
+      Enabled:=A<>'false';
+      case Key of
+        'paper','papername':PaperOption(A);
+        'landscape':Landscape:=Enabled;
+        'includehead':IncludeHead:=Enabled;
+        'includefoot':IncludeFoot:=Enabled;
+        'includeheadfoot':begin IncludeHead:=Enabled; IncludeFoot:=Enabled; end;
+        'centering','hcentering','vcentering':begin
+          if Key<>'vcentering' then SetRatio(H,'1:1');
+          if Key<>'hcentering' then SetRatio(Y,'1:1');
         end;
+        else if A='' then PaperOption(Key);
       end;
-    finally Parts.Free; end;
+      if A='' then Continue;
+      J:=TopLevelDelimiter(A,',');
+      if J>0 then begin B:=Trim(Copy(A,J+1,MaxInt)); A:=Trim(Copy(A,1,J-1)); end else B:=A;
+      if (Key='marginratio') or (Key='ratio') or (Key='hmarginratio') then SetRatio(H,A);
+      if (Key='marginratio') or (Key='ratio') or (Key='vmarginratio') then SetRatio(Y,B);
+      if (Key='scale') or (Key='hscale') or (Key='vscale') then begin
+        Val(A,X1,E); if (E=0) and (X1>0) and (X1<=1) and (Key<>'vscale') then H.Scale:=X1;
+        Val(B,X2,E); if (E=0) and (X2>0) and (X2<=1) and (Key<>'hscale') then Y.Scale:=X2;
+        Continue;
+      end;
+      if not TryTeXLength(A,C,X1) or (X1<0) then Continue;
+      X2:=X1; if J>0 then X2:=TeXLength(B,C,X1);
+      case Key of
+        'paperwidth':if X1>0 then Result.PaperWidth:=X1;
+        'paperheight':if X1>0 then Result.PaperHeight:=X1;
+        'papersize':if (X1>0) and (X2>0) then begin Result.PaperWidth:=X1; Result.PaperHeight:=X2; end;
+        'textwidth','width':H.Body:=X1;
+        'textheight','height':Y.Body:=X1;
+        'total','body','text':begin H.Body:=X1; if J>0 then Y.Body:=X2; end;
+        'margin':begin H.First:=X1; H.Last:=X1; Y.First:=X2; Y.Last:=X2; end;
+        'hmargin':begin H.First:=X1; H.Last:=X2; end;
+        'vmargin':begin Y.First:=X1; Y.Last:=X2; end;
+        'left','lmargin','inner':H.First:=X1;
+        'right','rmargin','outer':H.Last:=X1;
+        'top','tmargin':Y.First:=X1;
+        'bottom','bmargin':Y.Last:=X1;
+        'bindingoffset':Binding:=X1;
+        'headheight','head':HeadHeight:=X1;
+        'headsep':HeadSep:=X1;
+        'footskip','foot':FootSkip:=X1;
+        'columnsep':ColumnSep:=X1;
+      end;
+    end;
+    OrientPaper;
+    ResolveAxis(H,Result.PaperWidth-Binding,Result.Left,Result.Width);
+    Result.Left:=Result.Left+Binding;
+    ResolveAxis(Y,Result.PaperHeight,Result.Top,Result.Height);
+    if IncludeHead then begin
+      Result.Top:=Result.Top+HeadHeight+HeadSep; Result.Height:=Result.Height-HeadHeight-HeadSep;
+    end;
+    if IncludeFoot then Result.Height:=Result.Height-FootSkip;
+    UpdateLengths;
+  end;
+  procedure AssignLength(var Target:Double);
+  begin
+    if Cmd='addtolength' then Target:=Target+V else Target:=V;
   end;
 begin
+  Result:=Default(TDocumentMeasurements);
   Slides:=BeamerSettings(Preamble);
   if Slides.Enabled then begin
-    PaperWidth:=Slides.PaperWidth; PageHeight:=Slides.PaperHeight;
-    Exit(Max(1,PaperWidth-Slides.LeftMargin-Slides.RightMargin));
+    Result.PaperWidth:=Slides.PaperWidth; Result.PaperHeight:=Slides.PaperHeight;
+    Result.Left:=Slides.LeftMargin; Result.Width:=Max(1,Slides.PaperWidth-Slides.LeftMargin-Slides.RightMargin);
+    Result.Height:=Slides.PaperHeight; FontPoints:=Slides.FontPoints; Baseline:=1.2*FontPoints;
+    C:=FontLengths(FontPoints); C.Put(lmParIndent,0); C.Put(lmParSkip,0);
+    ColumnSep:=10; UpdateLengths; Result.Lengths:=C; Exit;
   end;
-  Paper:=8.5*72.27; PaperHeight:=11*72.27; LeftMargin:=-1; RightMargin:=-1; ExplicitWidth:=-1;
-  TwoColumns:=False; GeometryLoaded:=False; FontPoints:=DocumentFontPoints(Preamble);
-  ClassOptions(Preamble,Options,Name); Items:=TStringList.Create;
-  try
-    if Pos('ctex',Name)=1 then PaperOption('a4paper');
-    Items.Delimiter:=','; Items.StrictDelimiter:=True; Items.DelimitedText:=Options;
-    for Value in Items do PaperOption(Value);
-    if Items.IndexOf('landscape')>=0 then begin V:=Paper; Paper:=PaperHeight; PaperHeight:=V; end;
-    Result:=345; if FontPoints=11 then Result:=360 else if FontPoints=12 then Result:=390;
-    if TwoColumns then Result:=Paper-2*72.27 else Result:=Min(Result,Paper-2*72.27);
-    P:=1;
-    while P<=Length(Preamble) do begin
-      if Preamble[P]='%' then begin while (P<=Length(Preamble)) and (Preamble[P]<>#10) do Inc(P); Continue; end;
-      if Preamble[P]<>'\' then begin Inc(P); Continue; end;
-      Cmd:=ReadTeXCommand(Preamble,P);
-      if (Cmd='usepackage') or (Cmd='RequirePackage') then begin
-        Options:=''; SkipTeXSpace(Preamble,P); if Copy(Preamble,P,1)='[' then Options:=ReadTeXGroup(Preamble,P,'[',']');
-        Value:=ReadTeXGroup(Preamble,P,'{','}'); Items.DelimitedText:=Value;
-        if Items.IndexOf('geometry')>=0 then GeometryOptions(Options);
-      end else if Cmd='geometry' then GeometryOptions(ReadTeXGroup(Preamble,P,'{','}'))
-      else if Cmd='setlength' then begin
-        Target:=ReadTeXGroup(Preamble,P,'{','}');
-        if Target='' then begin Q:=P; SkipTeXSpace(Preamble,Q); Target:='\'+ReadTeXCommand(Preamble,Q); P:=Q; end;
+  DocumentClassOptions(Preamble,Options,Name); FontPoints:=ClassFontPoints(Options);
+  Book:=(Name='book') or (Name='ctexbook'); TwoSided:=Book; TwoColumns:=False;
+  IncludeHead:=False; IncludeFoot:=False; Landscape:=False; Binding:=0; ColumnSep:=10;
+  if Pos('ctex',Name)=1 then PaperOption('a4paper') else PaperOption('letterpaper');
+  P:=1; while P<=Length(Options) do PaperOption(NextTeXListItem(Options,P));
+  OrientPaper; H:=DefaultAxis; Y:=DefaultAxis; if not TwoSided then H.Ratio:=0.5;
+  HeadHeight:=12; HeadSep:=25; FootSkip:=30;
+  if Book then begin
+    if FontPoints=10 then HeadSep:=0.25*Inch else HeadSep:=0.275*Inch;
+    if FontPoints=10 then FootSkip:=0.35*Inch else if FontPoints=11 then FootSkip:=0.38*Inch;
+  end;
+  Baseline:=ClassBaseline(FontPoints);
+  case FontPoints of
+    11:Result.Width:=360;
+    12:Result.Width:=390;
+  else Result.Width:=345; end;
+  if TwoColumns then Result.Width:=2*Result.Width;
+  Result.Width:=Trunc(Min(Result.Width,Result.PaperWidth-2*Inch));
+  Result.Height:=Trunc((Result.PaperHeight-3.5*Inch)/Baseline)*Baseline+FontPoints;
+  Result.Left:=Inch+Trunc((Result.PaperWidth-Result.Width)*H.Ratio-Inch);
+  Result.Top:=Inch+HeadHeight+HeadSep+Trunc((Result.PaperHeight-2*Inch-HeadHeight-HeadSep-Result.Height-FootSkip)/2);
+  ClassFontUnits(FontPoints,Engine,Em,Ex);
+  C:=FontLengths(Em); C.BaseSize:=FontPoints; C.Put(lmEx,Ex); C.Put(lmParSkip,0);
+  C.Put(lmParIndent,ClassIndent(FontPoints,Em,TwoColumns)); UpdateLengths;
+  P:=1;
+  while NextTeXCommand(Preamble,P,Cmd) do begin
+    case Cmd of
+      'begin':if ReadTeXGroup(Preamble,P,'{','}')='document' then Break;
+      'usepackage','RequirePackage':begin
+        Options:=ReadTeXGroup(Preamble,P,'[',']');
+        if TeXListContains(ReadTeXGroup(Preamble,P,'{','}'),'geometry') then Geometry(Options);
+      end;
+      'geometry':Geometry(ReadTeXGroup(Preamble,P,'{','}'));
+      'setlength','addtolength':begin
+        SkipTeXSpace(Preamble,P);
+        if Copy(Preamble,P,1)='{' then Target:=Trim(ReadTeXGroup(Preamble,P,'{','}'))
+        else Target:='\'+ReadTeXCommand(Preamble,P);
         Value:=ReadTeXGroup(Preamble,P,'{','}');
-        if (Target='\textwidth') and Dimension(Value,FontPoints,Paper,Result,V) then ExplicitWidth:=V;
+        if not TryTeXLength(Value,C,V) then Continue;
+        case Target of
+          '\textwidth':AssignLength(Result.Width);
+          '\textheight':AssignLength(Result.Height);
+          '\columnsep':AssignLength(ColumnSep);
+          '\paperwidth':AssignLength(Result.PaperWidth);
+          '\paperheight':AssignLength(Result.PaperHeight);
+        end;
+        UpdateLengths;
       end;
     end;
-    if GeometryLoaded then begin
-      if (LeftMargin<0) and (RightMargin<0) then Result:=Paper*0.7
-      else if LeftMargin<0 then Result:=Paper-2*RightMargin
-      else if RightMargin<0 then Result:=Paper-2*LeftMargin
-      else Result:=Paper-LeftMargin-RightMargin;
-    end;
-    if ExplicitWidth>0 then Result:=ExplicitWidth;
-    if TwoColumns then Result:=(Result-10)/2;
-    Result:=EnsureRange(Result,20,4000);
-    PaperWidth:=Paper; PageHeight:=PaperHeight;
-  finally Items.Free; end;
+  end;
+  Result.PaperWidth:=EnsureRange(Result.PaperWidth,36,16383); Result.PaperHeight:=EnsureRange(Result.PaperHeight,36,16383);
+  Result.Width:=EnsureRange(Result.Width,20,4000); Result.Height:=EnsureRange(Result.Height,36,Result.PaperHeight);
+  Result.Left:=EnsureRange(Result.Left,0,Result.PaperWidth); Result.Top:=EnsureRange(Result.Top,0,Result.PaperHeight);
+  UpdateLengths;
+  if TwoColumns then begin
+    Result.Width:=Max(20,(Result.Width-ColumnSep)/2); C.Put(lmColumnWidth,Result.Width); C.Put(lmLineWidth,Result.Width);
+  end;
+  Result.Lengths:=C;
 end;
 function DocumentTextWidth(const Preamble:string):Double;
-var Width,Height:Double;
-begin Result:=DocumentDimensions(Preamble,Width,Height); end;
+begin Result:=DocumentMeasurements(Preamble).Width; end;
 procedure DocumentPaperSize(const Preamble:string; out Width,Height:Double);
-begin DocumentDimensions(Preamble,Width,Height); end;
+var Page:TDocumentMeasurements;
+begin Page:=DocumentMeasurements(Preamble); Width:=Page.PaperWidth; Height:=Page.PaperHeight; end;
 procedure DocumentPageArea(const Preamble:string; out Left,Top,Width,Height:Double);
-var Paper,PaperHeight,Bottom,V,Baseline:Double; P,Q:Integer; Command,Options,Packages,Key,Value,Target:string; Parts:TStringList; Geometry:Boolean; Slides:TBeamerSettings;
-  procedure ApplyOptions(const Text:string);
-  var Part:string; K:Integer;
-  begin
-    if not Geometry then begin Top:=-1; Bottom:=-1; end;
-    Geometry:=True; Parts.DelimitedText:=Text;
-    for Part in Parts do begin
-      K:=Pos('=',Part); if K=0 then Continue; Key:=Trim(Copy(Part,1,K-1)); Value:=Trim(Copy(Part,K+1,MaxInt));
-      if not Dimension(Value,DocumentFontPoints(Preamble),PaperHeight,Height,V) then Continue;
-      case Key of
-        'margin','vmargin':begin Top:=V; Bottom:=V; end;
-        'top','tmargin':Top:=V;
-        'bottom','bmargin':Bottom:=V;
-        'left','lmargin','inner':Left:=V;
-        'textheight','height':begin Height:=V; Bottom:=-2; end;
-      end;
-    end;
-  end;
+var Page:TDocumentMeasurements;
 begin
-  Slides:=BeamerSettings(Preamble);
-  if Slides.Enabled then begin
-    Left:=Slides.LeftMargin; Top:=0; Width:=Max(1,Slides.PaperWidth-Left-Slides.RightMargin);
-    Height:=Slides.PaperHeight; Exit;
-  end;
-  DocumentPaperSize(Preamble,Paper,PaperHeight); Width:=DocumentTextWidth(Preamble); Left:=(Paper-Width)/2;
-  Baseline:=12; if DocumentFontPoints(Preamble)=11 then Baseline:=13.6 else if DocumentFontPoints(Preamble)=12 then Baseline:=14.5;
-  Height:=Trunc((PaperHeight-3.5*72.27)/Baseline)*Baseline+DocumentFontPoints(Preamble);
-  Top:=(PaperHeight-Height-30)/2; Bottom:=-1; Geometry:=False;
-  Parts:=TStringList.Create; Parts.Delimiter:=','; Parts.StrictDelimiter:=True; P:=1;
-  try
-    while P<=Length(Preamble) do begin
-      if Preamble[P]='%' then begin while (P<=Length(Preamble)) and (Preamble[P]<>#10) do Inc(P); Continue; end;
-      if Preamble[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Preamble,Q) then begin P:=Q; Continue; end;
-      Command:=ReadTeXCommand(Preamble,P);
-      if (Command='usepackage') or (Command='RequirePackage') then begin
-        Options:=ReadTeXGroup(Preamble,P,'[',']'); Packages:=ReadTeXGroup(Preamble,P,'{','}');
-        if Pos(',geometry,',','+StringReplace(Packages,' ','',[rfReplaceAll])+',')>0 then ApplyOptions(Options);
-      end else if Command='geometry' then ApplyOptions(ReadTeXGroup(Preamble,P,'{','}'))
-      else if Command='setlength' then begin
-        Target:=ReadTeXGroup(Preamble,P,'{','}'); Value:=ReadTeXGroup(Preamble,P,'{','}');
-        if (Target='\textheight') and Dimension(Value,DocumentFontPoints(Preamble),PaperHeight,Height,V) then begin Height:=V; Bottom:=-2; end;
-      end;
-    end;
-    if Geometry and (Bottom<>-2) then begin
-      if (Top<0) and (Bottom<0) then begin Top:=PaperHeight*0.12; Bottom:=PaperHeight*0.18; end
-      else if Top<0 then Top:=Bottom else if Bottom<0 then Bottom:=Top;
-      Height:=PaperHeight-Top-Bottom;
-    end;
-    if Top<0 then Top:=(PaperHeight-Height)/2;
-    Height:=EnsureRange(Height,36,PaperHeight-24); Top:=EnsureRange(Top,0,PaperHeight-Height);
-  finally Parts.Free; end;
+  Page:=DocumentMeasurements(Preamble);
+  Left:=Page.Left; Top:=Page.Top; Width:=Page.Width; Height:=Page.Height;
 end;
 function DocumentPreviewWidth(const Preamble:string; Zoom:Double):Integer;
 var Slides:TBeamerSettings;

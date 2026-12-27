@@ -3,68 +3,116 @@
 \usepackage[T1]{fontenc}
 \usepackage{lmodern,booktabs,hyperref}
 \usepackage[margin=1in]{geometry}
+\setlength{\emergencystretch}{1em}
 \title{PasTeX Developer Reference}
 \author{PasTeX contributors}
-\date{}
+\date{Version 0.10.0-rc.4 (release candidate)}
 \begin{document}
 \maketitle
+\tableofcontents
 
-\section{Build}
-Install Lazarus with LCL and SynEdit and its matching Free Pascal compiler.
-Linux builds support Qt6, Qt5, GTK2 and GTK3. Qt requires the corresponding
-QtPas bridge. Select a widget set and build mode as follows.
+\section{Build the core}
+Install Lazarus with its matching Free Pascal compiler, LCL and SynEdit.
+Native editing uses bundled fonts and metrics. FreeType and HarfBuzz add
+outline rendering and OpenType shaping. Widget fonts provide a fallback.
+Compiled preview and export use the selected \TeX{} distribution. Poppler
+GLib or its command-line tools provide PDF display.
+
+Linux supports Qt6, Qt5, GTK2 and GTK3. Install the matching QtPas bridge
+for Qt. GTK3 support is experimental. For the Chinese examples, install
+ctex and suitable CJK fonts. The bibliography examples use BibTeX or Biber
+as indicated in their source.
+
 \begin{verbatim}
 ./build.sh default qt6
 ./build.sh debug qt6
 ./build.sh release qt6
+./build.sh all qt6
 \end{verbatim}
-The default widget set is GTK2. Use \texttt{./build.sh release} to build all
-four Linux variants. Override \texttt{LAZBUILD} or \texttt{LAZFLAGS} for a
-custom Lazarus installation.
+GTK2 is the default widget set. The release target builds all four Linux
+variants when the widget argument is omitted. The all target also builds
+Default and Debug for the selected widget. Override \texttt{LAZBUILD} and
+\texttt{LAZFLAGS} for custom installations. Lazarus shares package caches,
+so builds run sequentially.
 
-On Windows, run the following in PowerShell.
+On Windows, install Lazarus and run the following commands in PowerShell.
+Add optional \TeX{} and Poppler executables to PATH.
+
 \begin{verbatim}
-.\build-windows.ps1 -Mode Default
+.\build-windows.ps1
 .\build-windows.ps1 -Mode Release
 \end{verbatim}
-Open \texttt{pastex.lpi} to work in the Lazarus IDE. Default and debug builds
-go to \texttt{bin/default/} and \texttt{bin/debug/}. Release builds use
-\texttt{bin/release/vX.X.X/} and include the CPU, OS and widget set in the
-executable name.
+The project file \texttt{pastex.lpi} defines the following output paths
+for the core application.
 
-A \TeX{} distribution enables compiled preview, bibliography processing and
-PDF export. Poppler tools or Poppler GLib provide PDF display. FreeType and
-HarfBuzz enable outline rendering and OpenType shaping, with widget text as
-a fallback. Install the packages and fonts required by the document.
+\begin{verbatim}
+bin/default/pastex[.exe]
+bin/debug/pastex[.exe]
+bin/release/vX.X.X/pastex-<CPU>-<OS>-<WidgetSet>[.exe]
+\end{verbatim}
 
-\section{Source structure}
+\section{Rendering and source structure}
+The native renderer uses source trees, font metrics and runtime glyph
+outlines. The following units implement the main rendering stages.
+
 \begin{center}\small
 \begin{tabular}{ll}\toprule
 Area & Units in \texttt{src/}\\\midrule
 Syntax and expansion & paragraphmodel, mathmodel, texmacros\\
-Native text and math & draftlayout, texlinebreak, texfontdata\\
-Outlines and font selection & nativetexglyphs, texfontshapes, texfontconfig\\
-Page layout & nativepagination, nativefloats, pagedview\\
+Package lookup & texfilesearch, texpackagesources\\
+Heading counters & texsectioning, texcontext, texstyles\\
+Text and mathematics & draftlayout, texlinebreak, texfontdata\\
+Outlines and fonts & nativetexglyphs, texglyphs, texfontshapes\\
+Font configuration & texfontconfig, documentfontseditor\\
+Page flow & nativepagination, nativefloats, pagedview\\
 Diagrams & nativediagrams, diagrampreview, plotgeometry\\
-References and bibliography & texcontext, nativegenerated, bibliographydata\\
-Compiled preview & texrenderer, formularender, vectorpreview\\\bottomrule
-\end{tabular}
-\end{center}
-Native layout uses \TeX{} font metrics and glyph outlines. Paged and continuous
-editing share the renderer. The selected \TeX{} engine produces the final PDF.
-Implementation references include the
-\href{https://tug.org/texlive/doc/tlbuild.pdf}{TeX Live build and source guide},
-the \href{https://www.latex-project.org/help/documentation/source2e.pdf}{LaTeX kernel sources},
-and the \href{https://ctan.org/pkg/amsmath}{AMS math sources}.
+Generated text & nativegenerated, generatedpreview, bibliographydata\\
+Compiled output & texrenderer, vectorpreview\\
+\bottomrule
+\end{tabular}\end{center}
+Implementation references include
+\href{https://ctan.org/tex-archive/systems/texlive/Source}{TeX Live's engine sources},
+the \href{https://ctan.org/pkg/latex-base}{LaTeX kernel}, and
+\href{https://ctan.org/pkg/amsmath}{AMS mathematics}.
+They cover
+line-breaking badness and demerits, ligature/kern programs, math scripts,
+fractions, extensible delimiters and NFSS substitutions. TFM metrics and actual
+Type 1/OpenType outlines keep geometry independent of widget font rounding.
+Package discovery checks project files before searching the installed
+distribution. Local class and package declarations support option forwarding,
+defaults and both forms of \verb|\ProcessOptions|. Native previews evaluate
+common engine, package, dimension, switch and counter tests.
+The compiled PDF remains the reference for programmable output routines,
+custom bibliography styles and page-bottom footnotes.
 
-\section{Fonts and artwork}
-The executable embeds baseline TeX fonts, metrics and notices in
-\texttt{resources/native-fonts.res}. To regenerate the bundle with \TeX{}
-installed, run \texttt{python3 scripts/bundle\_native\_fonts.py}. The fonts
-retain the licenses listed in \texttt{resources/FONT-LICENSES.txt}.
+The executable embeds Computer Modern, Latin Modern, Latin Modern Math,
+AMS, RSFS and WASY fonts, metrics and license notices in \texttt{resources/native-fonts.res}.
+It includes the original \texttt{hyphen.tex} patterns and indexes OpenType features
+and drawing options. A local or updated library supplies
+its own declarations when its contents differ from the indexed version.
+To regenerate the bundle and its cache identifier, install the fonts, Free
+Pascal, Python with FontTools and a \TeX{} distribution with \texttt{fontspec}, \texttt{unicode-math},
+PGF, PGFPlots, Circuitikz, TikZ-cd and Beamer. Run
+\texttt{python3 scripts/bundle\_native\_fonts.py}.
 
-Open \texttt{src/mainform.pas} in Lazarus and press F12 for the form designer.
-Artwork lives in \texttt{icons/}. Regenerate the application and toolbar icon
-exports with \texttt{icons/export\_icons.py} and
-\texttt{icons/export\_toolbar\_ico.py}.
+Paged and continuous editing share the layout engine. Native pagination
+caches line measurements. Off-screen editors release their drawing layouts.
+A shared label index supplies numbered, named and page references. Generated
+lists use headings, captions and bibliography records. The compiled renderer
+runs bibliography tools and repeats \TeX{} passes as needed.
+
+\section{Forms and artwork}
+Open \texttt{src/mainform.pas} in Lazarus and press F12 for the designer.
+The preamble and package editors share the body editor's settings.
+Lazarus uses \texttt{pastex.ico} for the application and its windows.
+Edit the SVG files in \texttt{icons/}. To rebuild the application icon,
+designer glyphs and light and dark ribbon icons, install ImageMagick,
+Pillow and the Lazarus \texttt{lazres} tool. Run these commands from the
+project directory.
+\begin{verbatim}
+python3 icons/export_icons.py
+python3 icons/export_toolbar_icons.py
+python3 icons/export_toolbar_ico.py
+\end{verbatim}
+
 \end{document}

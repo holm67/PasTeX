@@ -4,11 +4,13 @@ unit DiagramForm;
 interface
 uses Classes, SysUtils, Types, Math, Forms, Controls, StdCtrls, ExtCtrls, Graphics, Buttons,
   SynEdit, SynHighlighterTeX, TeXRenderer, VectorPreview, Grids, ComCtrls,
-  TikZModel, TikZPath, TikZSketch, DiagramData, MathEditor, NativeDiagrams, LCLType, SynEditTypes, SynEditWrappedView, PreviewImage;
+  TikZOptions, TikZModel, TikZPath, TikZSketch, DiagramData, MathEditor, NativeDiagrams, LCLType, SynEditTypes, PreviewImage;
 type
   TDiagramForm=class(TForm)
   private
     FModel:TDiagramModel;
+    FOptionCatalog:TDiagramOptionCatalog;
+    FOptionSource:string;
     FPathRows:TDiagramPathRows;
     FDataSets:TDiagramDataSets;
     FDataTable:TDiagramTable;
@@ -57,6 +59,7 @@ type
     procedure EnvironmentSelected(Sender:TObject);
     function EnvironmentOptionSource:string;
     procedure EnvironmentAction(Sender:TObject);
+    function ConfigureOptions(const Command,Root:string; Context:TDiagramOptionContext; var Value:string):Boolean;
     procedure BrowseOptions(Sender:TObject);
     procedure PathOptions(Sender:TObject; ACol,ARow:Integer);
     procedure PlotChanged(Sender:TObject);
@@ -129,7 +132,7 @@ type
     property ControlsPane:TPanel read FControlsPane;
   end;
 implementation
-uses Dialogs, TeXMacros, DiagramPreview, SourceFonts, SourceStyle, SourceCompletion, UITheme, RibbonIcons, TeXTextStyle, StrUtils, SourceRanges, TikZOptions, TikZOptionsForm, DiagramDataForm, EnvironmentOptions, LCLIntf, LMessages;
+uses Dialogs, TeXMacros, DiagramPreview, SourceFonts, SourceStyle, SourceCompletion, UITheme, RibbonIcons, TeXTextStyle, StrUtils, SourceRanges, SourceSelectionMarkup, TikZOptionsForm, DiagramDataForm, EnvironmentOptions, LCLIntf{$IFDEF LCLgtk3}, LMessages{$ENDIF};
 const Kinds:array[0..10] of string=('Line','Rectangle','Circle','Node / text',
   'Function plot','Surface plot','Coordinate plot','Path','Legend entry','Command source','Data visualization');
 {$I diagramformcontrols.inc}
@@ -145,11 +148,12 @@ begin
   for I:=0 to ComponentCount-1 do if Components[I] is TDiagramScrollBox then TDiagramScrollBox(Components[I]).OnResize:=nil;
   CancelTabUpdates(TPageControl(FindComponent('DiagramPages')));
   if HandleAllocated then Hide;
-  if FWorker<>nil then begin FWorker.Terminate; FWorker.WaitFor; FreeAndNil(FWorker); end;
-  FScene:=nil; FSurface.Free; FPicture.Free; FModel.Free; FDataTable.Free; inherited Destroy;
+  FreeAndNil(FWorker);
+  FScene:=nil; FSurface.Free; FPicture.Free; FOptionCatalog.Free; FModel.Free; FDataTable.Free; inherited Destroy;
 end;
 procedure TDiagramForm.Load(const Preamble,Source,Directory,Engine:string; SourceFont:TFont);
 begin
+  FreeAndNil(FOptionCatalog); FOptionSource:='';
   FPreamble:=Preamble; FDirectory:=Directory; FEngine:=Engine; SourceEditor.Font.Assign(SourceFont);
   ApplySourceStyle(SourceEditor); LabelEditor.ConfigureSourceFont(SourceFont);
   Content.Font.Assign(SourceFont); ApplySourceStyle(Content);
@@ -204,11 +208,7 @@ end;
 procedure TDiagramForm.GridChanged(Sender:TObject; ACol,ARow:Integer; const Value:string);
 begin ElementChanged(Sender); end;
 function TDiagramForm.Source:string;
-var Last:Integer;
-begin
-  Last:=SourceEditor.Lines.Count-1; Result:='';
-  if Last>=0 then Result:=SourceEditor.TextBetweenPoints[Point(1,1),Point(Length(SourceEditor.Lines[Last])+1,Last+1)];
-end;
+begin Result:=SourceEditorText(SourceEditor); end;
 procedure TDiagramForm.RefreshStatements(Index:Integer);
 var I,N,OldAxis:Integer; Entry:TDiagramCommand;
 begin
@@ -351,12 +351,7 @@ var Original:string;
 begin
   Original:=Source; FUpdating:=True;
   try
-    SourceEditor.BeginUndoBlock;
-    try
-      SourceEditor.LogicalCaretXY:=SourceBytePoint(Original,Last);
-      SourceEditor.BlockBegin:=SourceBytePoint(Original,First); SourceEditor.BlockEnd:=SourceBytePoint(Original,Last);
-      SourceEditor.SelText:=Code;
-    finally SourceEditor.EndUndoBlock; end;
+    SourceEditor.SetTextBetweenPoints(SourceBytePoint(Original,First),SourceBytePoint(Original,Last),Code,[],scamEnd);
   finally FUpdating:=False; end;
   Changed(SourceEditor);
 end;

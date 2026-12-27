@@ -26,7 +26,7 @@ type
   end;
 function PackageSetupCommand(const PackageName:string):string;
 implementation
-uses UnicodeEdits, Math, Dialogs, UITheme;
+uses UnicodeEdits, Math, Dialogs, TeXInputs, UITheme;
 function PackageSetupCommand(const PackageName:string):string;
 begin
   case PackageName of
@@ -127,8 +127,7 @@ begin
       if ResourceList.ItemIndex<0 then begin
         D.Tag:=0; ResourceAction(D);
       end;
-      if FDirectory='' then ResourceFile.Text:=StringReplace(D.FileName,'\','/',[rfReplaceAll])
-      else ResourceFile.Text:=StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FDirectory),D.FileName),'\','/',[rfReplaceAll]);
+      ResourceFile.Text:=RelativeTeXPath(FDirectory,D.FileName);
     end;
   finally D.Free; end;
 end;

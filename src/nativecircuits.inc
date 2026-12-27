@@ -21,7 +21,7 @@
     if GlobalStyle.IndexOfName('small circuit symbols')>=0 then UnitSize:=6;
     if GlobalStyle.IndexOfName('large circuit symbols')>=0 then UnitSize:=8;
     if GlobalStyle.IndexOfName('huge circuit symbols')>=0 then UnitSize:=10;
-    UnitSize:=LengthPoints(GlobalStyle.Values['circuit symbol unit'],UnitSize*72/72.27,DocumentTextWidth(Context));
+    UnitSize:=LengthPoints(GlobalStyle.Values['circuit symbol unit'],UnitSize*72/72.27);
     Result:=UnitSize*Scale/(72/2.54);
   end;
   function CircuitComponent(const Name:string; Values:TStrings; out UnitSize:Double; Inputs:Integer=2):TCircuitSymbol;
@@ -40,7 +40,7 @@
       CircuitOptions.Clear; Append(CircuitDefaults); Append(GlobalStyle); Append(Values);
       Result:=CircuitikzShape(Name,CircuitOptions);
       if Result.Width>0 then begin
-        UnitSize:=LengthPoints(CircuitOptions.Values['bipoles/length'],1.4*72/2.54,DocumentTextWidth(Context))*Scale/(72/2.54);
+        UnitSize:=LengthPoints(CircuitOptions.Values['bipoles/length'],1.4*72/2.54)*Scale/(72/2.54);
         Exit;
       end;
     end;
@@ -134,7 +134,7 @@
         clearance. A fixed center offset overlaps the longer capacitor plates. }
       Distance:=IfThen(Side>0,Above,Below)+0.75*0.43056*Scene.FontPoints*72/72.27+
         (Abs(DY)*LabelItem.LabelW+Abs(DX)*LabelItem.LabelH)/2;
-      Distance:=Distance+LengthPoints(CircuitOptions.Values['label distance'],0,DocumentTextWidth(Context));
+      Distance:=Distance+LengthPoints(CircuitOptions.Values['label distance'],0);
       LabelItem.Points[0]:=PointAt(Center.X-DY*Distance*Side,Center.Y+DX*Distance*Side);
     end;
     Range:=Entry.ValueRange;

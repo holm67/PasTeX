@@ -23,7 +23,7 @@ begin
   try
     Editor.Parent:=FPluginSourcePane; Editor.Align:=alClient; Editor.Highlighter:=nil;
     if Editor.Text<>TOpenDocument(FSessions[FSessionIndex]).PluginText then begin
-      Editor.Text:=TOpenDocument(FSessions[FSessionIndex]).PluginText; Editor.ClearUndo;
+      LoadEditorText(Editor,TOpenDocument(FSessions[FSessionIndex]).PluginText,True);
     end;
     Editor.Visible:=True; FormulaBox.Visible:=False; ActiveBlock:=-1; FPreambleEditing:=False;
     if FPreamblePanel<>nil then FPreamblePanel.Visible:=False;
@@ -31,7 +31,7 @@ begin
     if FBodySeparator<>nil then FBodySeparator.Visible:=False;
   finally FLoading:=False; end;
   TMenuItem(FindComponent('ExportPluginTeXMenu')).Visible:=TOpenDocument(FSessions[FSessionIndex]).FormatID<>'';
-  StatusText:=TOpenDocument(FSessions[FSessionIndex]).FormatName+' · edit source beside its native preview'; LayoutCards(nil);
+  StatusText:=TOpenDocument(FSessions[FSessionIndex]).FormatName+' · source and preview'; LayoutCards(nil);
 end;
 procedure TMainForm.RefreshPluginSource;
 var SavedScroll:Integer; Preview,Error:string; S:TOpenDocument;
@@ -40,7 +40,7 @@ begin
   SavedScroll:=Scroll.VertScrollBar.Position;
   S:=TOpenDocument(FSessions[FSessionIndex]); S.PluginText:=Editor.Text;
   if S.FormatID='' then S.FormatID:=FindExtensionFormat(S.FileName);
-  RenderExtensionDocument(S.FormatID,Editor.Text,DocumentDirectory,Preview,Error);
+  RenderExtensionDocument(S.FormatID,S.PluginText,DocumentDirectory,Preview,Error);
   Document.ParseFile(Preview); Inc(Revision);
   if FPagedView<>nil then begin FPagedView.Load(Document.Source,DocumentDirectory,'xelatex'); Exit; end;
   BuildCards; RefreshProjectContext; ShowPluginSourceEditor; QueuePreview;
@@ -63,15 +63,18 @@ begin
   finally Formats.Free; end;
 end;
 procedure TMainForm.OpenPluginSource(const Path:string; const FormatID:string);
-var Session:TOpenDocument; Lines:TStringList; I:Integer; FullPath,ID,Preview,Error:string; Info:TJSONObject;
+var Session:TOpenDocument; I:Integer; FullPath,ID,Preview,Error:string; Info:TJSONObject;
 begin
   FullPath:=''; if Path<>'' then FullPath:=ExpandFileName(Path);
   for I:=0 to OpenFileCount-1 do if (FullPath<>'') and (OpenFileName(I)=FullPath) then begin SwitchDocument(I); Exit; end;
-  ID:=FormatID; if ID='' then ID:=FindExtensionFormat(Path); Info:=ExtensionFormatInfo(ID); Lines:=TStringList.Create; Session:=nil;
+  ID:=FormatID; if ID='' then ID:=FindExtensionFormat(Path); Info:=ExtensionFormatInfo(ID); Session:=nil;
   try
     try
-      if FullPath<>'' then Lines.LoadFromFile(FullPath) else if Info<>nil then Lines.Text:=Info.Get('template','');
-      Session:=TOpenDocument.Create; Session.PluginSource:=True; Session.Visual:=False; Session.PluginText:=Lines.Text;
+      Session:=TOpenDocument.Create; Session.PluginSource:=True; Session.Visual:=False;
+      if FullPath<>'' then begin
+        Session.PluginText:=ReadTeXSourceFile(FullPath,0,fmShareDenyWrite);
+        Session.DiskKey:=SourceFingerprint(Session.PluginText);
+      end else if Info<>nil then Session.PluginText:=Info.Get('template','');
       Session.FormatID:=ID; Session.FormatName:='Text'; Session.SourceExtension:=Copy(ExtractFileExt(Path),2,MaxInt);
       if Info<>nil then begin
         Session.FormatName:=Info.Get('name','Source document');
@@ -79,14 +82,14 @@ begin
           Session.SourceExtension:=Info.Arrays['extensions'].Strings[0];
       end;
       if Session.SourceExtension='' then Session.SourceExtension:='txt';
-      RenderExtensionDocument(ID,Lines.Text,ExtractFileDir(FullPath),Preview,Error);
+      RenderExtensionDocument(ID,Session.PluginText,ExtractFileDir(FullPath),Preview,Error);
       Session.Document:=TTeXDocument.Create; Session.Document.ParseFile(Preview); Session.FileName:=FullPath;
-      Session.Undo:=TObjectList.Create(True); Session.Redo:=TObjectList.Create(True); Session.EngineIndex:=Engine.Items.IndexOf('xelatex');
+      Session.EngineIndex:=Engine.Items.IndexOf('xelatex');
       Session.Parking:=TPanel.Create(Self); Session.Parking.Parent:=Self; Session.Parking.Visible:=False;
       FSessions.Add(Session); FileTabs.Tabs.Add('Untitled.'+Session.SourceExtension); Session:=nil; SwitchDocument(FSessions.Count-1);
       if Error<>'' then StatusText:=Error;
     except on E:Exception do MessageDlg(E.Message,mtError,[mbOK],0); end;
-  finally Session.Free; Info.Free; Lines.Free; end;
+  finally Session.Free; Info.Free; end;
 end;
 procedure TMainForm.OpenPluginDocumentClick(Sender:TObject);
 var D:TOpenDialog;
@@ -99,16 +102,14 @@ end;
 procedure TMainForm.NewPluginDocumentClick(Sender:TObject);
 begin OpenPluginSource('',TMenuItem(Sender).Hint); end;
 procedure TMainForm.FormatPluginSelection(const Command:string);
-var Values,Response:TJSONObject; Error,Value:string; A,B:Integer;
+var Values,Response:TJSONObject; Error,Value,Before:string; A,B:Integer;
 begin
-  A:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]); B:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockEnd]);
-  Values:=TJSONObject.Create(['source',Editor.Text,'command',Command,'anchor',A,'focus',B]); Response:=nil;
+  EditorSelectionRange(Editor,A,B);
+  Before:=Editor.Text;
+  Values:=TJSONObject.Create(['source',Before,'command',Command,'anchor',A,'focus',B]); Response:=nil;
   try
     Response:=RequestDocumentFormat(TOpenDocument(FSessions[FSessionIndex]).FormatID,'format',Values,Error); if Response=nil then Exit;
-    Value:=Response.Get('source',Editor.Text); if Value=Editor.Text then Exit;
-    Editor.BeginUndoBlock;
-    try Editor.SelectAll; Editor.SelText:=Value;
-      Editor.BlockBegin:=BytePoint(Value,Response.Get('anchor',A)); Editor.BlockEnd:=BytePoint(Value,Response.Get('focus',B));
-    finally Editor.EndUndoBlock; end;
+    Value:=Response.Get('source',Before); if Value=Before then Exit;
+    ReplaceEditorText(Editor,Before,Value,Response.Get('anchor',A),Response.Get('focus',B));
   finally Response.Free; Values.Free; end;
 end;

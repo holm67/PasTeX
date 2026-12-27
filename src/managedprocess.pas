@@ -17,11 +17,14 @@ type
   private
     procedure AfterFork(Sender:TObject);
   public
+    StartupMarker:string;
+    StartupTimeoutMS:QWord;
     constructor Create(AOwner:TComponent); override;
+    function Capture(var Log:string; Capacity:SizeInt; TimeoutMS:QWord; CombineErrors:Boolean=True):SizeInt;
     procedure Cancel;
   end;
 implementation
-uses SysUtils {$IFDEF UNIX}, BaseUnix{$ENDIF};
+uses SysUtils, StrUtils {$IFDEF UNIX}, BaseUnix{$ENDIF};
 constructor TProcessOutput.Create(Capacity:SizeInt; const Initial:string);
 begin
   inherited Create;
@@ -67,12 +70,66 @@ procedure TManagedProcess.AfterFork(Sender:TObject);
 begin
   {$IFDEF UNIX}if fpSetSid<0 then fpExit(127);{$ENDIF}
 end;
+function TManagedProcess.Capture(var Log:string; Capacity:SizeInt; TimeoutMS:QWord; CombineErrors:Boolean):SizeInt;
+var Buffer:array[0..8191] of Byte; Received:SizeInt; Started:QWord; Captured:TProcessOutput;
+    {$IFDEF UNIX}Attempts:Integer;{$ENDIF}
+begin
+  Result:=0; Started:=GetTickCount64;
+  Options:=[poUsePipes,poNoConsole];
+  if CombineErrors then Options:=Options+[poStderrToOutput];
+  {$IFDEF UNIX}Attempts:=0;{$ENDIF}
+  repeat
+    if (GetCurrentThreadID<>MainThreadID) and TThread.CheckTerminated then raise EProcess.Create('Cancelled');
+    try
+      Execute;
+      Break;
+    except
+      on E:EProcess do begin
+        {$IFDEF UNIX}
+        { A resource shortage before fork is transient. A running program
+          may have side effects and must execute exactly once. }
+        if (ProcessID=0) and (fpGetErrno in [ESysEAGAIN,ESysENOMEM]) and
+           (Attempts<3) and (GetTickCount64-Started+100<TimeoutMS) then begin
+          CloseInput; CloseOutput; CloseStderr;
+          Inc(Attempts); Sleep(30*Attempts); Continue;
+        end;
+        {$ENDIF}
+        raise EProcess.CreateFmt('Could not start %s. %s',[ExtractFileName(Executable),E.Message]);
+      end;
+    end;
+  until False;
+  CloseInput;
+  Captured:=TProcessOutput.Create(Capacity,Log);
+  try
+    repeat
+      if (GetCurrentThreadID<>MainThreadID) and TThread.CheckTerminated then begin Cancel; raise EProcess.Create('Cancelled'); end;
+      if GetTickCount64-Started>TimeoutMS then begin
+        { A shared log may contain the same message from an earlier pass. }
+        if (StartupTimeoutMS>TimeoutMS) and (StartupMarker<>'') and
+           (Pos(StartupMarker,RightStr(Captured.Text,Result))>0) then TimeoutMS:=StartupTimeoutMS
+        else begin
+          Cancel; raise EProcess.CreateFmt('%s timed out after %d ms',[ExtractFileName(Executable),TimeoutMS]);
+        end;
+      end;
+      if not CombineErrors and (Stderr.NumBytesAvailable>0) then Stderr.Read(Buffer,SizeOf(Buffer));
+      if Output.NumBytesAvailable>0 then begin
+        Received:=Output.Read(Buffer,SizeOf(Buffer));
+        Captured.Append(Buffer,Received);
+        if Result<Capacity then Inc(Result,Received);
+      end else if Running then begin if CombineErrors then Sleep(10) else Sleep(2); end
+      else if Output.NumBytesAvailable=0 then Break;
+    until False;
+  finally
+    try Log:=Captured.Text; finally Captured.Free; end;
+  end;
+  if Result>Length(Log) then Result:=Length(Log);
+end;
 procedure TManagedProcess.Cancel;
 {$IFDEF MSWINDOWS}var Killer:TProcess;{$ENDIF}
 begin
   if ProcessID<=0 then Exit;
   {$IFDEF UNIX}
-  { Cancel descendants of wrappers such as mamba as well as the launcher. }
+  { Stop child processes in the same session. }
   fpKill(-ProcessID,SIGKILL);
   {$ENDIF}
   {$IFDEF MSWINDOWS}

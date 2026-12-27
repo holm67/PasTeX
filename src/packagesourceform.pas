@@ -2,7 +2,7 @@ unit PackageSourceForm;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, SynEdit, SynEditTypes, SynEditWrappedView;
+uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, SynEdit, SynEditTypes;
 type
   TPackageSourceForm=class(TForm)
   private
@@ -49,7 +49,7 @@ begin
   FLoading:=True;
   try
     FSaved:=False; FPath:=ExpandFileName(Path); SourceEditor.Lines.LoadFromFile(FPath); FOriginal:=SourceEditor.Text;
-    if Wrap then TLazSynEditLineWrapPlugin.Create(SourceEditor) else SourceEditor.ScrollBars:=ssBoth;
+    if Wrap then TWrappedSource.Create(SourceEditor) else SourceEditor.ScrollBars:=ssBoth;
     ApplyTheme(Self); SourceEditor.Font.Name:=SourceFontForText(FontName,SourceEditor.Text); SourceEditor.Font.Size:=FontSize;
     ApplySourceStyle(SourceEditor); SetSourceCompletionContext(SourceEditor,'',ExtractFilePath(FPath),'pdflatex'); SourceEditor.ClearUndo;
   finally FLoading:=False; end;

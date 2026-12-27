@@ -2,9 +2,9 @@ unit MathEditor;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}{$codepage utf8}
 interface
-uses Classes, SysUtils, Contnrs, Types, Math, Character, Dialogs, Forms, Controls, Graphics, ExtCtrls, StdCtrls, Menus,
-  LCLType, LMessages, LazUTF8, Clipbrd, MathModel, TeXMacros, CommandDefinition, TeXDocumentMetrics, TeXBibliography, ParagraphModel, ProseEditing, PreviewImage, GeneratedPreview, VectorPreview, DraftLayout, MathSelection, TeXContext, UITheme, TeXTables, SourceRanges, TeXProject, TeXTextStyle, TeXStyles, TextSelectionStyle, NativePagination
-  {$IFDEF LCLqt5}, Qt5{$ENDIF}{$IFDEF LCLqt6}, Qt6{$ENDIF};
+uses Classes, SysUtils, Contnrs, Types, Math, Dialogs, Forms, Controls, Graphics, ExtCtrls, StdCtrls, Menus,
+  LCLType, LMessages, LazUTF8, MathModel, TeXMacros, CommandDefinition, TeXDocumentMetrics, TeXBibliography, ParagraphModel, ProseEditing, PreviewImage, GeneratedPreview, VectorPreview, DraftLayout, MathSelection, TeXContext, UITheme, TeXTables, SourceRanges, TeXProject, TeXTextStyle, TeXStyles, TextSelectionStyle, NativePagination
+  , NativeFloats, TeXDocument{$IFDEF LCLqt5}, Qt5{$ENDIF}{$IFDEF LCLqt6}, Qt6{$ENDIF};
 type
   TDocumentGestureEvent = procedure(Sender:TObject; Position:TPoint; Phase:Integer; Shift:TShiftState) of object;
   TDocumentKeyEvent = procedure(Sender:TObject; Key:Word; Shift:TShiftState; var Handled:Boolean) of object;
@@ -19,6 +19,7 @@ type
     Style:TTeXTextStyle;
     Color:TColor;
   end;
+  TInsertionTarget=(itEquation,itCommand,itStructure);
   TMathEditor = class(TCustomControl)
   private
     FTextStyleOverride:TEditorTextStyle;
@@ -27,6 +28,8 @@ type
     FActive,FCaret,FEditCaretBefore,FActiveSlide:Integer;
     FSelected,FDragging,FKeyboardSelecting:Boolean;
     FSelectionAnchor,FSelectionFocus:Integer;
+    FNormalizedRange:record First,After,Left,Right:Integer; end;
+    FCellRange:record Anchor,Focus:Integer; Table:TMathNode; Cells:TRect; end;
     FMouseDownPoint:TPoint;
     FMouseMoved:Boolean;
     FVerticalX:Integer;
@@ -72,16 +75,17 @@ type
     procedure UpdateLinkHover(CtrlPressed:Boolean);
     procedure ClearLinkHover;
   private
-    FSource,FPreamble,FDirectory,FEngine,FEnvironment,FError:string;
-    FStyleSource,FStyleContext:string;
+    FSource,FPreamble,FDirectory,FEngine,FEnvironment:string;
+    FStyleSource:string;
+    FCodeFields:TSourceFields;
     FStyleAnchor,FStyleFocus:Integer;
     FSelectionStyle:TTeXTextSelection;
-    FMacroContext:string;
+    FRegistryReady,FSelectionStyleValid:Boolean;
     FDocumentBlocks:TStrings;
-    FBeforeDeclarations:string;
+    FBeforeDeclarations,FHeadingDeclarations:string;
     FBeforeOffset:Integer;
     FSharedContext:TTeXContext;
-    FSharedRevision:QWord;
+    FSharedRevision,FSharedAlignment:QWord;
     FOwnDocumentBlocks:TStringList;
     FDocumentIndex:Integer;
     FDisplayMath,FParagraph:Boolean;
@@ -89,7 +93,6 @@ type
     FVisualSourceDirty,FFormattingSource:Boolean;
     FDeferLayout:Boolean;
     FSourcePreviewStart,FDiagramSourceStart,FCollapsedDiagramStart,FInlineSourceA,FInlineSourceB:Integer;
-    {$IFDEF LCLgtk3}FMeasureBitmap:TBitmap;{$ENDIF}
     FPreviewFrame,FPageCaptionPadding:Integer;
     FEmptyScriptStart:Integer;
     FCleaningScript:Boolean;
@@ -112,6 +115,7 @@ type
   private
     FRegistry:TMacroRegistry;
     FDraft:TParagraphDraft;
+    FDelimiters:TMathDelimiters;
     FGeneratedPreview:TGeneratedPreview;
     FGeneratedAnchor,FGeneratedFocus,FGeneratedHover:Integer;
     function GeneratedCaretBounds:TRect;
@@ -125,9 +129,8 @@ type
     FDraftPageRevision:QWord;
     FDraftWidth,FTextAreaWidth:Integer;
     FCachedHeight,FSourceFontPixels:Integer;
-    FFieldsRevision:QWord;
     FSourceFontName:string;
-    FDraftDirty,FFallback:Boolean;
+    FDraftDirty,FFallback,FWordEdit:Boolean;
     FFoldedRanges:TSourceRanges;
     FCommandEdit:TEdit;
     FCommandHints:TListBox;
@@ -147,14 +150,20 @@ type
     FMaterializingOptional,FOptionalTransient:Boolean;
     FOptionalBefore:string;
     FOptionalBeforeCaret,FOptionalArgumentIndex:Integer;
-    FUndo,FRedo:TStringList;
+    FLocalDocument:TTeXDocument;
     FChange,FFinish,FLayout,FSelectionChange,FFigureEdit:TNotifyEvent;
     FParagraphBreak:TNotifyEvent;
     FUndoRequested,FRedoRequested:TNotifyEvent;
     FBoundary:TParagraphBoundaryEvent;
+    procedure StepLocalHistory(Undoing:Boolean);
+    function PreviewContext:TTeXContext;
     procedure EnsureDraft;
+    procedure SetPagedEditing(Value:Boolean);
+    procedure ResetHitGeometry;
     procedure InvalidateDraft;
-    procedure LoadRegistry(Force:Boolean=False);
+    procedure LoadRegistry;
+    function RegistryAtCaret:TMacroRegistry;
+    function SourceFields:TSourceFields;
     procedure InputText(const AText:string);
     function CommandActive:Boolean; inline;
     procedure BeginCommand;
@@ -166,13 +175,13 @@ type
     function DisplayBounds(Index:Integer):TRect;
   private
     FPreviewZoom:Double;
-    FPageFirst,FPageBody,FPageGap:Integer;
     FPageShifts:TPageShifts;
     FPageHeight:Integer;
     FCustomPages,FPagedEditing:Boolean;
     procedure SetPreviewZoom(Value:Double);
     function ImageTop:Integer;
     function ImageLeft:Integer;
+    function AtScriptBoundary(out Target:Integer; IncludeBase:Boolean=False):Boolean;
     procedure HitField(X,Y:Integer);
     function InMath:Boolean;
     function InTextArgument:Boolean;
@@ -187,15 +196,16 @@ type
     procedure RefocusEditor;
     function InsertScript(const Value:string):Boolean;
     procedure ParseSource;
-    procedure Schedule;
     function ActiveRegions:TDraftRegions;
     function CaretRegion(const Regions:TDraftRegions):Integer;
-    function ScreenRegions:TDraftRegions;
+    function ScreenSelection(A,B,Slide:Integer):TSelectionRects;
     function ClickableFieldAt(X,Y:Integer; out Space:Boolean):Integer;
     function RuleAt(X,Y:Integer):TMathNode;
+    function SelectedCells(out Table:TMathNode; out TopRow,LeftCol,BottomRow,RightCol:Integer):Boolean;
     function SelectionRange(out A,B:Integer):Boolean;
-    function FormatTableSelection(const Command,HTMLColor:string):Boolean;
-    function SelectionTouchesMath(A,B:Integer):Boolean;
+    function FormatTableSelection(const Category,Prefix:string):Boolean;
+    procedure ApplyTextFormat(const Category,Prefix:string; const Toggle:string='');
+    procedure FocusInsertion(First,After:Integer; Kind:TInsertionTarget);
     procedure PaintSelection;
     function ActivateOptionalArgument:Boolean;
     function NativeUnitField:Boolean;
@@ -206,18 +216,20 @@ type
     function PageLineBelow(const Lines:TPageLines; Bottom:Integer):Integer;
     procedure PaintPageCaptions;
     procedure PaintSourceFrame;
-    procedure Commit(const AValue:string; Caret:Integer);
+    procedure Commit(const AValue:string; Caret:Integer; WordEdit:Boolean=False);
+    procedure SourceTreeChanged(WordEdit:Boolean=False);
     function NormalizeDiagramEdit(const Value:string; var Caret:Integer):string;
     procedure ReplaceSelection(const Value:string);
     procedure ApplyField(const Value:string; Caret:Integer);
     procedure NotifyChange;
     procedure NextField(Delta:Integer);
-    procedure MoveHorizontal(Delta:Integer);
+    procedure MoveHorizontal(Delta:Integer; ByWord:Boolean=False);
     procedure MoveLineEdge(AtEnd:Boolean);
     function FractionNeighbor(Delta:Integer):TMathNode;
     function MoveGridRow(Delta:Integer):Boolean;
     function CurrentMathGrid:TMathNode;
     function TableNode:TMathNode;
+    procedure CommitTable(Node:TMathNode; const Value:string; Start,Offset:Integer; SelectionEnd:Integer=-1);
     function EnvironmentNode(const EnvironmentName:string):TMathNode;
     function ReplaceTableSelection(const Value:string):Boolean;
     function TableSelectionText:string;
@@ -232,8 +244,6 @@ type
     function TextLayoutWidth:Integer;
     procedure SetTextAreaWidth(Value:Integer);
     function GetReady:Boolean;
-    function GetInputPending:Boolean;
-    function GetRendering:Boolean;
     function GetLayoutPending:Boolean;
   protected
     function SourceDisclosureBounds:TRect;
@@ -267,9 +277,9 @@ type
     procedure ConfigureSourceFont(SourceFont:TFont);
     procedure SetFoldedRanges(const Ranges:TSourceRanges; Offset,Count:Integer);
     function SourceFolded:Boolean;
-    procedure ConfigurePagination(FirstRoom,BodyHeight,Gap:Integer);
-    procedure ConfigurePageLayout(const Shifts:TPageShifts; NewHeight,BodyHeight:Integer);
+    procedure ConfigurePageLayout(const Shifts:TPageShifts; NewHeight:Integer);
     function PageLines:TPageLines;
+    procedure MeasurePageBlock(var Block:TPageBlock);
     function PageEditingLines:TPageLines;
     function PageCaptions:TPageCaptions;
     function PageCaptionKey:string;
@@ -277,13 +287,14 @@ type
     function NativeHeight:Integer;
     function MarginNoteBounds:TRect;
     function PageSourcesExpanded:Boolean;
-    property PagedEditing:Boolean read FPagedEditing write FPagedEditing;
+    property PagedEditing:Boolean read FPagedEditing write SetPagedEditing;
     procedure ConfigureTextStyle(const Style:TTeXTextStyle; TextColor:TColor);
     procedure InvalidateContext;
     procedure ReleaseRenderCache;
-    procedure RefreshDiagramPreview;
+    procedure RefreshPreview;
     function HasDiagramPreview:Boolean;
     procedure SetDocumentContext(Blocks:TStrings; Index:Integer; SharedContext:TTeXContext=nil; const BeforeDeclarations:string=''; BeforeOffset:Integer=-1);
+    procedure SetParagraphContext(Document:TTeXDocument; Index:Integer; SharedContext:TTeXContext; const Folded:TSourceRanges);
     function LoadFormula(const Source:string; out Error:string):Boolean;
     procedure LoadParagraph(const Source:string; Preview:TPicture; const LayoutXML:string=''; LayoutPage:Integer=1; const Positions:string='');
     procedure SetGeneratedPreview(Image:TPreviewImage; const LayoutXML:string=''; LayoutPage:Integer=1);
@@ -291,6 +302,7 @@ type
     function GeneratedBounds:TRect;
     procedure ClickPreview(X,Y,PreviewWidth,PreviewHeight:Integer);
     procedure SelectFormula(Index:Integer);
+    function FormulaNames(Dest:TStrings):Integer;
     procedure InsertEquation(const Value:string);
     procedure ToggleSelectedMath;
     procedure ToggleSelectionSource;
@@ -335,7 +347,8 @@ type
     function SelectionTextStyle(out Style:TTeXTextStyle):Boolean;
     function SelectionTextState:TTeXTextSelection;
     procedure SetTextSize(const Prefix:string);
-    procedure SetTextColor(const HTMLColor:string);
+    function ColorContext:string;
+    procedure SetTextColor(const Value:string; Named:Boolean=False);
     function TextStyleActive(const Command:string):Boolean;
     procedure RenameCommand(const NewName:string);
     function CurrentCommandName:string;
@@ -377,7 +390,6 @@ type
     function MathShortcutKey(var Key:Word; Shift:TShiftState):Boolean;
     procedure CancelMathShortcut;
     property MathShortcutHint:string read GetMathShortcutHint;
-    procedure InsertSymbol(const Value:string);
     procedure Undo;
     procedure Redo;
     procedure ClipboardCommand(Key:Word);
@@ -404,22 +416,19 @@ type
     function CaretPoint:TPoint;
     function EditingFormulaBounds:TRect;
     procedure FieldNames(Dest:TStrings);
-    procedure MacroNames(Dest:TStrings);
-    function MacroTemplate(const MacroName:string):string;
+    procedure MacroNames(Dest:TStrings; ProjectOnly:Boolean=False);
+    function MacroTemplate(const MacroName:string; RequiredSlot:PInteger=nil):string;
     property OnDocumentGesture:TDocumentGestureEvent read FDocumentGesture write FDocumentGesture;
     property OnDocumentKey:TDocumentKeyEvent read FDocumentKey write FDocumentKey;
     property OnDocumentText:TDocumentTextEvent read FDocumentText write FDocumentText;
     property OnGeneratedAction:TGeneratedActionEvent read FGeneratedAction write FGeneratedAction;
     property OnSourceLink:TSourceLinkEvent read FSourceLink write FSourceLink;
     property ActiveField:Integer read FActive;
-    property FieldsRevision:QWord read FFieldsRevision;
     property EditCaretBefore:Integer read FEditCaretBefore;
+    property WordEditPending:Boolean read FWordEdit;
     property FormattingSource:Boolean read FFormattingSource;
     property MathActive:Boolean read InMath;
     property Ready:Boolean read GetReady;
-    property InputPending:Boolean read GetInputPending;
-    property Rendering:Boolean read GetRendering;
-    property ErrorText:string read FError;
     property OnFigureEdit:TNotifyEvent read FFigureEdit write FFigureEdit;
     property OnFinish:TNotifyEvent read FFinish write FFinish;
     property OnChange:TNotifyEvent read FChange write FChange;
@@ -445,8 +454,9 @@ type
     property PreviewFrame:Integer read FPreviewFrame write SetPreviewFrame;
   end;
 implementation
-uses ToolDialogs, MathSpacing, TeXRules, RuleDialog, DiagramPreview, MathCommands, CommandHints, CommutativeDiagrams, SourceStyle, EditorClipboard, EditorStatus, TeXSourceFormat, BeamerModel
-  {$IFDEF LCLgtk3}, LazGtk3, LazGdk3{$ENDIF}
+uses TeXInputs, ToolDialogs, MathSpacing, TeXRules, RuleDialog, DiagramPreview, MathCommands, CommandHints, CommutativeDiagrams, SourceStyle, EditorClipboard, EditorStatus, TeXSourceFormat, BeamerModel
+  {$IFDEF LCLgtk2}, Gtk2, Gdk2, Glib2, Gtk2Proc{$ENDIF}
+  {$IFDEF LCLgtk3}, UnicodeEdits{$ENDIF}
   {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}, QtWidgets{$ENDIF};
 var PreviewMeasureBitmap:TBitmap;
 {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
@@ -526,8 +536,10 @@ begin
   if FCommandEdit<>nil then begin FCommandEdit.Font.Assign(SourceFont); FCommandEdit.Font.Style:=[]; end;
   InvalidateDraft; Invalidate;
 end;
+procedure TMathEditor.ResetHitGeometry;
+begin FSourceFrameNode:=nil; FSourceFrameRects:=nil; FDelimiters.Clear; end;
 procedure TMathEditor.InvalidateDraft;
-begin FDraftDirty:=True; FCachedHeight:=0; FSourceFrameNode:=nil; FSourceFrameRects:=nil; end;
+begin FDraftDirty:=True; FWordEdit:=False; FCachedHeight:=0; ResetHitGeometry; end;
 procedure TMathEditor.WMMove(var Message:TLMMove);
 var Position:TPoint;
 begin
@@ -540,9 +552,27 @@ begin
     (Left>=Low(SmallInt)) and (Left<=High(SmallInt)) and
     (Top>=Low(SmallInt)) and (Top<=High(SmallInt)));
 end;
+{$IFDEF LCLgtk2}
+function ReleaseKeyTarget(Data:gpointer):gboolean; cdecl;
+begin g_object_unref(Data); Result:=False; end;
+{$ENDIF}
 {$IF NOT (DEFINED(LCLqt5) OR DEFINED(LCLqt6))}
 procedure TMathEditor.DestroyWnd;
+{$IFDEF LCLgtk2}var Event:PGdkEvent; Target:PGtkWidget;{$ENDIF}
 begin
+  {$IFDEF LCLgtk2}
+  { GTK2 checks the focused child again after dispatching a key. Replacing
+    paragraphs can reparent the editor during that same event. }
+  if not FReadOnly and HandleAllocated then begin
+    Event:=gtk_get_current_event;
+    if Event<>nil then try
+      if Event^._type in [GDK_KEY_PRESS,GDK_KEY_RELEASE] then begin
+        Target:=FindFocusWidget(PGtkWidget(Handle));
+        if Target<>nil then g_idle_add(@ReleaseKeyTarget,g_object_ref(Target));
+      end;
+    finally gdk_event_free(Event); end;
+  end;
+  {$ENDIF}
   { GTK3 releases capture after freeing its native widget. Release it while
     the handle is valid, including when a preview is rebuilt or reparented. }
   CancelSelectionDrag; inherited DestroyWnd;
@@ -556,7 +586,6 @@ begin
   FDraft:=TParagraphDraft.Create; FDraftDirty:=True;
   DoubleBuffered:=False;
   FPreviewZoom:=1;
-  FUndo:=TStringList.Create; FRedo:=TStringList.Create;
   FOwnDocumentBlocks:=TStringList.Create; FDocumentBlocks:=FOwnDocumentBlocks; FDocumentIndex:=-1;
   FSourcePreviewStart:=-1; FDiagramSourceStart:=-1; FCollapsedDiagramStart:=-1;
   FSelectionAnchor:=-1; FSelectionFocus:=-1; FOptionalResumeOffset:=-1; FNormalizeCommandStart:=-1; FOptionalCommandStart:=-1; FEmptyScriptStart:=-1;
@@ -574,34 +603,14 @@ begin
   Application.RemoveAsyncCalls(Self);
   CancelSelectionDrag;
   FLinkTimer.Enabled:=False;
-  {$IFDEF LCLgtk3}FMeasureBitmap.Free;{$ENDIF}
   {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
   if FInputHook<>nil then QObject_hook_destroy(FInputHook); FInputHook:=nil;
   {$ENDIF}
   FCommandFinishing:=True; if FCommandEdit<>nil then FCommandEdit.OnExit:=nil;
-  FRoot.Free; FFields.Free; FRegistry.Free; FUndo.Free; FRedo.Free;
+  FCodeFields.Free; FRoot.Free; FFields.Free; FRegistry.Free; FLocalDocument.Free;
   FTextStyleOverride.Free;
   FHintNames.Free; FContext.Free; FDraft.Free; FGeneratedPreview.Free; FOwnDocumentBlocks.Free;
   inherited Destroy;
-end;
-function MatchingRight(const Left:string):string;
-begin
-  Result:='';
-  case Trim(Left) of
-    '\lvert':Result:='\rvert';
-    '\lVert':Result:='\rVert';
-    '\langle':Result:='\rangle';
-    '\left(':Result:='\right)';
-    '\left[':Result:='\right]';
-    '\left\{':Result:='\right\}';
-    '\left|':Result:='\right|';
-    '\left\|':Result:='\right\|';
-    '\left\langle':Result:='\right\rangle';
-    '\left\lvert':Result:='\right\rvert';
-    '\left\lVert':Result:='\right\rVert';
-    '\left\lfloor':Result:='\right\rfloor';
-    '\left\lceil':Result:='\right\rceil';
-  end;
 end;
 function TMathEditor.CommandActive:Boolean;
 begin Result:=(FCommandEdit<>nil) and FCommandEdit.Visible; end;
@@ -655,7 +664,7 @@ begin
   end;
   Prefix:=FCommandEdit.Text; FCommandHints.Items.BeginUpdate;
   try
-    FCommandHints.Items.Clear;
+    ClearListBox(FCommandHints);
     if FHintNames.IndexOf(Prefix)>=0 then FCommandHints.Items.Add(Prefix);
     for I:=0 to FHintNames.Count-1 do begin
       Suggestion:=FHintNames[I];
@@ -677,60 +686,41 @@ begin
   FinishCommand(True);
 end;
 procedure TMathEditor.CommandChanged(Sender:TObject);
-var HadFocus:Boolean; I:Integer; Tail,EnvName:string; Key:TUTF8Char;
+var HadFocus:Boolean; I:Integer; Value,Cmd:string;
+  procedure FinishAt(After:Integer);
+  var Key:TUTF8Char; Count:Integer;
+  begin
+    FCommandFinishing:=True;
+    try FCommandEdit.Text:=Copy(Value,1,After-1); finally FCommandFinishing:=False; end;
+    FinishCommand(True);
+    while After<=Length(Value) do begin
+      Count:=Max(1,UTF8CodepointSize(PChar(Value)+After-1));
+      Key:=Copy(Value,After,Count); Inc(After,Count); UTF8KeyPress(Key);
+    end;
+  end;
 begin
   if FCommandFinishing or not CommandActive then Exit;
-  RefreshCommandHints;
-  if FCommandEdit.Text='\\' then begin FinishCommand(True); Exit; end;
-  if Copy(FCommandEdit.Text,1,7)='\begin{' then begin
-    I:=7; EnvName:=ReadTeXGroup(FCommandEdit.Text,I,'{','}');
-    if (EnvName<>'') and (Copy(FCommandEdit.Text,I-1,1)='}') then begin
-      Tail:=Copy(FCommandEdit.Text,I,MaxInt); FCommandFinishing:=True;
-      try FCommandEdit.Text:=Copy(FCommandEdit.Text,1,I-1); finally FCommandFinishing:=False; end;
-      FinishCommand(True);
-      while Tail<>'' do begin Key:=UTF8Copy(Tail,1,1); UTF8Delete(Tail,1,1); UTF8KeyPress(Key); end;
-    end;
+  RefreshCommandHints; Value:=FCommandEdit.Text;
+  if Value='\\' then begin FinishCommand(True); Exit; end;
+  if Copy(Value,1,7)='\begin{' then begin
+    I:=7; Cmd:=ReadTeXGroup(Value,I,'{','}');
+    if (Cmd<>'') and (Copy(Value,I-1,1)='}') then FinishAt(I);
     Exit;
   end;
-  if Copy(FCommandEdit.Text,1,5)='\verb' then
-  begin
-    I:=6;
-    if Copy(FCommandEdit.Text,I,1)='*' then Inc(I);
-    { The first non-letter is a delimiter, not the next ordinary key after a
-      brace-based command. Keep \verb* pending until its delimiter arrives. }
-    if (I=7) and (Length(FCommandEdit.Text)<I) then Exit;
-    if (Length(FCommandEdit.Text)>=I) and not (FCommandEdit.Text[I] in ['a'..'z','A'..'Z','@',' ',#9,#10,#13]) then
-    begin
-      Tail:=Copy(FCommandEdit.Text,I+1,MaxInt); FCommandFinishing:=True;
-      try FCommandEdit.Text:=Copy(FCommandEdit.Text,1,I); finally FCommandFinishing:=False; end;
-      FinishCommand(True);
-      while Tail<>'' do begin Key:=UTF8Copy(Tail,1,1); UTF8Delete(Tail,1,1); UTF8KeyPress(Key); end;
-      Exit;
-    end;
-  end;
-  if Pos('\left',FCommandEdit.Text)=1 then
-  begin
-    if MatchingRight(FCommandEdit.Text)<>'' then FinishCommand(True);
+  if Pos('\left',Value)=1 then begin
+    if MatchingRight(Value)<>'' then FinishCommand(True);
     Exit;
   end;
-  if (Length(FCommandEdit.Text)>2) and (FCommandEdit.Text[1]='\') then
-  begin
-    I:=2;
-    while (I<=Length(FCommandEdit.Text)) and (FCommandEdit.Text[I] in ['a'..'z','A'..'Z','@']) do Inc(I);
-    if (I>2) and (I<=Length(FCommandEdit.Text)) then
-    begin
-      Tail:=Copy(FCommandEdit.Text,I,MaxInt); FCommandFinishing:=True;
-      try FCommandEdit.Text:=Copy(FCommandEdit.Text,1,I-1); finally FCommandFinishing:=False; end;
-      FinishCommand(True);
-      while Tail<>'' do
-      begin
-        Key:=UTF8Copy(Tail,1,1); UTF8Delete(Tail,1,1);
-        UTF8KeyPress(Key);
-      end;
-      Exit;
+  if Value<>'' then begin
+    I:=1; Cmd:=ReadBodyCommand(Value,I);
+    if (I<=2) or (I>Length(Value)) or not (Value[2] in ['a'..'z','A'..'Z','@']) then Exit;
+    if IsInlineLiteral(Cmd) and not (Value[I] in [' ',#9,#10,#13]) then begin
+      SkipInlineOptions(Value,Cmd,I);
+      if I>Length(Value) then Exit;
+      Inc(I,Max(1,UTF8CodepointSize(PChar(Value)+I-1)));
     end;
+    FinishAt(I); Exit;
   end;
-  if FCommandEdit.Text<>'' then Exit;
   HadFocus:=FCommandEdit.Focused; FCommandFinishing:=True;
   try FCommandEdit.Visible:=False; finally FCommandFinishing:=False; end;
   if HadFocus then RefocusEditor;
@@ -765,14 +755,15 @@ begin
   QueueFocusCompletion;
 end;
 function TMathEditor.ControlWordSuffix(const Command:string):string;
-var Fill:TTeXFill;
+var Space:THorizontalSpace; Alignment:TParagraphAlignment;
 begin
   if NativeUnitField then Exit('');
-  if InMath or ReadHorizontalFill(Command,Fill) or (Command='\protect') or (Command='\relax') then Result:=' '
+  if InMath or ReadHorizontalSpace(Command,Space) or (Command='\hskip') or (Command='\kern') or
+     ReadParagraphAlignment(Copy(Command,2,MaxInt),Alignment) or (Command='\protect') or (Command='\relax') then Result:=' '
   else Result:='{}';
 end;
 procedure TMathEditor.FinishCommand(Refocus:Boolean);
-var Value:string; I:Integer; ControlWord:Boolean;
+var Value:string;
 begin
   if FCommandFinishing or not CommandActive then Exit;
   if FCommandHints<>nil then FCommandHints.Visible:=False;
@@ -782,22 +773,15 @@ begin
     if (Value='\') or (Value='\\') then
     begin
       if InMath then Value:='\backslash ' else Value:='\textbackslash{}';
-    end
-    else if (Value<>'\verb') and (Value<>'\verb*') then
-    begin
-      ControlWord:=(Length(Value)>1) and (Value[1]='\');
-      for I:=2 to Length(Value) do
-        if not (Value[I] in ['a'..'z','A'..'Z','@']) then ControlWord:=False;
-      if ControlWord then
-      begin
-        Value:=MacroTemplate(Value);
-        if Pos('{',Value)=0 then Value:=Value+ControlWordSuffix(Value);
-      end;
     end;
-    if MatchingRight(Trim(Value))<>'' then Value:=Trim(Value);
     if Value<>'' then InsertCommand(Value);
   finally FCommandFinishing:=False; end;
   if Refocus then RefocusEditor;
+end;
+function ContainingFormula(Node:TMathNode):TMathNode;
+begin
+  Result:=Node;
+  while (Result<>nil) and (Result.Kind<>mkFormula) do Result:=Result.Parent;
 end;
 procedure TMathEditor.ToggleSelectedMath;
 var N:TMathNode; A,B,Swap:Integer; Value:string;
@@ -816,11 +800,11 @@ var N:TMathNode; A,B,Swap:Integer; Value:string;
 begin
   GetSourceSelection(A,B); if A>B then begin Swap:=A; A:=B; B:=Swap; end;
   N:=nil; if (A<>B) and (FRoot<>nil) then N:=SelectedFormula(FRoot);
-  if N=nil then begin N:=CurrentNode; while (N<>nil) and (N.Kind<>mkFormula) do N:=N.Parent; end;
+  if N=nil then N:=ContainingFormula(CurrentNode);
   if N<>nil then begin
     A:=MathSourceOffset(N)-Length(N.Prefix); B:=A+Length(N.TeX);
     Value:=Copy(N.TeX,Length(N.Prefix)+1,Length(N.TeX)-Length(N.Prefix)-Length(N.Suffix));
-    Commit(Copy(FSource,1,A)+Value+Copy(FSource,B+1,MaxInt),A+Length(Value));
+    Commit(ReplaceSourceRange(FSource,A,B,Value),A+Length(Value));
     SetSourceSelection(A,A+Length(Value));
   end else begin
     Value:=Copy(FSource,A+1,B-A); if Value='' then Value:=' ';
@@ -855,7 +839,7 @@ begin
     end;
     if InMath then begin FormulaSourceMode:=not FormulaSourceMode; Exit; end;
   end;
-  if FInlineSourceA>=0 then begin FInlineSourceA:=-1; ParseSource; SetSourceCaret(Caret); Schedule; if Assigned(FLayout) then FLayout(Self); Exit; end;
+  if FInlineSourceA>=0 then begin FInlineSourceA:=-1; ParseSource; SetSourceCaret(Caret); if Assigned(FLayout) then FLayout(Self); Exit; end;
   GetSourceSelection(A,B);
   if A>B then begin PreviousA:=A; A:=B; B:=PreviousA; end;
   if A=B then begin
@@ -870,7 +854,7 @@ begin
   SourceIndex:=TMathSourceIndex.Create(FRoot);
   try repeat PreviousA:=A; PreviousB:=B; Balance(FRoot); until (A=PreviousA) and (B=PreviousB);
   finally SourceIndex.Free; end;
-  FInlineSourceA:=A; FInlineSourceB:=B; ParseSource; SetSourceCaret(EnsureRange(Caret,A,B)); Schedule;
+  FInlineSourceA:=A; FInlineSourceB:=B; ParseSource; SetSourceCaret(EnsureRange(Caret,A,B));
   if Assigned(FLayout) then FLayout(Self);
 end;
 procedure TMathEditor.SetParagraphSourceMode(Value:Boolean);
@@ -881,15 +865,16 @@ begin
   FinishCommand; FinishDefinitionEdit; GetSourceSelection(A,B);
   FCodeOnly:=Value; FInlineSourceA:=-1; FFormulaSourceMode:=False;
   FSourcePreviewStart:=-1; FDiagramSourceStart:=-1;
-  ParseSource; SetSourceSelection(A,B); Schedule;
+  ParseSource; SetSourceSelection(A,B);
   if Assigned(FLayout) then FLayout(Self);
   NotifySelection;
 end;
 procedure TMathEditor.SetContext(const Preamble,Directory,Engine,Environment:string; DisplayMath:Boolean);
 var Reparse:Boolean; Anchor,Focus:Integer;
 begin
-  if (FMacroContext<>'') and (FMacroContext<>#0) and (FPreamble=Preamble) and (FDirectory=Directory) and (FEngine=Engine) and
-     (FEnvironment=Environment) and (FDisplayMath=DisplayMath) then Exit;
+  if (FPreamble<>Preamble) or (FDirectory<>Directory) or (FEngine<>Engine) then FRegistryReady:=False;
+  if FRegistryReady and (FEnvironment=Environment) and (FDisplayMath=DisplayMath) then Exit;
+  FreeAndNil(FCodeFields); FSelectionStyleValid:=False;
   Reparse:=(FRoot<>nil) and (FEngine<>Engine) and (Pos('\if',FSource)>0) and not FCodeOnly;
   if Reparse then GetSourceSelection(Anchor,Focus);
   FPreamble:=Preamble; FDirectory:=Directory; FEngine:=Engine;
@@ -898,8 +883,12 @@ begin
   if Reparse then begin ParseSource; SetSourceSelection(Anchor,Focus); end;
 end;
 procedure TMathEditor.InvalidateContext;
-begin FMacroContext:=#0; FStyleContext:=#0; if FContext<>nil then FContext.Invalidate; InvalidateDraft; end;
-procedure TMathEditor.RefreshDiagramPreview;
+begin
+  FreeAndNil(FCodeFields); FRegistryReady:=False; FSelectionStyleValid:=False;
+  if FContext<>nil then FContext.Invalidate;
+  InvalidateDraft;
+end;
+procedure TMathEditor.RefreshPreview;
 begin InvalidateDraft; Invalidate; end;
 function TMathEditor.HasDiagramPreview:Boolean;
   function Contains(Box:TDraftBox):Boolean;
@@ -916,10 +905,9 @@ begin
     their drawing trees on every edit elsewhere in the document. }
   if (FDraft=nil) and (FRegistry=nil) and (FContext=nil) and (FGeneratedPreview=nil) then Exit;
   FLinkTimer.Enabled:=False; FHoverPreview:=nil; FSourceHover:=Point(-1,-1); ClearLinkHover;
-  FSourceFrameNode:=nil; FSourceFrameRects:=nil;
+  ResetHitGeometry;
   FreeAndNil(FDraft); FreeAndNil(FGeneratedPreview); FreeAndNil(FContext); FDraftDirty:=True;
-  if FReadOnly then begin FreeAndNil(FRegistry); FMacroContext:=#0; end;
-  {$IFDEF LCLgtk3}FreeAndNil(FMeasureBitmap);{$ENDIF}
+  if FReadOnly then begin FreeAndNil(FRegistry); FRegistryReady:=False; end;
 end;
 procedure TMathEditor.SetPreviewFrame(Value:Integer);
 begin if Value=FPreviewFrame then Exit; FPreviewFrame:=Value; Invalidate; end;
@@ -936,8 +924,7 @@ begin
       FinishOptionalEdit; N:=CurrentNode;
       while (N<>nil) and (N.Kind<>mkOptional) do N:=N.Parent;
     end;
-    if (N<>nil) and N.OptionalDefault and (N.Suffix=']') and (N.Parent<>nil) and
-       (N.Parent.Kind=mkCommand) then begin
+    if SuppliedDefault(N) and (N.Parent<>nil) and (N.Parent.Kind in [mkCommand,mkEnvironment]) then begin
       FOptionalCommandStart:=MathSourceOffset(N.Parent)-Length(N.Parent.Prefix);
       FOptionalArgumentIndex:=N.Parent.Children.IndexOf(N);
     end;
@@ -1001,7 +988,7 @@ begin
          (Trim(Copy(Value,2,Length(Value)-2))='') then begin
         After:=Start+Length(Node.TeX); Caret:=Shift(SourceCaret);
         Anchor:=Shift(FSelectionAnchor); Focus:=Shift(FSelectionFocus); Selected:=FSelected;
-        Value:=Copy(FSource,1,Start)+Copy(FSource,After+1,MaxInt);
+        Value:=ReplaceSourceRange(FSource,Start,After);
         FCleaningScript:=True;
         try Commit(Value,Caret); FSelectionAnchor:=Anchor; FSelectionFocus:=Focus; FSelected:=Selected;
         finally FCleaningScript:=False; end;
@@ -1029,7 +1016,7 @@ begin
   GetSourceSelection(A,B);
   if Caret>=0 then begin A:=Caret; B:=Caret; end;
   FFormulaSourceMode:=Value;
-  ParseSource; SetSourceSelection(A,B); Schedule;
+  ParseSource; SetSourceSelection(A,B);
   if Assigned(FLayout) then FLayout(Self);
   NotifySelection;
 end;
@@ -1083,7 +1070,7 @@ begin
   if Picture and not FPagedEditing then begin
     if FCollapsedDiagramStart=Offset then FCollapsedDiagramStart:=-1 else FCollapsedDiagramStart:=Offset;
   end else if FDiagramSourceStart=Offset then FDiagramSourceStart:=-1 else FDiagramSourceStart:=Offset;
-  ParseSource; SetSourceCaret(Caret); Schedule;
+  ParseSource; SetSourceCaret(Caret);
   if Assigned(FLayout) then FLayout(Self); NotifySelection;
 end;
 function TMathEditor.SourcePreviewNode:TMathNode;
@@ -1104,7 +1091,7 @@ begin
   if (Result<>nil) and (Result.SourcePreview<>nil) then Result:=nil;
 end;
 function TMathEditor.SourceFrameRects:TSelectionRects;
-var N,Last:TMathNode; I,J,A,Slide,Distance,Best:Integer; R:TRect; Bounds:TVectorImageBounds;
+var N,Last:TMathNode; I,A,Slide,Distance,Best:Integer; R:TRect; Bounds:TVectorImageBounds;
     Regions:TDraftRegions; Hover:TPoint;
 begin
   Result:=nil; N:=SourcePreviewNode; if N=nil then Exit;
@@ -1113,10 +1100,11 @@ begin
   if FPagedEditing and FRegistry.Presentation and (FHoverPreview<>nil) then begin
     Last:=N; while Last.Children.Count>0 do Last:=TMathNode(Last.Children.Last);
     Best:=MaxInt; Hover:=FSourceHover-Point(ImageLeft,ImageTop);
-    for I:=0 to High(FDraft.Regions) do if (FDraft.Regions[I].ID>=N.ID) and (FDraft.Regions[I].ID<=Last.ID) then begin
-      R:=FDraft.Regions[I].Bounds;
+    Regions:=FDraft.Regions;
+    for I:=0 to High(Regions) do if (Regions[I].ID>=N.ID) and (Regions[I].ID<=Last.ID) then begin
+      R:=Regions[I].Bounds;
       Distance:=Max(0,Max(R.Left-Hover.X,Hover.X-R.Right))+Max(0,Max(R.Top-Hover.Y,Hover.Y-R.Bottom));
-      if Distance<Best then begin Best:=Distance; Slide:=FDraft.Regions[I].Slide; end;
+      if Distance<Best then begin Best:=Distance; Slide:=Regions[I].Slide; end;
     end;
   end;
   if (FSourceFrameNode<>N) or (FSourceFrameSlide<>Slide) then begin
@@ -1130,15 +1118,7 @@ begin
       end;
     end else begin
       A:=MathSourceOffset(N)-Length(N.Prefix);
-      Regions:=FDraft.Regions;
-      if Slide>0 then begin
-        Regions:=Copy(Regions); J:=0;
-        for I:=0 to High(Regions) do if (Regions[I].Slide=0) or (Regions[I].Slide=Slide) then begin
-          Regions[J]:=Regions[I]; Inc(J);
-        end;
-        SetLength(Regions,J);
-      end;
-      FSourceFrameRects:=MathSelectionRects(FRoot,FFields,Regions,A,A+MathSourceLength(N));
+      FSourceFrameRects:=MathSelectionRects(FRoot,FDraft.FieldLookup,FDraft.Regions,A,A+MathSourceLength(N),Slide);
     end;
     if Length(FSourceFrameRects)=0 then begin
       R:=NodeBounds(N); OffsetRect(R,-ImageLeft,-ImageTop);
@@ -1172,6 +1152,7 @@ end;
 function TMathEditor.SourceToggleAt(X,Y:Integer; out Offset:Integer; out Formula:Boolean):Boolean;
 var Toggle:TDraftSourceToggle; N:TMathNode;
 begin
+  if FReadOnly and not FPagedEditing then Exit(False);
   EnsureDraft; Result:=False;
   for Toggle in FDraft.SourceToggles do if FDraft.SourceControlVisible(Toggle) and
     PtInRect(Toggle.Bounds,Point(X-ImageLeft,Y-ImageTop)) then begin
@@ -1184,7 +1165,7 @@ begin
   end;
 end;
 procedure TMathEditor.SetDocumentContext(Blocks:TStrings; Index:Integer; SharedContext:TTeXContext; const BeforeDeclarations:string; BeforeOffset:Integer);
-var I:Integer; ContextChanged:Boolean; Declarations:string;
+var I:Integer; Alignment:QWord; ContextChanged:Boolean; Declarations:string;
 begin
   { The document owns this stable list. Copying every block into every card
     duplicates the entire document once per paragraph. }
@@ -1195,32 +1176,45 @@ begin
     for I:=0 to Min(Index-1,Blocks.Count-1) do Inc(BeforeOffset,Length(Blocks[I]));
   end;
   if SharedContext=nil then for I:=0 to Min(Index-1,Blocks.Count-1) do
-    Declarations:=Declarations+TeXContextDeclarations(Blocks[I]);
-  ContextChanged:=(Blocks<>FDocumentBlocks) or (Index<>FDocumentIndex) or (Declarations<>FBeforeDeclarations) or
-    (SharedContext<>FSharedContext) or (SharedContext=nil);
+    Declarations:=Declarations+TeXContextDeclarations(Blocks[I],False,True);
+  if (Declarations<>FBeforeDeclarations) or (SharedContext<>FSharedContext) then FRegistryReady:=False;
+  ContextChanged:=(Blocks<>FDocumentBlocks) or (Index<>FDocumentIndex) or not FRegistryReady or (SharedContext=nil);
   if SharedContext<>nil then begin
-    ContextChanged:=ContextChanged or (FSharedRevision<>SharedContext.LayoutRevision);
+    Alignment:=SharedContext.ParagraphAlignmentKeyAt(Length(FPreamble)+BeforeOffset);
+    ContextChanged:=ContextChanged or (FSharedRevision<>SharedContext.LayoutRevision) or (Alignment<>FSharedAlignment);
     FSharedRevision:=SharedContext.LayoutRevision;
+    FSharedAlignment:=Alignment;
   end;
   FDocumentBlocks:=Blocks; FDocumentIndex:=Index; FSharedContext:=SharedContext;
   FBeforeOffset:=BeforeOffset; FBeforeDeclarations:=Declarations;
   if FDraft<>nil then FDraft.ContextOffset:=Length(FPreamble)+FBeforeOffset;
   LoadRegistry;
-  if ContextChanged then begin InvalidateDraft; FStyleContext:=#0; end;
+  if ContextChanged then begin InvalidateDraft; FSelectionStyleValid:=False; end;
 end;
-procedure TMathEditor.LoadRegistry(Force:Boolean);
-var Source,Key:string;
+procedure TMathEditor.SetParagraphContext(Document:TTeXDocument; Index:Integer; SharedContext:TTeXContext; const Folded:TSourceRanges);
+var Offset:Integer;
 begin
+  Offset:=Document.SourceOffset(Index,0);
+  if SharedContext=nil then SetDocumentContext(Document.Blocks,Index)
+  else SetDocumentContext(Document.Blocks,Index,SharedContext,Document.DeclarationsBefore(Index),Offset-Length(Document.Preamble));
+  SetFoldedRanges(Folded,Offset,Length(Document.Blocks[Index]));
+end;
+procedure TMathEditor.LoadRegistry;
+var Source:string;
+begin
+  if FRegistryReady then Exit;
   Source:=FPreamble+LineEnding+FBeforeDeclarations;
-  Key:=FDirectory+#0+FEngine+#0+Source;
-  if not Force and (FRegistry<>nil) and (Key=FMacroContext) then Exit;
   if FRegistry=nil then FRegistry:=TMacroRegistry.Create;
-  FRegistry.Load(Source,FDirectory,FEngine); FMacroContext:=Key; FreeAndNil(FHintNames);
+  if FReadOnly and (FSharedContext<>nil) then
+    FSharedContext.LoadPreviewRegistry(FRegistry,Source,FDirectory,FEngine)
+  else FRegistry.Load(Source,FDirectory,FEngine);
+  FHeadingDeclarations:=TeXContextDeclarations(FBeforeDeclarations);
+  FRegistryReady:=True; FreeAndNil(FHintNames);
 end;
 procedure TMathEditor.ParseSource;
-var N,Preview,CodeRoot:TMathNode; Error:string; Serial:Integer;
+var N,Preview:TMathNode; Error:string; Serial:Integer; SourceIndex:TMathSourceIndex;
   function SourcePreviews(Node:TMathNode):TMathNode;
-  var I:Integer; Code,Child,Replacement:TMathNode; Value:string;
+  var I:Integer; Child,Replacement:TMathNode; Value:string;
   begin
     Result:=Node;
     if IsSourcePreviewNode(Node) and (MathSourceOffset(Node)-Length(Node.Prefix)=FSourcePreviewStart) then begin
@@ -1228,23 +1222,22 @@ var N,Preview,CodeRoot:TMathNode; Error:string; Serial:Integer;
       if (Node.Kind=mkFormula) or IsProseGroup(Node) then begin
         Value:=Copy(Value,Length(Node.Prefix)+1,Length(Value)-Length(Node.Prefix)-Length(Node.Suffix));
         if Node.Children.Count=0 then Node.SourcePreview:=TMathNode.Create(mkRow)
-        else Node.SourcePreview:=TMathNode(Node.Children.Extract(Node.Children[0]));
+        else Node.SourcePreview:=TMathNode(Node.Children.Take(0));
         Node.Children.Clear;
       end else begin
         Result:=TMathNode.Create(mkSource); Result.SourcePreview:=Node;
       end;
       Result.SourcePreview.Parent:=nil;
-      Code:=Result.Add(TMathNode.Create(mkUnknownCommand)); Code.SourceEditing:=True;
-      Code.Add(TMathNode.Create(mkProse,Value)); Exit;
+      Result.Add(SourceCommand(Value,True)); Exit;
     end;
     for I:=0 to Node.Children.Count-1 do begin
       Child:=TMathNode(Node.Children[I]); Replacement:=SourcePreviews(Child);
       if Child=Replacement then Continue;
-      Node.Children.Extract(Child); Node.Children.Insert(I,Replacement); Replacement.Parent:=Node;
+      Node.Children.Take(I); Node.ReplaceChild(I,Replacement);
     end;
   end;
   procedure SourceDiagrams(Node:TMathNode);
-  var I:Integer; Preview,Code:TMathNode; Value:string;
+  var I:Integer; Preview:TMathNode; Value:string;
   begin
     if (Node.Kind=mkUnknownCommand) and not Node.SourceEditing and IsDiagramSource(Node.TeX) then begin
       if FPagedEditing then Node.SourceCollapsed:=MathSourceOffset(Node)-Length(Node.Prefix)<>FDiagramSourceStart
@@ -1256,10 +1249,9 @@ var N,Preview,CodeRoot:TMathNode; Error:string; Serial:Integer;
       Node.SourceExpanded:=True;
       if Node.Kind=mkDiagram then begin
         Value:=Node.TeX; Preview:=TMathNode.Create(mkDiagram,Node.Text);
-        while Node.Children.Count>0 do Preview.Add(TMathNode(Node.Children.Extract(Node.Children[0])));
+        Preview.AdoptChildren(Node);
         Node.SourcePreview:=Preview; Node.SourceEditing:=True;
-        Code:=Node.Add(TMathNode.Create(mkUnknownCommand)); Code.SourceEditing:=True;
-        Code.Add(TMathNode.Create(mkProse,Value));
+        Node.Add(SourceCommand(Value,True));
       end;
       Exit;
     end;
@@ -1281,25 +1273,23 @@ var N,Preview,CodeRoot:TMathNode; Error:string; Serial:Integer;
     for I:=0 to Node.Children.Count-1 do Renumber(TMathNode(Node.Children[I]),Grouped);
   end;
   procedure SourceDefinitions(Node:TMathNode);
-  var I:Integer; D:TCommandDefinition; Field,Code:TMathNode;
+  var I:Integer; D:TCommandDefinition; Field:TMathNode;
   begin
     if (Node.Kind=mkDefinition) and (Node.Children.Count=2) and
       (MathSourceOffset(Node)-Length(Node.Prefix)=FDefinitionSourceStart) and ReadCommandDefinition(Node.TeX,D) then begin
       Node.SourceExpanded:=True;
       Field:=TMathNode(Node.Children[1]); Field.Children.Clear; Field.Kind:=mkRow; Field.Text:='';
-      Code:=Field.Add(TMathNode.Create(mkUnknownCommand)); Code.Add(TMathNode.Create(mkProse,D.Body)); Exit;
+      Field.Add(SourceCommand(D.Body)); Exit;
     end;
     for I:=0 to Node.Children.Count-1 do SourceDefinitions(TMathNode(Node.Children[I]));
   end;
 begin
-  FHoverPreview:=nil;
-  if FDraft<>nil then FDraft.PinnedSourceOffset:=0;
+  FreeAndNil(FCodeFields); FSelectionStyleValid:=False;
   LoadRegistry; N:=nil; FFallback:=False;
   try
     if FCodeOnly and FDefinitionsInCode then N:=ParsePreambleCode(FSource,FRegistry)
     else if FCodeOnly then begin
-      N:=TMathNode.Create(mkRow); CodeRoot:=N.Add(TMathNode.Create(mkUnknownCommand));
-      CodeRoot.SourceEditing:=True; CodeRoot.Add(TMathNode.Create(mkProse,FSource));
+      N:=TMathNode.Create(mkRow); N.Add(SourceCommand(FSource,True));
     end else if FParagraph and (FInlineSourceA>=0) then N:=ParseParagraphSource(FSource,FRegistry,FInlineSourceA,FInlineSourceB)
     else if FParagraph then N:=ParseParagraph(FSource,FRegistry)
     else if not ParseMath(FSource,N,Error,FRegistry,True,@ParseParagraph) then
@@ -1314,50 +1304,75 @@ begin
     end;
   end;
   if FFormulaSourceMode and not FFallback then begin
-    if FParagraph then N:=SourcePreviews(N)
-    else begin
+    if FParagraph then begin
+      SourceIndex:=TMathSourceIndex.Create(N);
+      try N:=SourcePreviews(N); finally SourceIndex.Free; end;
+    end else begin
       Preview:=N; N:=TMathNode.Create(mkFormula); N.SourcePreview:=Preview;
-      CodeRoot:=N.Add(TMathNode.Create(mkUnknownCommand)); CodeRoot.SourceEditing:=True;
-      CodeRoot.Add(TMathNode.Create(mkProse,FSource));
+      N.Add(SourceCommand(FSource,True));
     end;
-    end;
+  end;
   if (FPagedEditing or (FDiagramSourceStart>=0) or (FCollapsedDiagramStart>=0)) and not FFallback then SourceDiagrams(N);
   if (FDefinitionSourceStart>=0) and not FFallback then SourceDefinitions(N);
   FoldMathSource(N,FFoldedRanges);
   Serial:=0; Renumber(N);
   FFields.Clear; FRoot.Free; FRoot:=N; MathFields(FRoot,FFields);
-  Inc(FFieldsRevision);
   if FFields.Count=0 then FFields.Add(FRoot);
-  FActive:=EnsureRange(FActive,0,FFields.Count-1); InvalidateDraft;
+  FActive:=EnsureRange(FActive,0,FFields.Count-1);
+  SourceTreeChanged;
+end;
+procedure TMathEditor.SourceTreeChanged(WordEdit:Boolean);
+begin
+  FNormalizedRange.First:=-1; FCellRange.Anchor:=-1; FCellRange.Table:=nil;
+  WordEdit:=WordEdit and (not FDraftDirty or FWordEdit);
+  FHoverPreview:=nil;
+  if FDraft<>nil then FDraft.PinnedSourceOffset:=0;
+  FLinkFirst:=-1; FLinkLast:=-1; InvalidateDraft; FWordEdit:=WordEdit; Invalidate;
+end;
+function TMathEditor.PreviewContext:TTeXContext;
+var Buffer:TAnsiStringBuilder; I:Integer;
+begin
+  if (FSharedContext<>nil) and (FDocumentIndex>=0) and (FDocumentIndex<FDocumentBlocks.Count) and
+     (FSource=FDocumentBlocks[FDocumentIndex]) then Exit(FSharedContext);
+  if FContext=nil then FContext:=TTeXContext.Create;
+  Result:=FContext;
+  if FDocumentBlocks.Count=0 then begin Result.Load(FPreamble+FSource,FDirectory,FEngine); Exit; end;
+  Buffer:=TAnsiStringBuilder.Create(Length(FPreamble)+FBeforeOffset+Length(FSource));
+  try
+    Buffer.Append(FPreamble);
+    for I:=0 to FDocumentBlocks.Count-1 do
+      if I=FDocumentIndex then Buffer.Append(FSource) else Buffer.Append(FDocumentBlocks[I]);
+    if FDocumentIndex<0 then Buffer.Append(FSource);
+    Result.Load(Buffer.ToString,FDirectory,FEngine);
+  finally Buffer.Free; end;
 end;
 procedure TMathEditor.EnsureDraft;
-var W,Points,Size,I,CaptionID,CaptionSpace:Integer; Scale:Double; FullSource,CaptionName:string;
+var W,Points,Size,CaptionID,CaptionSpace,Tail:Integer; Scale:Double; CaptionName:string;
     LayoutCanvas:TCanvas; CaptionNode,CaptionEnvironment:TMathNode;
 begin
-  if FRoot=nil then Exit;
   if FDraft=nil then FDraft:=TParagraphDraft.Create;
+  if FRoot=nil then Exit;
+  CaptionNode:=CurrentNode; Tail:=0;
+  if not FReadOnly and IsEmptyMathArgument(CaptionNode) and (CaptionNode.Slot=msTrailingRow) then
+    Tail:=CaptionNode.Parent.ID+1;
+  if Tail<>FDraft.ActiveGridTail then begin FDraft.ActiveGridTail:=Tail; FDraftDirty:=True; end;
   W:=TextLayoutWidth;
   if not FDraftDirty and (FDraft.Context<>nil) and (FDraftPageRevision<>FDraft.Context.PageRevision) then begin
     if HasPageReferences(FSource) then FDraftDirty:=True else FDraftPageRevision:=FDraft.Context.PageRevision;
   end;
   if FDraftDirty or (FDraftWidth<>W) then
   begin
-    FSourceFrameNode:=nil; FSourceFrameRects:=nil;
+    ResetHitGeometry;
     LoadRegistry;
     Scale:=FPreviewZoom;
-    if FReadOnly then begin
-      { Measuring a hidden preview must not create a native editing widget.
-        All measurements run on the GUI thread and share this small canvas. }
+    { Hidden previews and unrealized GTK3 editors measure on the GUI
+      thread. Share one independent canvas across paragraphs and pages. }
+    {$IFNDEF LCLgtk3}
+    if not FReadOnly then LayoutCanvas:=Canvas else
+    {$ENDIF}
+    begin
       if PreviewMeasureBitmap=nil then begin PreviewMeasureBitmap:=TBitmap.Create; PreviewMeasureBitmap.SetSize(1,1); end;
       LayoutCanvas:=PreviewMeasureBitmap.Canvas; LayoutCanvas.Font.Assign(Font);
-    end else begin
-    {$IFDEF LCLgtk3}
-    { Layout also runs before a card's native widget is realized. A control
-      canvas can then retain a destroyed GTK font/DC. Measure on an independent
-      surface and use the control canvas only in Paint. }
-    if FMeasureBitmap=nil then begin FMeasureBitmap:=TBitmap.Create; FMeasureBitmap.SetSize(1,1); end;
-    LayoutCanvas:=FMeasureBitmap.Canvas; LayoutCanvas.Font.Assign(Font);
-    {$ELSE}LayoutCanvas:=Canvas;{$ENDIF}
     end;
     if FTextStyleOverride<>nil then begin
       FDraft.TextStyleSeed:=FTextStyleOverride.Style; FDraft.TextColorSeed:=FTextStyleOverride.Color;
@@ -1369,23 +1384,16 @@ begin
     FDraft.DocumentFontSize:=Points; FDraft.PreserveColors:=FPreserveColors;
     FDraft.SourceFontName:=FSourceFontName; FDraft.SourceFontPixels:=FSourceFontPixels;
     FDraft.ShowDiagramSource:=False; FDraft.ShowSourceControls:=not FReadOnly or FPagedEditing;
+    FDraft.DeferSourceMap:=FReadOnly and FDeferLayout and not FPagedEditing;
     FDraft.OverlaySourceControls:=FPagedEditing;
     FDraft.HideEnvironmentCaptions:=FPagedEditing;
     FDraft.PageLayout:=FPagedEditing; FDraft.HideEditingMarks:=FPagedEditing;
     FDraft.DiagramSitePrefix:=IntToHex(PtrUInt(FDocumentBlocks),SizeOf(Pointer)*2);
-    FDraft.HeadingContext:=FPreamble+FBeforeDeclarations;
+    FDraft.HeadingContext:=FPreamble+FHeadingDeclarations;
     FDraft.Generated:=nil;
     if (FGeneratedPreview<>nil) and (FGeneratedPreview.Source=FSource) and not FCodeOnly and not FFormulaSourceMode and (FInlineSourceA<0) then
       FDraft.Generated:=FGeneratedPreview;
-    if (FSharedContext<>nil) and (FDocumentIndex>=0) and (FDocumentIndex<FDocumentBlocks.Count) and
-       (FSource=FDocumentBlocks[FDocumentIndex]) then FDraft.Context:=FSharedContext
-    else begin
-      FullSource:=FPreamble;
-      for I:=0 to FDocumentBlocks.Count-1 do if I=FDocumentIndex then FullSource:=FullSource+FSource else FullSource:=FullSource+FDocumentBlocks[I];
-      if FDocumentIndex<0 then FullSource:=FullSource+FSource;
-      if FContext=nil then FContext:=TTeXContext.Create;
-      FContext.Load(FullSource,FDirectory,FEngine); FDraft.Context:=FContext;
-    end;
+    FDraft.Context:=PreviewContext;
     FDraft.ContextOffset:=Length(FPreamble)+FBeforeOffset;
     if FParagraph and GeneratedBlock(FSource) and not FCodeOnly and not FFormulaSourceMode and (FInlineSourceA<0) then begin
       if FGeneratedPreview=nil then FGeneratedPreview:=TGeneratedPreview.Create;
@@ -1393,20 +1401,19 @@ begin
         FDraft.Generated:=FGeneratedPreview;
     end;
     FDraft.HeadingWithChapter:=(Pos('{book}',FPreamble)>0) or (Pos('{report}',FPreamble)>0);
-    FDraft.Layout(LayoutCanvas,FRoot,W,FParagraph or FFallback,Size,nil,FSource,Scale,Points*120*Scale/72.27);
+    FDraft.Layout(LayoutCanvas,FRoot,W,FParagraph or FFallback,Size,nil,FSource,Scale,
+      Points*120*Scale/72.27,FDraft.Context.ParagraphStyles(FPreamble,FHeadingDeclarations,FDirectory,FEngine),
+      nil,nil,FWordEdit and (FDraftWidth=W));
+    FWordEdit:=False;
     if FDraft.Context<>nil then FDraftPageRevision:=FDraft.Context.PageRevision;
     FDraftWidth:=W; FDraftDirty:=False; FCachedHeight:=Max(28,FDraft.Height+2);
     if FPagedEditing then FCachedHeight:=Max(1,FDraft.Height);
     Invalidate; { A deferred layout may keep the same height as its empty frame. }
   end;
-  if FCustomPages then FDraft.PlacePageLines(FPageShifts,FPageHeight)
-  else if FPageBody>0 then begin
-    FDraft.Paginate(FPageFirst,FPageBody,FPageGap);
-  end;
+  if FCustomPages then FDraft.PlacePageLines(FPageShifts,FPageHeight);
   CaptionID:=-1; CaptionSpace:=0; FPageCaptionPadding:=0;
   if FPagedEditing and not FReadOnly then begin
-    CaptionNode:=CurrentNode;
-    while (CaptionNode<>nil) and (CaptionNode.Kind<>mkFormula) do CaptionNode:=CaptionNode.Parent;
+    CaptionNode:=ContainingFormula(CurrentNode);
     if CaptionNode<>nil then begin
       CaptionID:=CaptionNode.ID;
       if (FHoverPreview=CaptionNode) and not FFormulaSourceMode then FPageCaptionPadding:=30;
@@ -1417,26 +1424,27 @@ begin
         Inc(CaptionSpace,Max(24,Round(24*FPreviewZoom)));
     end;
   end;
-  if FDraft.SetEditingSpace(CaptionID,CaptionSpace,FActiveSlide) then begin FSourceFrameNode:=nil; FSourceFrameRects:=nil; end;
+  if FDraft.SetEditingSpace(CaptionID,CaptionSpace,FActiveSlide) then ResetHitGeometry;
   FCachedHeight:=Max(28,FDraft.Height+2);
   if FPagedEditing then FCachedHeight:=Max(1,FDraft.Height);
 end;
-procedure TMathEditor.ConfigurePagination(FirstRoom,BodyHeight,Gap:Integer);
+procedure TMathEditor.SetPagedEditing(Value:Boolean);
 begin
-  if not FCustomPages and (FPageFirst=FirstRoom) and (FPageBody=BodyHeight) and (FPageGap=Gap) then Exit;
-  FCustomPages:=False; FPageShifts:=nil; FSourceFrameNode:=nil;
-  FPageFirst:=FirstRoom; FPageBody:=BodyHeight; FPageGap:=Gap; FCachedHeight:=0; Invalidate;
-  if (BodyHeight=0) and (FDraft<>nil) then FDraft.Paginate(0,0,0);
+  if FPagedEditing=Value then Exit;
+  FPagedEditing:=Value; FCustomPages:=False; FPageShifts:=nil;
+  InvalidateDraft; Invalidate;
 end;
-procedure TMathEditor.ConfigurePageLayout(const Shifts:TPageShifts; NewHeight,BodyHeight:Integer);
+procedure TMathEditor.ConfigurePageLayout(const Shifts:TPageShifts; NewHeight:Integer);
 begin
-  if FCustomPages and (FPageHeight=NewHeight) and (FPageBody=BodyHeight) and SamePageShifts(FPageShifts,Shifts) then Exit;
-  FCustomPages:=True; FPageShifts:=Copy(Shifts); FPageHeight:=NewHeight; FPageBody:=BodyHeight;
-  FSourceFrameNode:=nil;
+  if FCustomPages and (FPageHeight=NewHeight) and SamePageShifts(FPageShifts,Shifts) then Exit;
+  FCustomPages:=True; FPageShifts:=Copy(Shifts); FPageHeight:=NewHeight;
+  ResetHitGeometry;
   FCachedHeight:=0; Invalidate;
 end;
 function TMathEditor.PageLines:TPageLines;
 begin EnsureDraft; Result:=FDraft.PageLines; end;
+procedure TMathEditor.MeasurePageBlock(var Block:TPageBlock);
+begin EnsureDraft; FDraft.MeasurePageBlock(Block); end;
 function TMathEditor.NativeHeight:Integer;
 begin EnsureDraft; if FPagedEditing then Result:=Max(0,FDraft.NativeHeight) else Result:=Max(28,FDraft.NativeHeight+2); end;
 function TMathEditor.PageSourcesExpanded:Boolean;
@@ -1452,10 +1460,11 @@ begin
   FEmptyScriptStart:=-1;
   FParagraph:=False;
   FDocumentIndex:=-1; FDocumentBlocks:=FOwnDocumentBlocks; FOwnDocumentBlocks.Clear;
-  FSharedContext:=nil; FBeforeDeclarations:=''; FBeforeOffset:=0;
+  if FBeforeDeclarations<>'' then FRegistryReady:=False;
+  FSelectionStyleValid:=False; FSharedContext:=nil; FBeforeDeclarations:=''; FBeforeOffset:=0;
   FSource:=Source; FActive:=0; FSelected:=True; FCaret:=0; Error:='';
-  FUndo.Clear; FRedo.Clear;
-  ParseSource; Schedule; Result:=True;
+  FreeAndNil(FLocalDocument);
+  ParseSource; Result:=True;
 end;
 procedure TMathEditor.LoadParagraph(const Source:string; Preview:TPicture; const LayoutXML:string; LayoutPage:Integer; const Positions:string);
 begin
@@ -1470,7 +1479,7 @@ begin
   if FCommandHints<>nil then FCommandHints.Visible:=False;
   FSelectionAnchor:=-1; FSelectionFocus:=-1;
   FParagraph:=True; FSource:=Source; FActive:=0; FSelected:=False; FCaret:=0; FActiveSlide:=0;
-  FUndo.Clear; FRedo.Clear; ParseSource; Schedule;
+  FreeAndNil(FLocalDocument); ParseSource;
 end;
 procedure TMathEditor.SetGeneratedPreview(Image:TPreviewImage; const LayoutXML:string; LayoutPage:Integer);
 begin
@@ -1493,9 +1502,11 @@ begin EnsureDraft; HitField(X,Y); end;
 function TMathEditor.InMath:Boolean;
 begin Result:=not FFallback and (not FParagraph or IsMathField(CurrentNode)); end;
 procedure TMathEditor.MovePastNode(Node:TMathNode);
-var N,P:TMathNode; I,Offset,A,B,Distance,BestDistance:Integer;
+var N,P:TMathNode; I,Offset,A,B,Distance,BestDistance:Integer; SourceIndex:TMathSourceIndex;
 begin
-  Offset:=MathSourceOffset(Node)-Length(Node.Prefix)+Length(Node.TeX);
+  SourceIndex:=TMathSourceIndex.Create(FRoot);
+  try
+  Offset:=MathSourceOffset(Node)-Length(Node.Prefix)+MathSourceLength(Node);
   BestDistance:=MaxInt;
   for I:=0 to FFields.Count-1 do begin
     N:=TMathNode(FFields[I]); P:=N;
@@ -1504,10 +1515,11 @@ begin
     A:=MathSourceOffset(N); B:=A+Length(N.Text); if B<Offset then Continue;
     Distance:=Max(A-Offset,0);
     if Distance<BestDistance then begin
-      BestDistance:=Distance; FActive:=I; FCaret:=UTF8Length(Copy(N.Text,1,Max(0,Offset-A)));
+      BestDistance:=Distance; FActive:=I; FCaret:=FieldCharOffset(N.Text,Offset-A);
       if Distance=0 then Break;
     end;
   end;
+  finally SourceIndex.Free; end;
   if BestDistance=MaxInt then SetSourceCaret(Offset);
   FSelected:=False; FSelectionAnchor:=-1; FSelectionFocus:=-1;
   NotifySelection; Invalidate;
@@ -1582,10 +1594,10 @@ function TMathEditor.DeleteEmptyFormula:Boolean;
 var N:TMathNode; Start,Finish:Integer;
 begin
   Result:=False; N:=CurrentNode;
-  while (N<>nil) and (N.Kind<>mkFormula) do N:=N.Parent;
+  N:=ContainingFormula(N);
   if (N=nil) or (N.Children.Count=0) or (Trim(TMathNode(N.Children[0]).TeX)<>'') then Exit;
   Start:=MathSourceOffset(N)-Length(N.Prefix); Finish:=Start+Length(N.TeX);
-  Commit(Copy(FSource,1,Start)+Copy(FSource,Finish+1,MaxInt),Start); Result:=True;
+  Commit(ReplaceSourceRange(FSource,Start,Finish),Start); Result:=True;
 end;
 function TMathEditor.DeleteStructure:Boolean;
 var N,Argument,Command,EndingGroup,Field:TMathNode; Start,Finish,Position,I:Integer; Keep,Prefix,Rest,Value:string; SourceIndex:TMathSourceIndex;
@@ -1605,7 +1617,7 @@ var N,Argument,Command,EndingGroup,Field:TMathNode; Start,Finish,Position,I:Inte
     if IsStandaloneMathGroup(Node) and (Node.Prefix='{') and (MathSourceOffset(Node)=Position) then begin
       EndingGroup:=Node; OpeningBrace:=True;
     end;
-    if (IsStandaloneMathGroup(Node) or ((Node.Kind=mkGroup) and ((Pos('\left',Node.Prefix)=1) or (Trim(Node.Prefix)='\lvert') or (Trim(Node.Prefix)='\lVert') or (Trim(Node.Prefix)='\langle')))) and
+    if (IsStandaloneMathGroup(Node) or IsDelimiterGroup(Node)) and
        not OpeningBrace and ((L+Length(Node.TeX)=Position) or (L=Position)) then
     begin
       P:=N; while (P<>nil) and (P<>Node) do P:=P.Parent;
@@ -1647,18 +1659,18 @@ begin
   begin
     Start:=MathSourceOffset(EndingGroup)-Length(EndingGroup.Prefix); Finish:=Start+Length(EndingGroup.TeX);
     Keep:=Copy(EndingGroup.TeX,Length(EndingGroup.Prefix)+1,Length(EndingGroup.TeX)-Length(EndingGroup.Prefix)-Length(EndingGroup.Suffix));
-   Commit(Copy(FSource,1,Start)+Keep+Copy(FSource,Finish+1,MaxInt),Start+IfThen(OpeningBrace or (Position=Start),0,Length(Keep))); Exit(True);
+   Commit(ReplaceSourceRange(FSource,Start,Finish,Keep),Start+IfThen(OpeningBrace or (Position=Start),0,Length(Keep))); Exit(True);
   end;
   while (Argument<>nil) and (Argument.Parent<>nil) do
   begin
     Command:=Argument.Parent;
-    if (IsStandaloneMathGroup(Command) or ((Command.Kind=mkGroup) and ((Pos('\left',Command.Prefix)=1) or (Trim(Command.Prefix)='\lvert') or (Trim(Command.Prefix)='\lVert') or (Trim(Command.Prefix)='\langle')))) and
+    if (IsStandaloneMathGroup(Command) or IsDelimiterGroup(Command)) and
        (Position=MathSourceOffset(Command)) then
     begin
       Start:=MathSourceOffset(Command)-Length(Command.Prefix);
       Keep:=Copy(Command.TeX,Length(Command.Prefix)+1,Length(Command.TeX)-Length(Command.Prefix)-Length(Command.Suffix));
       Finish:=Start+Length(Command.TeX);
-    Commit(Copy(FSource,1,Start)+Keep+Copy(FSource,Finish+1,MaxInt),Start); Exit(True);
+    Commit(ReplaceSourceRange(FSource,Start,Finish,Keep),Start); Exit(True);
     end;
     if (Command.Kind=mkCommand) and (Position=MathSourceOffset(Argument)) then
     begin
@@ -1666,7 +1678,7 @@ begin
       Keep:=Argument.TeX;
       if Argument.Kind in [mkGroup,mkOptional] then
         Keep:=Copy(Keep,Length(Argument.Prefix)+1,Length(Keep)-Length(Argument.Prefix)-Length(Argument.Suffix));
-    Commit(Copy(FSource,1,Start)+Keep+Copy(FSource,Finish+1,MaxInt),Start); Exit(True);
+    Commit(ReplaceSourceRange(FSource,Start,Finish,Keep),Start); Exit(True);
     end;
     Argument:=Argument.Parent;
   end;
@@ -1711,14 +1723,14 @@ begin
   finally SourceIndex.Free; end;
   if not Result then Exit;
   while (Position<Length(FSource)) and (FSource[Position+1] in [' ',#9]) do Inc(Position);
-  Commit(Copy(FSource,1,Start)+Copy(FSource,Position+1,MaxInt),Start);
+  Commit(ReplaceSourceRange(FSource,Start,Position),Start);
 end;
 function TMathEditor.DeleteVerbatim(Key:Word):Boolean;
 var Node,Verbatim:TMathNode; Position,Start,ContentStart,ContentEnd,Finish,A,B:Integer;
   procedure Find(N:TMathNode);
   var I,L,R:Integer;
   begin
-    if (N.Kind=mkGroup) and ((Copy(N.Prefix,1,5)='\verb') or (Copy(N.Prefix,1,10)='\lstinline')) then begin
+    if InlineLiteralGroup(N) then begin
       L:=MathSourceOffset(N)-Length(N.Prefix); R:=L+Length(N.TeX);
       if ((Position>L) and (Position<R)) or ((Key=VK_BACK) and (Position=R)) or
         ((Key=VK_DELETE) and (Position=L)) then Verbatim:=N;
@@ -1747,24 +1759,16 @@ begin
   Node:=TMathNode(Verbatim.Children[0]); Position:=EnsureRange(Position,ContentStart,ContentEnd);
   A:=UTF8Length(Copy(FSource,ContentStart+1,Position-ContentStart)); B:=A;
   if Key=VK_BACK then Dec(A) else Inc(B);
-  A:=ContentStart+Length(UTF8Copy(Node.Text,1,Max(0,A)));
-  B:=ContentStart+Length(UTF8Copy(Node.Text,1,B));
-  Commit(Copy(FSource,1,A)+Copy(FSource,B+1,MaxInt),A); Result:=True;
+  A:=ContentStart+FieldByteOffset(Node.Text,A);
+  B:=ContentStart+FieldByteOffset(Node.Text,B);
+  Commit(ReplaceSourceRange(FSource,A,B),A); Result:=True;
 end;
 function TMathEditor.Formula:string;
 begin Result:=FSource; end;
 function TMathEditor.CurrentNode:TMathNode;
 begin Result:=nil; if (FActive>=0) and (FActive<FFields.Count) then Result:=TMathNode(FFields[FActive]); end;
-procedure TMathEditor.Schedule;
-begin
-  FError:=''; FLinkFirst:=-1; FLinkLast:=-1; InvalidateDraft; Invalidate;
-end;
 function TMathEditor.GetReady:Boolean;
 begin EnsureDraft; Result:=FRoot<>nil; end;
-function TMathEditor.GetInputPending:Boolean;
-begin Result:=False; end;
-function TMathEditor.GetRendering:Boolean;
-begin Result:=False; end;
 function TMathEditor.GetLayoutPending:Boolean;
 begin Result:=FDraftDirty or (FDraft=nil) or (FCachedHeight=0) or (FDraftWidth<>TextLayoutWidth); end;
 function TMathEditor.TextLayoutWidth:Integer;
@@ -1799,7 +1803,7 @@ begin
   if (FCachedHeight=0) or (FDraftWidth<>TextLayoutWidth) then EnsureDraft;
   Result:=Max(28,FCachedHeight);
   if FPagedEditing then Result:=Max(1,FCachedHeight);
-  if not FReadOnly and (FPageBody=0) then Inc(Result,12); { Room for the current command's name. }
+  if not FReadOnly and not FCustomPages then Inc(Result,12); { Room for the current command's name. }
   R:=SourceDisclosureBounds;
   if R.Width>0 then Result:=Max(Result,R.Bottom+2);
   R:=MarginNoteBounds; if not R.IsEmpty then Result:=Max(Result,R.Bottom+2);
@@ -1824,7 +1828,7 @@ begin Result:=FieldBounds(Index); OffsetRect(Result,ImageLeft,ImageTop); end;
 function TMathEditor.ActiveRegions:TDraftRegions;
 var I,J,First:Integer; N:TMathNode; Regions:TDraftRegions;
 begin
-  Result:=nil;
+  Result:=nil; J:=0;
   EnsureDraft; Regions:=FDraft.Regions;
   N:=CurrentNode;
   while N<>nil do
@@ -1840,24 +1844,23 @@ begin
     for I:=0 to High(Regions) do
       if (Regions[I].ID=N.ID) and ((Regions[I].Slide=0) or (Regions[I].Slide=FActiveSlide)) then
       begin
-        J:=Length(Result); SetLength(Result,J+1); Result[J]:=Regions[I];
-        OffsetRect(Result[J].Bounds,ImageLeft,ImageTop);
+        if J=Length(Result) then SetLength(Result,Max(4,J*2));
+        Result[J]:=Regions[I]; OffsetRect(Result[J].Bounds,ImageLeft,ImageTop); Inc(J);
       end;
-    if Length(Result)>0 then Exit;
+    if J>0 then begin SetLength(Result,J); Exit; end;
     N:=N.Parent;
   end;
 end;
 function TMathEditor.FieldBounds(Index:Integer):TRect;
-var N:TMathNode; I:Integer;
+var N:TMathNode; Region:TDraftRegion;
 begin
   EnsureDraft; Result:=Rect(10,10,30,34);
   if (Index<0) or (Index>=FFields.Count) then Exit;
   N:=TMathNode(FFields[Index]);
-  for I:=0 to High(FDraft.Regions) do if (FDraft.Regions[I].ID=N.ID) and
-    ((FActiveSlide=0) or (FDraft.Regions[I].Slide=0) or (FDraft.Regions[I].Slide=FActiveSlide)) then begin
-    Result:=FDraft.Regions[I].Bounds;
-    if (Index<>FActive) or ((FCaret>=FDraft.Regions[I].FirstChar) and
-       (FCaret<=FDraft.Regions[I].FirstChar+FDraft.Regions[I].CharCount)) then Exit;
+  for Region in FDraft.Regions do if (Region.ID=N.ID) and
+    ((FActiveSlide=0) or (Region.Slide=0) or (Region.Slide=FActiveSlide)) then begin
+    Result:=Region.Bounds;
+    if (Index<>FActive) or ((FCaret>=Region.FirstChar) and (FCaret<=Region.FirstChar+Region.CharCount)) then Exit;
   end;
 end;
 procedure TMathEditor.WMGetDlgCode(var Message:TLMGetDlgCode);
@@ -1885,12 +1888,10 @@ var Previous,Node:TMathNode; R,B:TRect; Old,OldDraft,Position:TPoint; OldPin,Pin
 begin
   { Native mouse notifications can arrive after an offscreen cache was freed,
     or before a newly visible paragraph has received its first paint. }
-  if FDraft=nil then begin FSourceHover:=Point(X,Y); FHoverPreview:=nil; Exit; end;
+  if (FDraft=nil) or (FReadOnly and not FPagedEditing) then begin FSourceHover:=Point(X,Y); FHoverPreview:=nil; Exit; end;
   Previous:=FHoverPreview; R:=Rect(0,0,0,0); B:=R; Old:=FSourceHover; OldDraft:=FDraft.SourceHover;
-  if not FReadOnly or FPagedEditing then begin
-    Node:=SourcePreviewNode;
-    if Node<>nil then begin R:=NodeBounds(Node); InflateRect(R,3,3); B:=SourceDisclosureBounds; end;
-  end;
+  Node:=SourcePreviewNode;
+  if Node<>nil then begin R:=NodeBounds(Node); InflateRect(R,3,3); B:=SourceDisclosureBounds; end;
   EnsureDraft;
   Position:=Point(X-ImageLeft,Y-ImageTop); OldPin:=FDraft.PinnedSourceOffset; Pin:=0;
   { Test the already visible controls before looking through them at the next
@@ -1901,7 +1902,7 @@ begin
   end;
   if not ButtonHit and PtInRect(B,Point(X,Y)) then begin ButtonHit:=True; Pin:=-1; end;
   FSourceHover:=Point(X,Y); FDraft.SourceHover:=Position; FDraft.PinnedSourceOffset:=Pin;
-  if (FReadOnly and not FPagedEditing) or FDragging then Exit;
+  if FDragging then Exit;
   if Pin>0 then FHoverPreview:=nil
   else if not ButtonHit then begin
     Node:=FDraft.SourcePreviewAt(FDraft.SourceHover);
@@ -1930,27 +1931,21 @@ begin
     FRegistry.Presentation and (Old<>FSourceHover) then Invalidate;
 end;
 procedure TMathEditor.UpdateLinkHover(CtrlPressed:Boolean);
-var Regions:TDraftRegions; Region:TDraftRegion; I,J,K,Offset,First,Last,Distance,Best:Integer; N:TMathNode; Target:string;
+var Region:TDraftRegion; K,Offset,First,Last:Integer; N:TMathNode; Target:string; P:TPoint;
 begin
   if not CtrlPressed then begin ClearLinkHover; Exit; end;
+  EnsureDraft;
   if GeneratedTextActive then begin
     FGeneratedHover:=GeneratedLinkAt(FLinkMouse.X,FLinkMouse.Y);
     if FGeneratedHover>=0 then Cursor:=crHandPoint else Cursor:=crIBeam;
     Invalidate; Exit;
   end;
-  Regions:=ScreenRegions; Offset:=-1;
-  for Region in Regions do begin
-    if not PtInRect(Region.Bounds,FLinkMouse) then Continue;
-    for I:=0 to FFields.Count-1 do begin
-      N:=TMathNode(FFields[I]); if N.ID<>Region.ID then Continue;
-      Best:=MaxInt; K:=0;
-      for J:=0 to Region.CharCount do if J<Length(Region.Stops) then begin
-        Distance:=Abs(FLinkMouse.X-Region.Bounds.Left-Region.Stops[J]);
-        if Distance<Best then begin Best:=Distance; K:=J; end;
-      end;
-      Offset:=MathSourceOffset(N)+Length(UTF8Copy(N.Text,1,Region.FirstChar+K)); Break;
-    end;
-    if Offset>=0 then Break;
+  P:=Point(FLinkMouse.X-ImageLeft,FLinkMouse.Y-ImageTop); Offset:=-1;
+  for Region in FDraft.Regions do begin
+    if not PtInRect(Region.Bounds,P) then Continue;
+    N:=FDraft.FieldLookup.Find(Region.ID); if N=nil then Continue;
+    K:=Region.FirstChar+NearestTextStop(Region,P.X);
+    Offset:=MathSourceOffset(N)+FieldByteOffset(N.Text,K); Break;
   end;
   if not LinkedTeXInputRange(FSource,Offset,First,Last) and
      not TeXHyperlinkAt(FSource,Offset,Target,First,Last) then begin ClearLinkHover; Exit; end;
@@ -1977,51 +1972,47 @@ begin
       R.Left+Round(Bounds.Right*R.Width),R.Top+Round(Bounds.Bottom*R.Height)); Exit;
   end;
   if FLinkFirst<0 then Exit;
-  Result:=MathSelectionRects(FRoot,FFields,ScreenRegions,FLinkFirst,FLinkLast);
+  Result:=ScreenSelection(FLinkFirst,FLinkLast,0);
 end;
-function TMathEditor.ScreenRegions:TDraftRegions;
-var I:Integer;
+function TMathEditor.ScreenSelection(A,B,Slide:Integer):TSelectionRects;
+var I,X,Y:Integer;
 begin
-  EnsureDraft; Result:=Copy(FDraft.Regions);
-  for I:=0 to High(Result) do
-    OffsetRect(Result[I].Bounds,ImageLeft,ImageTop);
+  EnsureDraft;
+  Result:=MathSelectionRects(FRoot,FDraft.FieldLookup,FDraft.Regions,A,B,Slide);
+  X:=ImageLeft; Y:=ImageTop;
+  for I:=0 to High(Result) do OffsetRect(Result[I],X,Y);
 end;
 procedure TMathEditor.NormalizeSelection(var A,B:Integer);
 begin
   if (FInlineSourceA>=0) and (A>=FInlineSourceA) and (B<=FInlineSourceB) then Exit;
-  if not FCodeOnly or (FDefinitionsInCode and EditingDefinition) then NormalizeMathSelection(FRoot,A,B);
+  if FCodeOnly and not (FDefinitionsInCode and EditingDefinition) then Exit;
+  if (A=FNormalizedRange.First) and (B=FNormalizedRange.After) then begin
+    A:=FNormalizedRange.Left; B:=FNormalizedRange.Right; Exit;
+  end;
+  FNormalizedRange.First:=A; FNormalizedRange.After:=B;
+  NormalizeMathSelection(FRoot,A,B,FSource);
+  FNormalizedRange.Left:=A; FNormalizedRange.Right:=B;
 end;
 function TMathEditor.SelectionRange(out A,B:Integer):Boolean;
 var Ranges:TSourceRanges;
 begin
-  A:=SourceCaret; if FSelectionFocus>=0 then A:=FSelectionFocus; B:=A;
+  A:=FSelectionFocus; if A<0 then A:=SourceCaret; B:=A;
   Result:=(FSelectionAnchor>=0) and (FSelectionAnchor<>A);
   if Result then begin
     B:=Max(A,FSelectionAnchor); A:=Min(A,FSelectionAnchor);
-    if SelectingTableCells then begin Ranges:=SelectedSourceRanges; A:=Ranges[0].Start; B:=Ranges[High(Ranges)].Finish; end
-    else NormalizeSelection(A,B);
-  end;
-end;
-function TMathEditor.SelectionTouchesMath(A,B:Integer):Boolean;
-var I,L,R:Integer; N:TMathNode;
-begin
-  Result:=False;
-  for I:=0 to FFields.Count-1 do
-  begin
-    N:=TMathNode(FFields[I]); L:=MathSourceOffset(N); R:=L+Length(N.Text);
-    if IsMathField(N) and (A<=R) and (B>=L) then Exit(True);
+    if SelectingTableCells then begin
+      Ranges:=SelectedSourceRanges;
+      if Length(Ranges)>0 then begin A:=Ranges[0].Start; B:=Ranges[High(Ranges)].Finish; Exit; end;
+    end;
+    NormalizeSelection(A,B);
   end;
 end;
 function TMathEditor.SelectedRects:TSelectionRects;
-var A,B,I,J:Integer; Regions:TDraftRegions;
+var A,B:Integer;
 begin
   if GeneratedTextActive then Exit(GeneratedRects);
   Result:=nil; if not SelectionRange(A,B) then Exit;
-  Regions:=ScreenRegions; J:=0;
-  for I:=0 to High(Regions) do if (FActiveSlide=0) or (Regions[I].Slide=0) or (Regions[I].Slide=FActiveSlide) then begin
-    Regions[J]:=Regions[I]; Inc(J);
-  end;
-  SetLength(Regions,J); Result:=MathSelectionRects(FRoot,FFields,Regions,A,B);
+  Result:=ScreenSelection(A,B,FActiveSlide);
 end;
 procedure TMathEditor.PaintSelection;
 begin DrawSelectionOutline(Canvas,SelectedRects); end;
@@ -2048,21 +2039,18 @@ begin
   Result:=SourceCaret;
 end;
 function TMathEditor.CaretPoint:TPoint;
-var R:TDraftRegions; J,Stop:Integer; Bounds:TRect; Optional:TMathNode;
+var R:TDraftRegions; J:Integer; Bounds:TRect; Optional:TMathNode;
 begin
   if GeneratedTextActive then begin Bounds:=GeneratedCaretBounds; Exit(Point(Bounds.Left,(Bounds.Top+Bounds.Bottom) div 2)); end;
   Optional:=MissingOptionalArgument(CurrentNode);
   if (Optional<>nil) and (SourceCaret=FOptionalResumeOffset) then begin
     Bounds:=NodeBounds(Optional);
-    Exit(Point(Bounds.Left+Round(Bounds.Width*FOptionalResumeCaret/Max(1,Length(Optional.Text))),
+    Exit(Point(Bounds.Left+Round(Double(Bounds.Width)*FOptionalResumeCaret/Max(1,Length(Optional.Text))),
       (Bounds.Top+Bounds.Bottom) div 2));
   end;
   R:=ActiveRegions; Result:=Point(10,10); J:=CaretRegion(R);
   if J<0 then Exit;
-  Stop:=EnsureRange(FCaret-R[J].FirstChar,0,R[J].CharCount);
-  Result:=Point(R[J].Bounds.Left,(R[J].Bounds.Top+R[J].Bounds.Bottom) div 2);
-  if Stop<Length(R[J].Stops) then Inc(Result.X,R[J].Stops[Stop])
-  else Inc(Result.X,Round((R[J].Bounds.Right-R[J].Bounds.Left)*Stop/Max(1,R[J].CharCount)));
+  Result:=Point(R[J].CaretX(FCaret-R[J].FirstChar),(R[J].Bounds.Top+R[J].Bounds.Bottom) div 2);
 end;
 function TMathEditor.CaretRegion(const Regions:TDraftRegions):Integer;
 var I:Integer; AtParagraphEnd,Units:Boolean;
@@ -2121,7 +2109,7 @@ var FormulaNode:TMathNode;
 begin
   Result:=Rect(0,0,0,0); if not InMath then Exit;
   FormulaNode:=CurrentNode;
-  while (FormulaNode<>nil) and (FormulaNode.Kind<>mkFormula) do FormulaNode:=FormulaNode.Parent;
+  FormulaNode:=ContainingFormula(FormulaNode);
   if FormulaNode=nil then FormulaNode:=FRoot;
   Result:=NodeBounds(FormulaNode);
 end;
@@ -2138,12 +2126,12 @@ begin
     if Command<>'' then begin
       CommandName:='\'+Command;
       if Command='begin' then CommandName:=CommandName+'{'+ReadTeXGroup(Source,P,'{','}')+'}'
-      else if (Command='left') or (Command='right') or (Command='lvert') or (Command='lVert') or (Command='langle') or
+      else if IsDelimiterGroup(N) or
         ((Pos('big',Command)=1) and (N.Suffix<>'')) then
-        CommandName:=Trim(N.Prefix)+' … '+Trim(N.Suffix);
+        CommandName:=Trim(N.Prefix)+string(' … ')+Trim(N.Suffix);
       Exit(N);
     end;
-    if (N.Kind=mkFormula) and (Source<>'') then begin CommandName:=Source+'…'+N.Suffix; Exit(N); end;
+    if (N.Kind=mkFormula) and (Source<>'') then begin CommandName:=Source+string('…')+N.Suffix; Exit(N); end;
     N:=N.Parent;
   end;
 end;
@@ -2198,7 +2186,7 @@ begin
   if Assigned(FBackgroundPaint) then FBackgroundPaint(Self)
   else begin Canvas.Brush.Color:=PaperColor; Canvas.FillRect(ClientRect); end;
   if FReadOnly and FDeferLayout and LayoutPending then begin
-    if (FDraft<>nil) and (FDraft.RootBox<>nil) then FDraft.Paint(Canvas,nil,nil,ImageLeft,ImageTop);
+    if (FDraft<>nil) and (FDraft.RootBox<>nil) then FDraft.Paint(Canvas,nil,nil,ImageLeft,ImageTop,False);
     Canvas.Brush.Style:=bsClear; Canvas.Pen.Color:=clGray; Canvas.Pen.Width:=1;
     if FPreviewFrame=1 then Canvas.Pen.Color:=$16A9CF else if FPreviewFrame=2 then Canvas.Pen.Color:=$3535DC;
     Canvas.Rectangle(1,1,Width-1,Height-1); Exit;
@@ -2236,8 +2224,7 @@ begin
     Position:=EnsureRange(FCaret-Regions[Chosen].FirstChar,0,Regions[Chosen].CharCount);
     if N.Kind in [mkCommand,mkTextCommand] then
       if FCaret=0 then Position:=0 else Position:=Regions[Chosen].CharCount;
-    if Position<Length(Regions[Chosen].Stops) then X:=R.Left+Regions[Chosen].Stops[Position]
-    else X:=R.Left+Round((R.Right-R.Left)*Position/Max(1,Regions[Chosen].CharCount));
+    X:=Regions[Chosen].CaretX(Position);
     if (SourceCaret=FOptionalResumeOffset) and (MissingOptionalArgument(N)<>nil) then X:=CaretPoint.X;
     Canvas.Pen.Color:=Ink; Canvas.Pen.Style:=psSolid; Canvas.Pen.Width:=2;
     if (Position=0) or (Position=Regions[Chosen].CharCount) then Canvas.Pen.Width:=3;
@@ -2282,7 +2269,7 @@ begin
   SelectField((FActive+Delta+FFields.Count) mod FFields.Count);
 end;
 procedure TMathEditor.SnapProseCaret(Delta:Integer);
-var N:TMathNode; Count,I,A,B,Newlines:Integer; Ch:string;
+var N:TMathNode; A,B:Integer;
 begin
   if UnitTokenAt(FCaret,A,B) then begin
     if Delta<0 then FCaret:=A else FCaret:=B;
@@ -2293,18 +2280,8 @@ begin
     Exit;
   end;
   if IsCodeField(N) then Exit;
-  Count:=UTF8Length(N.Text);
-  { Collapsed interword spaces share one stop; a paragraph separator is a
-    different boundary. Never move a freshly typed space across blank lines. }
-  A:=FCaret; B:=FCaret; Newlines:=0;
-  while (A>0) and (UTF8Copy(N.Text,A,1)[1] in [' ',#9,#10,#13]) do Dec(A);
-  while (B<Count) and (UTF8Copy(N.Text,B+1,1)[1] in [' ',#9,#10,#13]) do Inc(B);
-  for I:=A+1 to B do begin Ch:=UTF8Copy(N.Text,I,1); if Ch=#10 then Inc(Newlines); end;
-  if Newlines>=2 then Exit;
-  while (FCaret>0) and (FCaret<Count) and
-    (UTF8Copy(N.Text,FCaret,1)[1] in [' ',#9,#10,#13]) and
-    (UTF8Copy(N.Text,FCaret+1,1)[1] in [' ',#9,#10,#13]) do
-      Inc(FCaret,Delta);
+  if InterwordSpace(N.Text,FCaret,A,B) and (FCaret>A) and (FCaret<B) then
+    if Delta<0 then FCaret:=A else FCaret:=B;
 end;
 function TMathEditor.NativeUnitField:Boolean;
 var N:TMathNode; Info:TMacroInfo;
@@ -2323,41 +2300,48 @@ begin
   S:=CurrentNode.Text; P:=1;
   while P<=Length(S) do begin
     if S[P]<>'\' then begin Inc(P); Continue; end;
-    A:=P; ReadTeXCommand(S,P); First:=UTF8Length(Copy(S,1,A-1)); Last:=UTF8Length(Copy(S,1,P-1));
+    A:=P; ReadTeXCommand(S,P); First:=FieldCharOffset(S,A-1); Last:=FieldCharOffset(S,P-1);
     if (Offset>First) and (Offset<Last) then Exit(True);
   end;
 end;
 function TMathEditor.MoveGridRow(Delta:Integer):Boolean;
 type TCell=record Start,Finish,Row,Col:Integer; end;
-var Env,Body,N:TMathNode; Cells:array of TCell; R,C,Start,I,K,Current,Target,Position,Desired:Integer;
+var Env,Body,N:TMathNode; Cells:array of TCell; R,C,Start,I,K,Current,Target,Position,Desired,Best:Integer; SourceIndex:TMathSourceIndex;
   procedure AddCell(Finish:Integer);
   begin K:=Length(Cells); SetLength(Cells,K+1); Cells[K].Start:=Start; Cells[K].Finish:=Finish; Cells[K].Row:=R; Cells[K].Col:=C; end;
 begin
   Result:=False; Env:=CurrentMathGrid;
   if (Env=nil) or (Env.Children.Count=0) then Exit;
+  SourceIndex:=TMathSourceIndex.Create(FRoot);
+  try
   Body:=TMathNode(Env.Children.Last); R:=0; C:=0; Start:=MathSourceOffset(Body); Cells:=nil;
   for I:=0 to Body.Children.Count-1 do begin
     N:=TMathNode(Body.Children[I]);
     if (N.Kind=mkRaw) and ((N.Text='&') or (Copy(N.Text,1,2)='\\')) then begin
-      AddCell(MathSourceOffset(N)); Start:=MathSourceOffset(N)+Length(N.TeX);
+      AddCell(MathSourceOffset(N)); Start:=MathSourceOffset(N)+MathSourceLength(N)-Length(N.Prefix);
       if N.Text='&' then Inc(C) else begin Inc(R); C:=0; end;
     end;
   end;
-  AddCell(MathSourceOffset(Body)+Length(Body.TeX)); Position:=SourceCaret; Current:=0;
+  AddCell(MathSourceOffset(Body)+MathSourceLength(Body)-Length(Body.Prefix)-Length(Body.Suffix)); Position:=SourceCaret; Current:=0;
   for I:=0 to High(Cells) do if (Position>=Cells[I].Start) and (Position<=Cells[I].Finish) then Current:=I;
   Target:=-1;
   for I:=0 to High(Cells) do if (Cells[I].Row=Cells[Current].Row+Delta) and (Cells[I].Col<=Cells[Current].Col) then Target:=I;
-  Result:=True; if Target<0 then begin Result:=False; Exit; end;
+  if Target<0 then Exit;
   Desired:=Cells[Target].Start+Min(Position-Cells[Current].Start,Cells[Target].Finish-Cells[Target].Start);
-  SetSourceCaret(Desired);
+  Best:=-1;
   for I:=0 to FFields.Count-1 do begin
     N:=TMathNode(FFields[I]); K:=MathSourceOffset(N);
     if (K>=Cells[Target].Start) and (K<=Cells[Target].Finish) then begin
-      FActive:=I; FCaret:=UTF8Length(Copy(N.Text,1,EnsureRange(Desired-K,0,Length(N.Text))));
+      Best:=I; FCaret:=FieldCharOffset(N.Text,Desired-K);
       if K+Length(N.Text)>=Desired then Break;
     end;
   end;
-  FSelected:=False; Invalidate;
+  finally SourceIndex.Free; end;
+  if Best<0 then SetSourceCaret(Desired)
+  else begin
+    FActive:=Best; FVerticalRun:=False; FSelectionAnchor:=-1; FSelectionFocus:=-1;
+  end;
+  FSelected:=False; Invalidate; Result:=True;
 end;
 function TMathEditor.EditList(Key:Word):Boolean;
 var Item,Env,Body,N:TMathNode; A,B,P,I,Index,EnvStart,EnvEnd,ContentStart:Integer; Content,Replacement:string;
@@ -2396,7 +2380,7 @@ begin
         Break;
       end;
     if Trim(Content)<>'' then begin
-      Replacement:=LineEnding+'\item '; Commit(Copy(FSource,1,P)+Replacement+Copy(FSource,P+1,MaxInt),P+Length(Replacement)); Result:=True; Exit;
+      Replacement:=LineEnding+'\item '; Commit(ReplaceSourceRange(FSource,P,P,Replacement),P+Length(Replacement)); Result:=True; Exit;
     end;
     { Repeated Enter keeps one editable empty item. }
     Result:=True; Exit;
@@ -2406,7 +2390,7 @@ begin
   for I:=Index-1 downto 0 do begin
     N:=TMathNode(Body.Children[I]);
     if Pos('\item',N.Prefix)=1 then begin
-    Commit(Copy(FSource,1,A)+Content+Copy(FSource,B+1,MaxInt),A); Result:=True; Exit;
+    Commit(ReplaceSourceRange(FSource,A,B,Content),A); Result:=True; Exit;
     end;
   end;
   EnvStart:=MathSourceOffset(Env)-Length(Env.Prefix); EnvEnd:=EnvStart+Length(Env.TeX);
@@ -2435,89 +2419,84 @@ begin
     while (A>0) and (FSource[A] in [' ',#9,#10,#13]) do Dec(A);
     while (B<Length(FSource)) and (FSource[B+1] in [' ',#9,#10,#13]) do Inc(B);
     Value:=LineEnding+LineEnding;
-   Commit(Copy(FSource,1,A)+Value+Copy(FSource,B+1,MaxInt),A+Length(Value));
+   Commit(ReplaceSourceRange(FSource,A,B,Value),A+Length(Value));
   end;
   Result:=True;
 end;
 function TMathEditor.FractionNeighbor(Delta:Integer):TMathNode;
-var N,P:TMathNode; I,First:Integer; Fraction:Boolean;
+var N,P:TMathNode; I,First:Integer;
 begin
   Result:=nil; N:=CurrentNode;
   if IsCodeField(N) then Exit;
   while (N<>nil) and (N.Parent<>nil) do begin
-    P:=N.Parent;
-    Fraction:=(P.Kind in [mkFraction,mkBinomial]) or ((P.Kind=mkCommand) and
-      ((P.Text='\frac') or (P.Text='\dfrac') or (P.Text='\tfrac') or (P.Text='\cfrac') or
-       (P.Text='\binom') or (P.Text='\dbinom') or (P.Text='\tbinom') or (P.Text='\genfrac')));
-    if Fraction and (P.Children.Count>=2) then begin
-      First:=P.Children.Count-2; I:=P.Children.IndexOf(N);
+    P:=N.Parent; First:=P.FractionStart;
+    if First>=0 then begin
+      I:=P.Children.IndexOf(N);
       if (I>=First) and (I+Delta>=First) and (I+Delta<P.Children.Count) then
         Exit(TMathNode(P.Children[I+Delta]));
     end;
     N:=P;
   end;
 end;
+function InsideNode(N,Parent:TMathNode):Boolean;
+begin
+  while (N<>nil) and (N<>Parent) do N:=N.Parent;
+  Result:=N<>nil;
+end;
+function FieldDistance(const R:TDraftRegion; Field:TMathNode; X:Integer; out Offset:Integer):Integer;
+var I,D:Integer;
+begin
+  Result:=MaxInt; Offset:=R.FirstChar;
+  for I:=0 to R.CharCount do begin
+    if (Field.Kind in [mkCommand,mkTextCommand]) and (I<>0) and (I<>R.CharCount) then Continue;
+    D:=Abs(R.CaretX(I)-X);
+    if D<Result then begin Result:=D; Offset:=R.FirstChar+I; end;
+  end;
+end;
 function TMathEditor.MoveVertical(Delta:Integer; Excluded:TMathNode):Boolean;
-var Regions:TDraftRegions; Current:TPoint; I,J,RowY,BestY,BestX,DX,CY,Offset,CurrentOffset,TableStart,TableEnd,Slide:Integer;
-    N,Field,Target,Ancestor,LastTable,Within:TMathNode;
-    RegionFields:array of TMathNode; FieldIndex:TMathFieldIndex;
+var Regions:TDraftRegions; Current:TPoint; I,RowY,BestY,BestX,X,DX,CY,Offset,Stop,CurrentOffset,TableStart,TableEnd,Slide:Integer;
+    N,Target,LastTable,Within:TMathNode;
+  function Candidate(ID:Integer):TMathNode;
+  var Table:TMathNode;
+  begin
+    Result:=FDraft.FieldLookup.Find(ID); if Result=nil then Exit;
+    if ((Excluded<>nil) and InsideNode(Result,Excluded)) or
+       ((Within<>nil) and not InsideNode(Result,Within)) then Exit(nil);
+    Table:=Result; while (Table<>nil) and (Table.Kind<>mkTable) do Table:=Table.Parent;
+    if Table=nil then Exit;
+    if Table<>LastTable then begin
+      LastTable:=Table; TableStart:=MathSourceOffset(Table)-Length(Table.Prefix);
+      TableEnd:=TableStart+MathSourceLength(Table);
+    end;
+    if ((Delta>0) and (CurrentOffset>=TableEnd)) or
+       ((Delta<0) and (CurrentOffset<=TableStart)) then Result:=nil;
+  end;
 begin
   Result:=False; Within:=nil;
   if Excluded=nil then begin
     Within:=FractionNeighbor(Delta);
     if (Within=nil) and MoveGridRow(Delta) then begin NotifySelection; Exit(True); end;
   end;
-  EnsureDraft; Current:=CaretPoint;
+  EnsureDraft; Current:=CaretPoint; Dec(Current.Y,ImageTop);
   if not FVerticalRun then FVerticalX:=Current.X;
-  FVerticalRun:=True; Regions:=ScreenRegions; BestY:=MaxInt; RowY:=0;
-  SetLength(RegionFields,Length(Regions)); CurrentOffset:=SourceCaret; LastTable:=nil;
-  { Choose the nearest visual row first, then the stop nearest the desired x.
-    Region geometry also handles fractions and scripts without fixed line heights. }
-  FieldIndex:=TMathFieldIndex.Create;
-  try
-  FieldIndex.Build(FFields);
-  for I:=0 to High(Regions) do begin
-    Field:=FieldIndex.Find(Regions[I].ID);
-    if (Field<>nil) and (Excluded<>nil) then begin
-      N:=Field; while (N<>nil) and (N<>Excluded) do N:=N.Parent;
-      if N<>nil then Field:=nil;
-    end;
-    if (Field<>nil) and (Within<>nil) then begin
-      N:=Field; while (N<>nil) and (N<>Within) do N:=N.Parent;
-      if N=nil then Field:=nil;
-    end;
-    if Field<>nil then begin
-      Ancestor:=Field;
-      while (Ancestor<>nil) and (Ancestor.Kind<>mkTable) do Ancestor:=Ancestor.Parent;
-      if Ancestor<>nil then begin
-        if Ancestor<>LastTable then begin
-          LastTable:=Ancestor; TableStart:=MathSourceOffset(Ancestor)-Length(Ancestor.Prefix);
-          TableEnd:=TableStart+Length(Ancestor.TeX);
-        end;
-        if ((Delta>0) and (CurrentOffset>=TableEnd)) or
-           ((Delta<0) and (CurrentOffset<=TableStart)) then Field:=nil;
-      end;
-    end;
-    RegionFields[I]:=Field;
-    if Field=nil then Continue;
-    CY:=(Regions[I].Bounds.Top+Regions[I].Bounds.Bottom) div 2;
-    if ((CY-Current.Y)*Delta<=Max(3,(Regions[I].Bounds.Bottom-Regions[I].Bounds.Top) div 3)) then Continue;
-    if Abs(CY-Current.Y)<BestY then begin BestY:=Abs(CY-Current.Y); RowY:=CY; end;
+  FVerticalRun:=True; X:=FVerticalX-ImageLeft; Regions:=FDraft.Regions;
+  BestY:=MaxInt; RowY:=0; CurrentOffset:=SourceCaret; LastTable:=nil;
+  { Pick the closest row in layout coordinates, then the nearest caret stop.
+    Only fields on possible destination rows need a source lookup. }
+  for I:=0 to High(Regions) do with Regions[I].Bounds do begin
+    CY:=(Top+Bottom) div 2;
+    if (Abs(CY-Current.Y)>=BestY) or ((CY-Current.Y)*Delta<=Max(3,(Bottom-Top) div 3)) then Continue;
+    if Candidate(Regions[I].ID)=nil then Continue;
+    BestY:=Abs(CY-Current.Y); RowY:=CY;
   end;
-  finally FieldIndex.Free; end;
   if BestY=MaxInt then Exit;
   BestX:=MaxInt; Target:=nil; Offset:=0; Slide:=FActiveSlide;
   for I:=0 to High(Regions) do begin
     CY:=(Regions[I].Bounds.Top+Regions[I].Bounds.Bottom) div 2;
     if Abs(CY-RowY)>3 then Continue;
-    N:=RegionFields[I]; if N=nil then Continue;
-    for J:=0 to Regions[I].CharCount do begin
-      if (N.Kind in [mkCommand,mkTextCommand]) and (J<>0) and (J<>Regions[I].CharCount) then Continue;
-      if J<Length(Regions[I].Stops) then DX:=Regions[I].Stops[J]
-      else DX:=Round((Regions[I].Bounds.Right-Regions[I].Bounds.Left)*J/Max(1,Regions[I].CharCount));
-      DX:=Abs(Regions[I].Bounds.Left+DX-FVerticalX);
-      if DX<BestX then begin BestX:=DX; Target:=N; Offset:=Regions[I].FirstChar+J; Slide:=Regions[I].Slide; end;
-    end;
+    N:=Candidate(Regions[I].ID); if N=nil then Continue;
+    DX:=FieldDistance(Regions[I],N,X,Stop);
+    if DX<BestX then begin BestX:=DX; Target:=N; Offset:=Stop; Slide:=Regions[I].Slide; end;
   end;
   if Target=nil then Exit;
   FActive:=FFields.IndexOf(Target); FActiveSlide:=Slide; FCaret:=EnsureRange(Offset,0,UTF8Length(CurrentNode.Text));
@@ -2525,7 +2504,7 @@ begin
   NotifySelection;
 end;
 procedure TMathEditor.MoveLineEdge(AtEnd:Boolean);
-var Regions:TDraftRegions; N:TMathNode; I,J,K,Row,Offset,Edge,Caret:Integer; Found:Boolean;
+var Regions:TDraftRegions; N:TMathNode; I,K,Row,Offset,Edge,Caret:Integer; Found:Boolean;
 begin
   if InMath or not FParagraph then begin
     if AtEnd then FCaret:=UTF8Length(CurrentNode.Text) else FCaret:=0;
@@ -2540,12 +2519,10 @@ begin
   Regions:=FDraft.Regions; Edge:=MaxInt; if AtEnd then Edge:=-1;
   for I:=0 to High(Regions) do begin
     if Abs(Regions[I].Bounds.Top+Regions[I].Baseline-Row)>2 then Continue;
-    for J:=0 to FFields.Count-1 do begin
-      N:=TMathNode(FFields[J]); if (N.ID<>Regions[I].ID) or IsCodeField(N) then Continue;
-      K:=Regions[I].FirstChar; if AtEnd then Inc(K,Regions[I].CharCount);
-      Offset:=MathSourceOffset(N)+Length(UTF8Copy(N.Text,1,K));
-      if AtEnd then Edge:=Max(Edge,Offset) else Edge:=Min(Edge,Offset);
-    end;
+    N:=FDraft.FieldLookup.Find(Regions[I].ID); if (N=nil) or IsCodeField(N) then Continue;
+    K:=Regions[I].FirstChar; if AtEnd then Inc(K,Regions[I].CharCount);
+    Offset:=MathSourceOffset(N)+FieldByteOffset(N.Text,K);
+    if AtEnd then Edge:=Max(Edge,Offset) else Edge:=Min(Edge,Offset);
   end;
   if (Edge<0) or (Edge=MaxInt) then Exit;
   { The end of the final visual row also passes closing style delimiters. }
@@ -2557,46 +2534,70 @@ begin
   end;
   Caret:=FSelectionAnchor; SetSourceCaret(Edge); FSelectionAnchor:=Caret; FSelected:=False; FVerticalRun:=False;
 end;
-procedure TMathEditor.MoveHorizontal(Delta:Integer);
-var N,OldParent:TMathNode; Offset,Count:Integer;
+procedure TMathEditor.MoveHorizontal(Delta:Integer; ByWord:Boolean);
+var N,OldParent,Equation,Adjacent:TMathNode; Offset,Count:Integer;
+  function Next:Boolean;
+  begin Result:=(FActive+Delta>=0) and (FActive+Delta<FFields.Count); end;
+  procedure Advance;
+  begin
+    Inc(FActive,Delta); N:=CurrentNode; Count:=UTF8Length(N.Text);
+    FCaret:=IfThen(Delta<0,Count,0);
+  end;
+  function AtEdge:Boolean;
+  begin
+    if Delta>0 then Exit(FCaret>=Count);
+    Result:=(FCaret=0) or (ByWord and (N.Kind=mkProse) and (N.Text<>'') and
+      (N.Text[1] in [' ',#9,#10,#13]) and (Trim(N.Text)=''));
+  end;
 begin
   N:=CurrentNode; if N=nil then Exit;
   Count:=UTF8Length(N.Text);
   if FSelected then
-  begin if Delta<0 then FCaret:=0 else FCaret:=Count; FSelected:=False; Exit; end;
+  begin FCaret:=IfThen(Delta<0,0,Count); FSelected:=False; Exit; end;
   Offset:=SourceCaret; OldParent:=N.Parent;
-  if Delta>0 then
-  begin
-    while (FCaret>=Count) and (FActive<FFields.Count-1) do
-    begin
-      Inc(FActive); N:=CurrentNode; FCaret:=0; Count:=UTF8Length(N.Text);
-      if (SourceCaret<>Offset) or (N.Parent<>OldParent) then Break;
-    end;
-    if (SourceCaret=Offset) and (N.Parent=OldParent) then
-      if N.Kind in [mkCommand,mkTextCommand] then FCaret:=Count else FCaret:=Min(Count,FCaret+1);
-  end
-  else
-  begin
-    while (FCaret=0) and (FActive>0) do
-    begin
-      Dec(FActive); N:=CurrentNode; Count:=UTF8Length(N.Text); FCaret:=Count;
-      if (SourceCaret<>Offset) or (N.Parent<>OldParent) then Break;
-    end;
-    if (SourceCaret=Offset) and (N.Parent=OldParent) then
-      if N.Kind in [mkCommand,mkTextCommand] then FCaret:=0 else FCaret:=Max(0,FCaret-1);
+  while Next and AtEdge do begin
+    Advance;
+    if not ByWord and ((SourceCaret<>Offset) or (N.Parent<>OldParent)) then Break;
   end;
-  N:=CurrentNode;
-  while (N.Kind=mkText) and (N.Text='') and (ScriptBoundaryEnd(FRoot,SourceCaret)<>SourceCaret) and
-    (FActive+Delta>=0) and (FActive+Delta<FFields.Count) do begin
-    Inc(FActive,Delta); N:=CurrentNode; if Delta<0 then FCaret:=UTF8Length(N.Text) else FCaret:=0;
+  if ByWord or ((SourceCaret=Offset) and (N.Parent=OldParent)) then begin
+    Equation:=nil;
+    if ByWord and IsMathField(N) then Equation:=ContainingFormula(N);
+    if Equation<>nil then begin
+      { All editable fields of a formula are consecutive. }
+      repeat
+        FCaret:=IfThen(Delta<0,0,Count);
+        if not Next then Break;
+        Advance;
+      until ContainingFormula(N)<>Equation;
+    end else if N.Kind in [mkCommand,mkTextCommand] then FCaret:=IfThen(Delta<0,0,Count)
+    else if ByWord then FCaret:=WordCaret(N.Text,FCaret,Delta)
+    else FCaret:=EnsureRange(FCaret+Delta,0,Count);
+    if ByWord and (Delta>0) then
+      repeat
+        if (FCaret=0) and (N.Kind=mkProse) then
+          while (FCaret<Length(N.Text)) and (N.Text[FCaret+1] in [' ',#9,#10,#13]) do Inc(FCaret);
+        if not (Next and AtEdge) then Break;
+        Adjacent:=TMathNode(FFields[FActive+1]);
+        if (Adjacent.Kind<>mkProse) or IsMathField(Adjacent) then Break;
+        Advance;
+      until False;
   end;
+  while (N.Kind=mkText) and (N.Text='') and AtScriptBoundary(Offset) and Next do Advance;
   SnapProseCaret(Delta);
   FSelected:=False;
   NotifySelection;
 end;
+function TMathEditor.AtScriptBoundary(out Target:Integer; IncludeBase:Boolean):Boolean;
+var Position:Integer;
+begin
+  Position:=SourceCaret; Target:=Position;
+  if (Position>=0) and (Position<Length(FSource)) and (FSource[Position+1] in ['^','_']) then
+    Target:=ScriptBoundaryEnd(FRoot,Position,IncludeBase);
+  Result:=Target<>Position;
+end;
 procedure TMathEditor.HitField(X,Y:Integer);
-var I,K,Best,BestRegion,Distance,BestDistance,Area,BestArea,Offset,Anchor:Integer;
-    R:TRect; N,Ancestor:TMathNode; Regions:TDraftRegions; InsideField:Boolean;
+var I,K,Best,BestRegion,Offset,Anchor:Integer;
+    R:TRect; N,Candidate:TMathNode; Regions:TDraftRegions; InsideField:Boolean;
 begin
   EnsureDraft; Regions:=FDraft.Regions;
   FVerticalRun:=False;
@@ -2604,7 +2605,7 @@ begin
     even when italic ink overhangs that stop or a closing style has no ink. }
   if FParagraph and (FFields.Count>0) then begin
     N:=TMathNode(FFields.Last);
-    if (N.Kind=mkProse) and (MathSourceOffset(N)+Length(N.Text)=Length(FSource)) then
+    if N.Kind=mkProse then
       for I:=High(Regions) downto 0 do if Regions[I].ID=N.ID then begin
         R:=Regions[I].Bounds; K:=Regions[I].CharCount;
         Offset:=R.Right; if K<Length(Regions[I].Stops) then Offset:=R.Left+Regions[I].Stops[K];
@@ -2612,79 +2613,46 @@ begin
         if (X>=Offset) and (Y>=R.Top-2) and (Y<=R.Bottom+2) then
           for K:=0 to High(Regions) do if (X>=Regions[K].Bounds.Left-2) and (X<=Regions[K].Bounds.Right+2) and
             (Y>=Regions[K].Bounds.Top) and (Y<=Regions[K].Bounds.Bottom) then
-            for Best:=0 to FFields.Count-2 do if (TMathNode(FFields[Best]).ID=Regions[K].ID) and
-              (TMathNode(FFields[Best]).Kind in [mkText,mkProse]) and (TMathNode(FFields[Best]).Text<>'') then InsideField:=True;
+          begin
+            Candidate:=FDraft.FieldLookup.Find(Regions[K].ID);
+            if (Candidate<>nil) and (Candidate<>N) and (Candidate.Kind in [mkText,mkProse]) and
+              (Candidate.Text<>'') then begin InsideField:=True; Break; end;
+          end;
         if (X>=Offset) and (Y>=R.Top-2) and (Y<=R.Bottom+2) and not InsideField then begin
           Anchor:=FSelectionAnchor; SetSourceCaret(Length(TrimRight(FSource))); FSelectionAnchor:=Anchor; Invalidate; Exit;
         end;
         Break;
       end;
   end;
-  if MathDelimiterOffset(FRoot,Regions,X,Y,Offset) then begin
+  if FDelimiters.Hit(FRoot,Regions,X,Y,Offset) then begin
     Anchor:=FSelectionAnchor; SetSourceCaret(Offset); FSelectionAnchor:=Anchor;
     NotifySelection;
     Exit;
   end;
-  FSelectionFocus:=-1; Best:=-1; BestRegion:=-1; BestDistance:=MaxInt; BestArea:=MaxInt;
-  for I:=0 to FFields.Count-1 do
-  begin
-    Ancestor:=TMathNode(FFields[I]);
-    while Ancestor<>nil do
-    begin
-      for K:=0 to High(Regions) do
-        if Regions[K].ID=Ancestor.ID then
-        begin
-          R:=Regions[K].Bounds;
-          if Length(Regions[K].Stops)>0 then R.Right:=Max(R.Right,R.Left+Regions[K].Stops[High(Regions[K].Stops)]);
-          Distance:=Max(Max(R.Left-X,0),X-R.Right)+4*Max(Max(R.Top-Y,0),Y-R.Bottom);
-          Area:=(R.Right-R.Left)*(R.Bottom-R.Top);
-          if (Distance<BestDistance) or ((Distance=BestDistance) and
-            (((Best>=0) and (TMathNode(FFields[Best]).Text='') and (Ancestor.Text<>'')) or
-             ((Area<BestArea) and ((Best<0) or (TMathNode(FFields[Best]).Text='') or (Ancestor.Text<>''))))) then
-          begin Best:=I; BestRegion:=K; BestDistance:=Distance; BestArea:=Area; end;
-        end;
-      Ancestor:=nil;
-    end;
-  end;
-  if Best<0 then Exit;
-  FActive:=Best; FActiveSlide:=Regions[BestRegion].Slide; FSelected:=True; FCaret:=0; N:=CurrentNode; R:=Regions[BestRegion].Bounds;
-  if N.Kind in [mkProse,mkText] then
-  begin
-    FSelected:=False;
-    Offset:=Round((X-R.Left)*Regions[BestRegion].CharCount/Max(1,R.Right-R.Left));
-    if Length(Regions[BestRegion].Stops)>0 then
-    begin
-      Offset:=0; BestDistance:=MaxInt;
-      for K:=0 to High(Regions[BestRegion].Stops) do
-        if Abs(X-R.Left-Regions[BestRegion].Stops[K])<BestDistance then
-        begin Offset:=K; BestDistance:=Abs(X-R.Left-Regions[BestRegion].Stops[K]); end;
-    end;
-    FCaret:=EnsureRange(Regions[BestRegion].FirstChar+Offset,0,UTF8Length(N.Text));
-  end;
-  SnapProseCaret(1);
-  if N.Kind in [mkCommand,mkTextCommand] then begin FSelected:=False; FCaret:=UTF8Length(N.Text);
-    if (N.Kind=mkTextCommand) and (X<(R.Left+R.Right) div 2) then FCaret:=0;
-  end;
-  Offset:=ScriptBoundaryEnd(FRoot,SourceCaret,True);
-  if Offset<>SourceCaret then begin
+  FSelectionFocus:=-1;
+  N:=HitMathField(Regions,FDraft.FieldLookup,X,Y,BestRegion,Offset);
+  if N=nil then Exit;
+  Best:=FFields.IndexOf(N); if Best<0 then Exit;
+  FActive:=Best; FActiveSlide:=Regions[BestRegion].Slide;
+  FSelected:=False; FCaret:=Offset; SnapProseCaret(1);
+  if AtScriptBoundary(Offset,True) then begin
     Anchor:=FSelectionAnchor; SetSourceCaret(Offset); FSelectionAnchor:=Anchor;
   end;
   NotifySelection;
   Invalidate;
 end;
 function TMathEditor.GeneratedAt(X,Y:Integer; out Command:string; out Target:Integer):Boolean;
-var Region:TDraftRegion; Link:TDraftLink; N:TMathNode; I,P:Integer;
+var Region:TDraftRegion; Link:TDraftLink; N:TMathNode; P:Integer;
 begin
   EnsureDraft; Result:=False; Target:=-1; Command:=''; Dec(X,ImageLeft); Dec(Y,ImageTop);
-  for Region in FDraft.Regions do if PtInRect(Region.Bounds,Point(X,Y)) then
-    for I:=0 to FFields.Count-1 do begin
-      N:=TMathNode(FFields[I]); if N.ID<>Region.ID then Continue;
-      P:=1; Command:=ReadTeXCommand(N.Text,P);
-      if IsGeneratedCommand(Command) and not IsCodeField(N) then begin
-        for Link in FDraft.Links do if ((Link.ID=N.ID) or (Link.ID<0)) and PtInRect(Link.Bounds,Point(X,Y)) then Target:=Link.Offset;
-        Exit(True);
-      end;
+  for Region in FDraft.Regions do if PtInRect(Region.Bounds,Point(X,Y)) then begin
+    N:=FDraft.FieldLookup.Find(Region.ID); if N=nil then Continue;
+    P:=1; Command:=ReadTeXCommand(N.Text,P);
+    if IsGeneratedCommand(Command) and not IsCodeField(N) then begin
+      for Link in FDraft.Links do if ((Link.ID=N.ID) or (Link.ID<0)) and PtInRect(Link.Bounds,Point(X,Y)) then Target:=Link.Offset;
+      Exit(True);
     end;
+  end;
 end;
 procedure TMathEditor.MouseDown(Button:TMouseButton; Shift:TShiftState; X,Y:Integer);
 var Anchor,I:Integer; C:TWinControl; Inside:Boolean; Selected:TSelectionRects;
@@ -2709,6 +2677,7 @@ var Anchor,I:Integer; C:TWinControl; Inside:Boolean; Selected:TSelectionRects;
 begin
   SetMathShortcut('');
   SaveScroll;
+  if FReadOnly and not FPagedEditing then EnsureDraft;
   UpdateSourceHover(X,Y);
   if not FReadOnly and (Button=mbLeft) and SourceToggleAt(X,Y,Target,FormulaToggle) then begin
     try ToggleSourceAt(Target,FormulaToggle); FLinkClick:=True; if CanFocus then SetFocus;
@@ -2716,8 +2685,7 @@ begin
     Exit;
   end;
   if GeneratedMouseDown(Button,Shift,X,Y) then Exit;
-  if (Button=mbLeft) and GeneratedAt(X,Y,GeneratedCommand,Target) and Assigned(FGeneratedAction) and
-     (ssCtrl in Shift) then begin
+  if (Button=mbLeft) and (ssCtrl in Shift) and Assigned(FGeneratedAction) and GeneratedAt(X,Y,GeneratedCommand,Target) then begin
     FGeneratedAction(Self,GeneratedCommand,Target,Target<0); FLinkClick:=True; Exit;
   end;
   if FReadOnly then begin inherited MouseDown(Button,Shift,X,Y); Exit; end;
@@ -2821,21 +2789,10 @@ procedure TMathEditor.DblClick;
 begin inherited DblClick; SelectWord; end;
 procedure TMathEditor.SelectWord;
 var N,P:TMathNode; Cmd:string; K:Integer;
-    A,B,Count,Start:Integer;
-  function WordChar(Index:Integer):Boolean;
-  var Ch:UnicodeString;
-  begin
-    Ch:=UTF8Decode(UTF8Copy(N.Text,Index,1));
-    Result:=(Ch<>'') and ((Ch='_') or TCharacter.IsLetterOrDigit(Ch,1));
-  end;
+    A,B,Start:Integer;
 begin
   if GeneratedTextActive then begin
-    FGeneratedAnchor:=FGeneratedFocus;
-    while (FGeneratedAnchor>0) and (UTF8Copy(FGeneratedPreview.RenderedText,FGeneratedAnchor,1)<>' ') and
-      (UTF8Copy(FGeneratedPreview.RenderedText,FGeneratedAnchor,1)<>#10) do Dec(FGeneratedAnchor);
-    while (FGeneratedFocus<UTF8Length(FGeneratedPreview.RenderedText)) and
-      (UTF8Copy(FGeneratedPreview.RenderedText,FGeneratedFocus+1,1)<>' ') and
-      (UTF8Copy(FGeneratedPreview.RenderedText,FGeneratedFocus+1,1)<>#10) do Inc(FGeneratedFocus);
+    WordSelection(FGeneratedPreview.RenderedText,FGeneratedFocus,FGeneratedAnchor,FGeneratedFocus);
     Invalidate; Exit;
   end;
   if FReadOnly then Exit;
@@ -2851,17 +2808,11 @@ begin
     P:=P.Parent;
   end;
   if (N=nil) or InMath or not (N.Kind in [mkProse,mkText]) then Exit;
-  Count:=UTF8Length(N.Text); if Count=0 then Exit;
-  K:=Min(FCaret+1,Count);
-  if not WordChar(K) and (K>1) and WordChar(K-1) then Dec(K);
-  A:=K; B:=K;
-  if WordChar(K) then begin
-    while (A>1) and WordChar(A-1) do Dec(A);
-    while (B<Count) and WordChar(B+1) do Inc(B);
-  end;
+  if N.Text='' then Exit;
+  WordSelection(N.Text,FCaret,A,B);
   Start:=MathSourceOffset(N);
   CancelSelectionDrag;
-  SetSourceSelection(Start+Length(UTF8Copy(N.Text,1,A-1)),Start+Length(UTF8Copy(N.Text,1,B)));
+  SetSourceSelection(Start+FieldByteOffset(N.Text,A),Start+FieldByteOffset(N.Text,B));
   if Assigned(FDocumentGesture) then FDocumentGesture(Self,Point(0,0),4,[]);
 end;
 procedure TMathEditor.DoEnter;
@@ -2908,13 +2859,11 @@ begin
 end;
 procedure TMathEditor.NotifyChange;
 begin if Assigned(FChange) then FChange(Self); end;
-function NodeOffset(N:TMathNode):Integer;
-begin Result:=MathSourceOffset(N); end;
 function TMathEditor.SourceCaret:Integer;
 var N:TMathNode;
 begin
   N:=CurrentNode; if N=nil then Exit(0);
-  Result:=NodeOffset(N)+Length(UTF8Copy(N.Text,1,FCaret));
+  Result:=MathSourceOffset(N)+FieldByteOffset(N.Text,FCaret);
 end;
 procedure TMathEditor.SetSourceCaret(Offset:Integer);
 begin FVerticalRun:=False; Commit(FSource,EnsureRange(Offset,0,Length(FSource))); NotifySelection; end;
@@ -2937,14 +2886,25 @@ begin
     N:=N.Parent;
   end;
 end;
+function TMathEditor.FormulaNames(Dest:TStrings):Integer;
+var I:Integer; Current,N,Last:TMathNode;
+begin
+  Dest.Clear; Result:=-1; Last:=nil; Current:=ContainingFormula(CurrentNode);
+  for I:=0 to FFields.Count-1 do begin
+    N:=ContainingFormula(TMathNode(FFields[I]));
+    if (N=nil) or (N=Last) then Continue;
+    Last:=N;
+    if N=Current then Result:=Dest.Count;
+    Dest.Add('Formula '+IntToStr(Dest.Count+1)+'   '+N.TeX);
+  end;
+end;
 procedure TMathEditor.SelectFormula(Index:Integer);
 var I,J,Found:Integer; N,Last,Field:TMathNode;
 begin
   Found:=-1; Last:=nil;
   for I:=0 to FFields.Count-1 do
   begin
-    N:=TMathNode(FFields[I]);
-    while (N<>nil) and (N.Kind<>mkFormula) do N:=N.Parent;
+    N:=ContainingFormula(TMathNode(FFields[I]));
     if (N=nil) or (N=Last) then Continue;
     Last:=N; Inc(Found);
     if Found=Index then
@@ -2952,7 +2912,7 @@ begin
       for J:=I to FFields.Count-1 do
       begin
         Field:=TMathNode(FFields[J]);
-        if (NodeOffset(Field)>NodeOffset(N)+Length(N.TeX)) then Break;
+        if ContainingFormula(Field)<>N then Break;
         if (Field.Kind in [mkText,mkCommand]) and (Trim(Field.Text)<>'') then
         begin SelectField(J); Exit; end;
       end;
@@ -3003,7 +2963,7 @@ procedure TMathEditor.SetFormulaKind(const Kind:string; InsertNew:Boolean);
 var N,BodyNode,Child,OnlyChild:TMathNode; A,B,Offset,I,Count:Integer;
     Body,Prefix,Suffix,GridKind:string; Single,HasGrid:Boolean;
 begin
-  N:=CurrentNode; while (N<>nil) and (N.Kind<>mkFormula) do N:=N.Parent;
+  N:=ContainingFormula(CurrentNode);
   Body:=' '; Single:=(Kind='inline') or (Kind='display') or (Pos('equation',Kind)=1);
   if (N<>nil) and not InsertNew then
   begin
@@ -3048,11 +3008,15 @@ var EnvName:string;
 begin
   Result:=CurrentNode;
   while Result<>nil do begin
-    EnvName:=MathEnvironmentName(Result);
-    if (Result.Kind in [mkEnvironment,mkFormula]) and (Result.Children.Count=1) and
-       (TMathNode(Result.Children[0]).Kind=mkRow) and
-       ((Pos('matrix',EnvName)>0) or (Pos('align',EnvName)>0) or (Pos('gather',EnvName)>0) or
-        (Pos('multline',EnvName)>0) or (Pos('cases',EnvName)>0) or (Pos('array',EnvName)>0) or (EnvName='split')) then Exit;
+    if (Result.Children.Count=1) and (TMathNode(Result.Children[0]).Kind=mkRow) then begin
+      if (Result.Kind=mkGroup) and (Result.Parent<>nil) and
+        ((Result.Parent.Text='\substack') or (Result.Parent.Text='\crampedsubstack')) then Exit;
+      if Result.Kind in [mkEnvironment,mkFormula] then begin
+        EnvName:=MathEnvironmentName(Result);
+        if (MathGridKind(EnvName)<>mgNone) or (Pos('align',EnvName)=1) or
+          (Pos('gather',EnvName)=1) or (Pos('multline',EnvName)=1) then Exit;
+      end;
+    end;
     Result:=Result.Parent;
   end;
 end;
@@ -3061,15 +3025,15 @@ var Env:TMathNode; EnvName:string;
 begin
   Result:=False; if not (Operation in [0..7]) then Exit;
   Env:=CurrentMathGrid; if Env=nil then Exit;
+  if not (Operation in [3..5,7]) then Exit(True);
   EnvName:=MathEnvironmentName(Env);
-  Result:=not (Operation in [3..5,7]) or
-    ((Pos('gather',EnvName)=0) and (Pos('multline',EnvName)=0) and (Pos('cases',EnvName)=0) and
-     (Pos('alignat',EnvName)=0) and (Pos('array',EnvName)=0) and (EnvName<>'split'));
+  Result:=(MathGridKind(EnvName) in [mgMatrix,mgSmallMatrix]) or
+    (EnvName='align') or (EnvName='align*') or (EnvName='aligned');
 end;
 function TMathEditor.EditGrid(Operation:Integer):Boolean;
 var Env,Body,N:TMathNode; Rows:TObjectList; Cells,RowBreaks:TStringList;
     I,J,R,C,TargetRow,TargetCol,Start,Finish,Position,Offset,Columns:Integer;
-    S:string;
+    S,Piece:string;
   procedure InsertRow;
   begin
     Rows.Insert(TargetRow,Cells);
@@ -3081,14 +3045,15 @@ begin
   Rows:=TObjectList.Create(True); RowBreaks:=TStringList.Create;
   try
     Cells:=TStringList.Create; Cells.Add(''); Rows.Add(Cells);
+    Start:=MathSourceOffset(Body); Finish:=Start;
     R:=0; C:=0; TargetRow:=0; TargetCol:=0; Position:=SourceCaret;
     for I:=0 to Body.Children.Count-1 do begin
-      N:=TMathNode(Body.Children[I]);
+      N:=TMathNode(Body.Children[I]); Piece:=N.TeX; Inc(Finish,Length(Piece));
       if (N.Kind=mkRaw) and ((N.Text='&') or (Copy(N.Text,1,2)='\\')) then begin
         if N.Text='&' then begin Inc(C); Cells.Add(''); end
         else begin RowBreaks.Add(N.Text); Inc(R); C:=0; Cells:=TStringList.Create; Cells.Add(''); Rows.Add(Cells); end;
-        if Position>=MathSourceOffset(N)+Length(N.TeX) then begin TargetRow:=R; TargetCol:=C; end;
-      end else Cells[C]:=Cells[C]+N.TeX;
+        if Position>=Finish then begin TargetRow:=R; TargetCol:=C; end;
+      end else Cells[C]:=Cells[C]+Piece;
     end;
     Cells:=TStringList(Rows[TargetRow]); Columns:=Cells.Count;
     case Operation of
@@ -3135,33 +3100,71 @@ begin
         S:=S+Cells[J];
       end;
     end;
-    Start:=MathSourceOffset(Body); Finish:=Start+Length(Body.TeX);
-    Commit(Copy(FSource,1,Start)+S+Copy(FSource,Finish+1,MaxInt),Start+Offset);
+    Commit(ReplaceSourceRange(FSource,Start,Finish,S),Start+Offset);
     SetSourceCaret(Start+Offset); Result:=True;
   finally RowBreaks.Free; Rows.Free; end;
 end;
+procedure TMathEditor.FocusInsertion(First,After:Integer; Kind:TInsertionTarget);
+var I,Target,Start:Integer; N,Arg:TMathNode; SourceIndex:TMathSourceIndex;
+begin
+  { Prefer a required placeholder over an optional argument. Empty insertion
+    fields at the two edges belong to the surrounding expression. }
+  Target:=-1; SourceIndex:=TMathSourceIndex.Create(FRoot);
+  try
+    for I:=0 to FFields.Count-1 do begin
+      N:=TMathNode(FFields[I]); Start:=MathSourceOffset(N);
+      if (Start<First) or (Start>After) then Continue;
+      if Kind=itEquation then begin
+        if IsMathField(N) then begin Target:=I; Break; end;
+        Continue;
+      end;
+      Arg:=N.Parent;
+      if Kind=itCommand then begin
+        while (Arg<>nil) and not (Arg.Kind in [mkOptional,mkCommand,mkFormula]) do Arg:=Arg.Parent;
+        if (Arg<>nil) and (Arg.Kind=mkOptional) then begin
+          if Target<0 then Target:=I;
+          Continue;
+        end;
+        if not IsEmptyMathArgument(N) and not ((N.Text='') and (N.Parent<>nil) and
+          (N.Parent.Parent<>nil) and (N.Parent.Parent.Kind=mkGroup)) then Continue;
+      end else if not IsEmptyMathArgument(N) or (Arg=nil) or (Arg.Parent=nil) or
+         not (Arg.Parent.Kind in [mkGroup,mkOptional]) then Continue;
+      Target:=I; Break;
+    end;
+  finally SourceIndex.Free; end;
+  if Target>=0 then SelectField(Target);
+end;
 procedure TMathEditor.InsertEquation(const Value:string);
-var Offset,I:Integer; N:TMathNode;
+var Offset:Integer; N:TMathNode;
 begin
   if not FParagraph or InMath then begin ReplaceSelection(Value); Exit; end;
   N:=CurrentNode; if N=nil then Exit;
-  Offset:=NodeOffset(N);
-  if not FSelected then Inc(Offset,Length(UTF8Copy(N.Text,1,FCaret)));
+  Offset:=MathSourceOffset(N);
+  if not FSelected then Inc(Offset,FieldByteOffset(N.Text,FCaret));
   if Value='' then ReplaceSelection('$ $') else ReplaceSelection('$'+Value+'$');
-  for I:=0 to FFields.Count-1 do
-    if IsMathField(TMathNode(FFields[I])) and (NodeOffset(TMathNode(FFields[I]))>=Offset+1) then
-    begin SelectField(I); Break; end;
+  FocusInsertion(Offset+1,Offset+1+Max(1,Length(Value)),itEquation);
+end;
+function TMathEditor.SourceFields:TSourceFields;
+begin
+  if not (FCodeOnly and FPagedEditing) then Exit(nil);
+  if FCodeFields=nil then
+    try FCodeFields:=TSourceFields.Create(FSource,FRegistry);
+    except Exit(nil); end;
+  Result:=FCodeFields;
 end;
 function TMathEditor.SelectionTextState:TTeXTextSelection;
-var A,B:Integer; Ranges:TSourceRanges; Base:TTeXTextStyle;
+var SourceModel:TSourceFields; A,B:Integer; Ranges:TSourceRanges; Base:TTeXTextStyle;
 begin
   if not SelectionRange(A,B) then begin A:=SourceCaret; B:=A; end;
-  if (FStyleSource=FSource) and (FStyleContext=FPreamble+FEngine+FDirectory) and
+  if FSelectionStyleValid and (FStyleSource=FSource) and
      (FStyleAnchor=A) and (FStyleFocus=B) then Exit(FSelectionStyle);
   EnsureDraft; Base:=InitialTextStyle(FPreamble,FDirectory,FEngine,FRegistry);
   Ranges:=nil; if SelectingTableCells then Ranges:=SelectedSourceRanges;
-  Result:=QueryTextSelectionStyle(FFields,CurrentNode,A,B,Base,FDraft.Styles,FDraft.Context,FDirectory,Ranges);
-  FStyleSource:=FSource; FStyleContext:=FPreamble+FEngine+FDirectory; FStyleAnchor:=A; FStyleFocus:=B;
+  SourceModel:=SourceFields;
+  if SourceModel<>nil then
+    Result:=QueryTextSelectionStyle(SourceModel.Fields,SourceModel.FieldAt(SourceCaret),A,B,Base,FDraft.Styles,FDraft.Context,FDirectory,nil,True)
+  else Result:=QueryTextSelectionStyle(FFields,CurrentNode,A,B,Base,FDraft.Styles,FDraft.Context,FDirectory,Ranges);
+  FStyleSource:=FSource; FSelectionStyleValid:=True; FStyleAnchor:=A; FStyleFocus:=B;
   FSelectionStyle:=Result;
 end;
 function TMathEditor.SelectionTextStyle(out Style:TTeXTextStyle):Boolean;
@@ -3170,45 +3173,15 @@ begin Selection:=SelectionTextState; Style:=Selection.Style; Result:=Selection.V
 function TMathEditor.TextStyleActive(const Command:string):Boolean;
 begin Result:=TextSelectionStyleActive(SelectionTextState,Command); end;
 procedure TMathEditor.SetTextFamily(const Command:string);
-var N:TMathNode; A,B,NewA,NewB:Integer; S,Middle:string;
 begin
-  if not ((Command='\textrm') or (Command='\textsf') or (Command='\texttt')) then Exit;
-  if FormatTableSelection('@family',Command) then Exit;
-  N:=CurrentNode; if (N=nil) or InMath or IsCodeField(N) then Exit;
-  if not SelectionRange(A,B) then begin A:=MathSourceOffset(N); B:=A+Length(TrimRight(N.Text)); end;
-  if A=B then Exit;
-  Middle:=ProseFragment(FRoot,FSource,A,B,'@family');
-  S:=ProseFragment(FRoot,FSource,0,A)+Command+'{'; NewA:=Length(S);
-  S:=S+Middle; NewB:=Length(S); S:=S+'}'+ProseFragment(FRoot,FSource,B,Length(FSource));
-  CompactProseFormatting(S,NewA,NewB); Commit(S,NewB); SetSourceSelection(NewA,NewB);
-  NotifySelection;
+  case Command of
+    '\textrm','\textsf','\texttt':ApplyTextFormat('@family',Command+'{');
+  end;
 end;
 procedure TMathEditor.SetTextSize(const Prefix:string);
-var N:TMathNode; A,B,NewA,NewB:Integer; S:string;
-begin
-  if FormatTableSelection('@size',Prefix) then Exit;
-  N:=CurrentNode; if (N=nil) or InMath or IsCodeField(N) then Exit;
-  if not SelectionRange(A,B) then begin A:=MathSourceOffset(N); B:=A+Length(TrimRight(N.Text)); end;
-  if A=B then Exit;
-  S:=ProseFragment(FRoot,FSource,0,A)+Prefix; NewA:=Length(S);
-  S:=S+ProseFragment(FRoot,FSource,A,B,'@size'); NewB:=Length(S);
-  S:=S+'}'+ProseFragment(FRoot,FSource,B,Length(FSource)); CompactProseFormatting(S,NewA,NewB);
-  Commit(S,NewB); SetSourceSelection(NewA,NewB);
-  NotifySelection;
-end;
+begin ApplyTextFormat('@size',Prefix); end;
 procedure TMathEditor.ClearTextFormatting;
-var N:TMathNode; A,B,NewA,NewB:Integer; S:string;
-begin
-  if FormatTableSelection('@all','') then Exit;
-  N:=CurrentNode; if (N=nil) or InMath or IsCodeField(N) then Exit;
-  if not SelectionRange(A,B) then begin A:=MathSourceOffset(N); B:=A+Length(TrimRight(N.Text)); end;
-  if A=B then Exit;
-  S:=ProseFragment(FRoot,FSource,0,A); NewA:=Length(S);
-  S:=S+ProseFragment(FRoot,FSource,A,B,'@all'); NewB:=Length(S);
-  S:=S+ProseFragment(FRoot,FSource,B,Length(FSource)); CompactProseFormatting(S,NewA,NewB);
-  Commit(S,NewB); SetSourceSelection(NewA,NewB);
-  NotifySelection;
-end;
+begin ApplyTextFormat('@all',''); end;
 procedure TMathEditor.ToggleComment;
 var A,B,NewA,NewB,Position:Integer; N:TMathNode; S,Middle,BeforeText,AfterText:string; WasComment:Boolean;
 begin
@@ -3221,7 +3194,7 @@ begin
     NewA:=EnsureRange(Position+Length(Middle)-(B-A),A,A+Length(Middle));
     { Keep a following block or end-document marker out of a final comment. }
     if (B=Length(FSource)) and (Copy(TrimLeft(Middle),1,1)='%') then Middle:=Middle+LineEnding;
-    S:=Copy(FSource,1,A)+Middle+Copy(FSource,B+1,MaxInt);
+    S:=ReplaceSourceRange(FSource,A,B,Middle);
     Commit(S,NewA);
     NotifySelection; Exit;
   end;
@@ -3241,57 +3214,77 @@ begin
   NotifySelection;
 end;
 procedure TMathEditor.FormatText(const Command:string);
-var N,Root:TMathNode; A,B,NewA,NewB:Integer; S,Middle,Prefix,Suffix,StripCommand:string;
-    Fields:TList; Selection:TTeXTextSelection; Override:string;
+var Category,Prefix:string;
 begin
-  if (Command='\textrm') or (Command='\textsf') or (Command='\texttt') then begin
-    if TextStyleActive(Command) then SetTextFamily('\textrm') else SetTextFamily(Command); Exit;
+  case Command of
+    '\textrm','\textsf','\texttt':Category:='@family';
+    '\textbf','\textmd':Category:='@series';
+    '\textit','\textsl','\textup','\emph':Category:='@slope';
+    else Category:=Command;
   end;
-  if FormatTableSelection(Command,'') then Exit;
-  N:=CurrentNode; if (N=nil) or InMath then Exit;
-  if not SelectionRange(A,B) then begin A:=MathSourceOffset(N); B:=A+Length(TrimRight(N.Text)); end;
+  Prefix:='';
+  if (Command<>'\textcolor') and not TextStyleActive(Command) then Prefix:=Command+'{';
+  ApplyTextFormat(Category,Prefix,Command);
+end;
+procedure TMathEditor.ApplyTextFormat(const Category,Prefix:string; const Toggle:string);
+var N,Root,Prose:TMathNode; SourceModel:TSourceFields; A,B,NewA,NewB:Integer; S,Middle,Override:string;
+    Fields:TList; Selection:TTeXTextSelection;
+begin
+  if FormatTableSelection(Category,Prefix) then Exit;
+  SourceModel:=SourceFields;
+  if SourceModel<>nil then begin
+    Prose:=SourceModel.Root; N:=SourceModel.FieldAt(SourceCaret);
+    if not SelectionTextState.Valid then Exit;
+  end else begin
+    Prose:=FRoot; N:=CurrentNode; if (N=nil) or InMath or IsCodeField(N) then Exit;
+  end;
+  if not SelectionRange(A,B) then begin
+    if N=nil then Exit;
+    A:=MathSourceOffset(N); B:=A+Length(TrimRight(N.Text));
+  end;
   if A=B then Exit;
-  Prefix:=''; Suffix:='';
-  if (Command<>'\textcolor') and not TextStyleActive(Command) then begin Prefix:=Command+'{'; Suffix:='}'; end;
-  StripCommand:=Command; if (Command='\textbf') or (Command='\textmd') then StripCommand:='@series';
-  if (Command='\textit') or (Command='\textsl') or (Command='\textup') or (Command='\emph') then StripCommand:='@slope';
-  Middle:=ProseFragment(FRoot,FSource,A,B,StripCommand);
-  S:=ProseFragment(FRoot,FSource,0,A)+Prefix; NewA:=Length(S);
-  S:=S+Middle; NewB:=Length(S);
-  S:=S+Suffix+ProseFragment(FRoot,FSource,B,Length(FSource));
-  { Heading and theorem fonts are inherited from the paragraph. Removing a
-    text wrapper alone cannot switch off that inherited bold/italic shape. }
-  if (Prefix='') and ((Command='\textbf') or (Command='\textit') or (Command='\textsl') or (Command='\emph')) then begin
+  Middle:=ProseFragment(Prose,FSource,A,B,Category);
+  if Middle='' then Exit;
+  S:=ProseFragment(Prose,FSource,0,A)+Prefix; NewA:=Length(S);
+  S+=Middle; NewB:=Length(S);
+  if Prefix<>'' then S+='}';
+  S+=ProseFragment(Prose,FSource,B,Length(FSource));
+  { A heading or theorem can supply the toggled style through inheritance. }
+  Override:='';
+  if Prefix='' then case Toggle of
+    '\textbf':Override:='\textmd{';
+    '\textit','\textsl','\emph':Override:='\textup{';
+    '\textsf','\texttt':Override:='\textrm{';
+  end;
+  if Override<>'' then begin
     Root:=ParseParagraph(S,FRegistry); Fields:=TList.Create;
     try
       MathFields(Root,Fields);
       Selection:=QueryTextSelectionStyle(Fields,nil,NewA,NewB,
         InitialTextStyle(FPreamble,FDirectory,FEngine,FRegistry),FDraft.Styles,FDraft.Context,FDirectory);
-      Override:='';
-      if TextSelectionStyleActive(Selection,Command) then begin
-        if Command='\textbf' then Override:='\textmd{' else Override:='\textup{';
+      if TextSelectionStyleActive(Selection,Toggle) then begin
+        Insert('}',S,NewB+1); Insert(Override,S,NewA+1);
+        Inc(NewA,Length(Override)); Inc(NewB,Length(Override));
       end;
-      if Override<>'' then begin Insert('}',S,NewB+1); Insert(Override,S,NewA+1); Inc(NewA,Length(Override)); Inc(NewB,Length(Override)); end;
     finally Fields.Free; Root.Free; end;
   end;
   CompactProseFormatting(S,NewA,NewB);
   Commit(S,NewB); SetSourceSelection(NewA,NewB);
   NotifySelection;
 end;
-procedure TMathEditor.SetTextColor(const HTMLColor:string);
-var N:TMathNode; A,B,NewA,NewB:Integer; S,Middle:string;
+function TMathEditor.ColorContext:string;
 begin
-  if HTMLColor='' then begin FormatText('\textcolor'); Exit; end;
-  if FormatTableSelection('\textcolor',HTMLColor) then Exit;
-  N:=CurrentNode; if (N=nil) or InMath then Exit;
-  if not SelectionRange(A,B) then begin A:=MathSourceOffset(N); B:=A+Length(TrimRight(N.Text)); end;
-  if A=B then Exit;
-  Middle:=ProseFragment(FRoot,FSource,A,B,'\textcolor');
-  S:=ProseFragment(FRoot,FSource,0,A)+'\textcolor[HTML]{'+HTMLColor+'}{'; NewA:=Length(S);
-  S:=S+Middle; NewB:=Length(S); S:=S+'}'+ProseFragment(FRoot,FSource,B,Length(FSource));
-  CompactProseFormatting(S,NewA,NewB);
-  Commit(S,NewB); SetSourceSelection(NewA,NewB);
-  NotifySelection;
+  Result:=FPreamble+FHeadingDeclarations+TeXContextDeclarations(Copy(FSource,1,SourceCaret),True);
+end;
+procedure TMathEditor.SetTextColor(const Value:string; Named:Boolean);
+var Prefix:string;
+begin
+  Prefix:='';
+  if Value<>'' then begin
+    Prefix:='\textcolor'; if not Named then Prefix+='[HTML]';
+    Prefix+='{'+Value+'}{';
+  end;
+  ApplyTextFormat('\textcolor',Prefix);
 end;
 procedure TMathEditor.WrapSelection(const Prefix,Suffix:string);
 var A,B:Integer;
@@ -3322,7 +3315,7 @@ function TMathEditor.CurrentCommandName:string;
 var N:TMathNode; P:Integer;
 begin
   Result:=''; N:=CommandNodeAtCaret;
-  if N<>nil then begin P:=1; Result:=ReadTeXCommand(N.TeX,P); end;
+  if N<>nil then begin P:=1; Result:=ReadBodyCommand(N.TeX,P); end;
 end;
 function TMathEditor.CurrentCommandPath:string;
 begin Result:=CommandPath(CurrentNode); end;
@@ -3360,7 +3353,7 @@ begin
   A:=SourceCaret;
   if (Command='label') or (Command='tag') then
   begin
-    N:=CurrentNode; while (N<>nil) and (N.Kind<>mkFormula) do N:=N.Parent;
+    N:=ContainingFormula(CurrentNode);
     if N<>nil then
     begin
       Body:=TMathNode(N.Children[0]); B:=MathSourceOffset(N)+Length(N.TeX)-Length(N.Prefix)-Length(N.Suffix);
@@ -3375,52 +3368,30 @@ begin
   Commit(Copy(FSource,1,A)+'\'+Command+'{'+Value+'}'+Copy(FSource,A+1,MaxInt),A+Length(Command)+Length(Value)+3);
 end;
 procedure TMathEditor.LabelNames(Dest:TStrings);
-var S:string; I:Integer;
-begin
-  S:=FPreamble;
-  for I:=0 to FDocumentBlocks.Count-1 do
-    if I=FDocumentIndex then S:=S+FSource else S:=S+FDocumentBlocks[I];
-  if FDocumentIndex<0 then S:=S+FSource;
-  if FContext=nil then FContext:=TTeXContext.Create;
-  FContext.Load(S,FDirectory,FEngine); FContext.LabelNames(Dest);
-end;
+begin PreviewContext.LabelNames(Dest); end;
 procedure TMathEditor.TheoremNames(Dest:TStrings);
-begin LabelNames(Dest); FContext.TheoremNames(Dest); end;
+begin PreviewContext.TheoremNames(Dest); end;
 procedure TMathEditor.HeadingNames(Dest:TStrings);
-const Names:array[0..6] of string=('part','chapter','section','subsection','subsubsection','paragraph','subparagraph');
-var Heading:string; Macro:TMacroInfo;
+var Heading:string;
 begin
   Dest.Clear; LoadRegistry;
-  for Heading in Names do begin
-    Macro:=FRegistry.Find(Heading);
-    if ((Macro<>nil) and (Trim(Macro.Body)<>'\relax') and not Macro.Undefined and
-        (Trim(Macro.Body)<>'\@undefined')) or
-       ((Macro=nil) and (Pos('{letter}',FPreamble)=0) and
-        ((Heading<>'chapter') or (Pos('book}',FPreamble)>0) or (Pos('report}',FPreamble)>0) or (Pos('ctexrep}',FPreamble)>0))) then Dest.Add(Heading);
-  end;
+  for Heading in SectionNames do if FRegistry.IsDefined(Heading) then Dest.Add(Heading);
 end;
 procedure TMathEditor.CitationNames(Dest:TStrings);
-var S:string; I:Integer;
-begin
-  S:=FPreamble;
-  for I:=0 to FDocumentBlocks.Count-1 do
-    if I=FDocumentIndex then S:=S+FSource else S:=S+FDocumentBlocks[I];
-  if FDocumentIndex<0 then S:=S+FSource;
-  BibliographyKeys(S,FDirectory,Dest);
-end;
+begin BibliographyKeys(PreviewContext.Source,FDirectory,Dest); end;
 function TMathEditor.EditReferenceAt(X,Y:Integer):Boolean;
-var Index:Integer; Space:Boolean;
+var Index,P:Integer; Space:Boolean; Cmd:string;
 begin
   Result:=False; Index:=ClickableFieldAt(X,Y,Space);
   if (Index<0) or Space then Exit;
-  if Pos('\includegraphics',TMathNode(FFields[Index]).Text)=1 then Exit;
-  if (Pos('\input',TMathNode(FFields[Index]).Text)=1) or (Pos('\include',TMathNode(FFields[Index]).Text)=1) or (Pos('\subfile',TMathNode(FFields[Index]).Text)=1) then Exit;
+  P:=1; Cmd:=ReadTeXCommand(TMathNode(FFields[Index]).Text,P);
+  if (Cmd='includegraphics') or (Cmd='includepdf') or IsTeXInputCommand(Cmd) then Exit;
   { Resolve the rendered reference rather than the caret at its right edge. }
   FActive:=Index; FCaret:=0; FSelected:=False; FSelectionAnchor:=-1; FSelectionFocus:=-1;
   EditAnnotation; Result:=True;
 end;
 function TMathEditor.ClickableFieldAt(X,Y:Integer; out Space:Boolean):Integer;
-var Regions:TDraftRegions; I,J,P:Integer; N:TMathNode; Cmd,Units:string;
+var Regions:TDraftRegions; I,P:Integer; N:TMathNode; Cmd,Units:string;
     SpaceWidth:Double; R:TRect;
 begin
   Result:=-1; Space:=False;
@@ -3429,18 +3400,16 @@ begin
   for I:=0 to High(Regions) do begin
     R:=Regions[I].Bounds;
     if not PtInRect(R,Point(X,Y)) then Continue;
-    for J:=0 to FFields.Count-1 do begin
-      N:=TMathNode(FFields[J]); if (N.ID<>Regions[I].ID) or IsCodeField(N) then Continue;
-      Space:=(N.Kind=mkCommand) and (ReadMathSpace(N.TeX,SpaceWidth,Units) or ReadVerticalSpace(N.TeX,SpaceWidth,Units));
-      P:=1; Cmd:=ReadTeXCommand(N.Text,P);
-      Space:=Space or (Cmd='indent') or (Cmd='noindent');
-      if Space or IsTeXInputCommand(Cmd) or IsLabelReference(Cmd) or IsCitationCommand(Cmd) or
-        (Cmd='includegraphics') or (Cmd='includepdf') then Exit(J);
-    end;
+    N:=FDraft.FieldLookup.Find(Regions[I].ID); if (N=nil) or IsCodeField(N) then Continue;
+    Space:=(N.Kind=mkCommand) and (ReadMathSpace(N.TeX,SpaceWidth,Units) or ReadVerticalSpace(N.TeX,SpaceWidth,Units));
+    P:=1; Cmd:=ReadTeXCommand(N.Text,P);
+    Space:=Space or (Cmd='indent') or (Cmd='noindent');
+    if Space or IsTeXInputCommand(Cmd) or IsLabelReference(Cmd) or IsCitationCommand(Cmd) or
+      (Cmd='includegraphics') or (Cmd='includepdf') then Exit(FFields.IndexOf(N));
   end;
 end;
 function TMathEditor.EditInputAt(X,Y:Integer):Boolean;
-var Index,P,A:Integer; Space:Boolean; N:TMathNode; Command,LinkedName,Value:string; D:TOpenDialog;
+var Index,P,A:Integer; Space:Boolean; N:TMathNode; Command,Value:string; D:TOpenDialog; Spec:TTeXInputSpec;
 begin
   Result:=False; Index:=ClickableFieldAt(X,Y,Space); if (Index<0) or Space then Exit;
   N:=TMathNode(FFields[Index]); P:=1; Command:=ReadTeXCommand(N.Text,P);
@@ -3448,9 +3417,10 @@ begin
   Result:=True; D:=TOpenDialog.Create(Self);
   try
     D.Filter:='TeX files|*.tex;*.sty|All files|*'; D.InitialDir:=FDirectory;
-    if not D.Execute then Exit; LinkedName:=ExtractRelativePath(IncludeTrailingPathDelimiter(FDirectory),D.FileName);
-    LinkedName:=StringReplace(LinkedName,DirectorySeparator,'/',[rfReplaceAll]); Value:='\'+Command+'{'+LinkedName+'}';
-    A:=MathSourceOffset(N); Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Length(Value));
+    if not D.Execute then Exit;
+    Spec:=ReadTeXInput(N.Text,Command,P);
+    Value:=Spec.WithTarget(N.Text,D.FileName,FDirectory);
+    A:=MathSourceOffset(N); Commit(ReplaceSourceRange(FSource,A,A+Length(N.TeX),Value),A+Length(Value));
   finally D.Free; end;
 end;
 function TMathEditor.RuleAt(X,Y:Integer):TMathNode;
@@ -3553,7 +3523,7 @@ begin
   A:=MathSourceOffset(N)-Length(N.Prefix); B:=A+Length(N.TeX);
   if not IsCitationCommand(Cmd) then begin Replacement:=''; if Value<>'' then Replacement:='\'+Cmd+Star+'{'+Value+'}'; end;
   if (Replacement<>'') and ((Cmd='crefrange') or (Cmd='Crefrange')) then Replacement:=Replacement+'{'+LastValue+'}';
-  Commit(Copy(FSource,1,A)+Replacement+Copy(FSource,B+1,MaxInt),A+Length(Replacement));
+  Commit(ReplaceSourceRange(FSource,A,B,Replacement),A+Length(Replacement));
 end;
 procedure TMathEditor.EditTheoremTitle;
 var N,Option:TMathNode; I,J,A:Integer;
@@ -3623,7 +3593,7 @@ begin
     if Caret>=A then Inc(Caret); if Caret>EndAt+1 then Inc(Caret);
   finally Model.Free; end;
 end;
-procedure TMathEditor.Commit(const AValue:string; Caret:Integer);
+procedure TMathEditor.Commit(const AValue:string; Caret:Integer; WordEdit:Boolean);
 var I,A,B,Distance,BestDistance,DesiredDepth,Depth,BestDepth,OldOffset,EndAt,ResumeCaret:Integer; N:TMathNode; SourceChanged:Boolean; Value,HistorySource:string; SourceIndex:TMathSourceIndex;
   function ScriptDepth(Node:TMathNode):Integer;
   begin
@@ -3658,14 +3628,21 @@ begin
     if (FInlineSourceA>=0) and (OldOffset>=FInlineSourceA) and (OldOffset<=FInlineSourceB) then Inc(FInlineSourceB,Length(Value)-Length(FSource));
     FEditCaretBefore:=OldOffset;
     { The host owns document history. Do not retain a second copy per card. }
-    FSource:=Value; ParseSource;
+    FSource:=Value;
+    if WordEdit and (Value=AValue) then SourceTreeChanged(True) else ParseSource;
     FOptionalResumeOffset:=-1;
     if FNormalizeOptional and not FFallback and OmitDefaultArgument(FRoot,Caret,ResumeCaret,FNormalizeCommandStart) then begin
       FSource:=FRoot.TeX; ParseSource;
     end;
     if not FMaterializingOptional then begin
       if not FFormattingSource and not Assigned(FUndoRequested) and (FSource<>HistorySource) then begin
-        FUndo.Add(HistorySource); if FUndo.Count>100 then FUndo.Delete(0); FRedo.Clear;
+        if FLocalDocument=nil then begin
+          FLocalDocument:=TTeXDocument.Create;
+          FLocalDocument.Blocks.Add('');
+        end;
+        FLocalDocument.Blocks[0]:=HistorySource;
+        FLocalDocument.History.Remember(FLocalDocument,0,OldOffset);
+        FLocalDocument.Blocks[0]:='';
       end;
       FOptionalTransient:=False; FOptionalBefore:='';
     end;
@@ -3675,9 +3652,9 @@ begin
   FCaret:=0; BestDistance:=MaxInt;
   for I:=0 to FFields.Count-1 do
   begin
-    N:=TMathNode(FFields[I]); A:=NodeOffset(N); B:=A+Length(N.Text);
+    N:=TMathNode(FFields[I]); A:=MathSourceOffset(N); B:=A+Length(N.Text);
     if (N.Parent<>nil) and N.Parent.SourceEditing and (Caret>=A) and (Caret<=B) then begin
-      FActive:=I; FCaret:=UTF8Length(Copy(N.Text,1,Caret-A)); Break;
+      FActive:=I; FCaret:=FieldCharOffset(N.Text,Caret-A); Break;
     end;
     Distance:=Max(A-Caret,Max(Caret-B,0));
     Depth:=Abs(ScriptDepth(N)-DesiredDepth);
@@ -3685,7 +3662,7 @@ begin
        ((Depth=BestDepth) and (A<Caret) and (Caret>=OldOffset)))) then
     begin
       BestDistance:=Distance; BestDepth:=Depth; FActive:=I;
-      FCaret:=UTF8Length(Copy(N.Text,1,EnsureRange(Caret-A,0,Length(N.Text))));
+      FCaret:=FieldCharOffset(N.Text,Caret-A);
     end;
   end;
   N:=CurrentNode;
@@ -3694,37 +3671,64 @@ begin
   if ResumeCaret>=0 then begin FOptionalResumeOffset:=SourceCaret; FOptionalResumeCaret:=ResumeCaret; end;
   FSelectionAnchor:=-1; FSelectionFocus:=-1; FSelected:=False; Invalidate;
   finally SourceIndex.Free; end;
-  if SourceChanged then begin TrackEmptyScript; Schedule; if not FMaterializingOptional then NotifyChange; end;
+  if SourceChanged then begin TrackEmptyScript; if not FMaterializingOptional then NotifyChange; end;
 end;
 procedure TMathEditor.ApplyField(const Value:string; Caret:Integer);
-var N,FormulaNode:TMathNode; S:string; Offset:Integer;
+var N,FormulaNode:TMathNode; S:string; Offset,Start:Integer; MathInput:Boolean;
+  function PlainWord(const Text:string):Boolean;
+  var I:Integer;
+  begin
+    I:=1;
+    while (I<=Length(Text)) and (Text[I] in ['a'..'z','A'..'Z','0'..'9',#128..#255]) do Inc(I);
+    Result:=(I>1) and ((I>Length(Text)) or ((I=Length(Text)) and (Text[I]=' ')));
+  end;
 begin
   N:=CurrentNode; if N=nil then Exit;
   if N.DefinitionArgument>=0 then begin SetDefinitionArgumentDefault(N.DefinitionArgument,Value,Caret); Exit; end;
-  S:=Value; if InMath and not InTextArgument and not IsLabelField(N) and not IsCodeField(N) then S:=TextToTeX(Value);
+  Offset:=FieldByteOffset(Value,Caret);
+  { Replacing a single top-level word with the same boundary leaves the
+    parser's fields intact, including the formulas elsewhere in the paragraph. }
+  if FParagraph and not FFallback and not FCodeOnly and (FInlineSourceA<0) and
+     (FSourcePreviewStart<0) and (FDefinitionSourceStart<0) and (FDiagramSourceStart<0) and
+     (Length(FFoldedRanges)=0) and (N.Kind=mkProse) and (N.Parent=FRoot) and
+     (N.Prefix='') and (N.Suffix='') and (N.Children.Count=0) and
+     PlainWord(N.Text) and PlainWord(Value) and
+     ((N.Text[Length(N.Text)]=' ')=(Value[Length(Value)]=' ')) then begin
+    Start:=MathSourceOffset(N);
+    S:=Copy(FSource,1,Start)+Value+Copy(FSource,Start+Length(N.Text)+1,MaxInt);
+    N.Text:=Value;
+    Commit(S,Start+Offset,True); Exit;
+  end;
+  MathInput:=InMath and not InTextArgument and not IsLabelField(N) and not IsCodeField(N);
+  S:=Value; if MathInput then S:=TextToTeX(Value);
   if (N=FRoot) then begin Commit(S,Length(S)); Exit; end;
   if (N.Parent<>nil) and ((N.Parent.Kind=mkCommand) or
       ((N.Parent.Kind=mkGroup) and ((N.Parent.Prefix='^') or (N.Parent.Prefix='_')))) then
   begin N.Prefix:=N.Prefix+'{'; N.Suffix:='}'+N.Suffix; end;
-  Offset:=Length(UTF8Copy(Value,1,Caret));
-  if InMath and not InTextArgument and not IsLabelField(N) and not IsCodeField(N) then Offset:=Length(TextToTeX(UTF8Copy(Value,1,Caret)));
+  if MathInput then Offset:=Length(TextToTeX(Copy(Value,1,Offset)));
   N.Text:=S;
-  if (N.Parent<>nil) and (N.Parent.Kind=mkOptional) and (N.Parent.Parent<>nil) and (N.Parent.Parent.Kind=mkEnvironment) then begin
+  if (N.Parent<>nil) and (N.Parent.Kind=mkOptional) and not (N.Parent is TDelimitedArgument) and
+     (N.Parent.Parent<>nil) and (N.Parent.Parent.Kind=mkEnvironment) then begin
     if S='' then begin N.Parent.Prefix:=''; N.Parent.Suffix:=''; end
     else begin N.Parent.Prefix:='['; N.Parent.Suffix:=']'; end;
   end;
-  FormulaNode:=N;
-  while (FormulaNode<>nil) and (FormulaNode.Kind<>mkFormula) do FormulaNode:=FormulaNode.Parent;
+  FormulaNode:=ContainingFormula(N);
   if (FormulaNode<>nil) and (FormulaNode.Prefix='$') and (FormulaNode.Suffix='$') and
      (FormulaNode.TeX='$$') then N.Text:=' ';
-  Offset:=NodeOffset(N)+Offset;
+  Offset:=MathSourceOffset(N)+Offset;
   Commit(FRoot.TeX,Offset);
 end;
 function TMathEditor.ActivateOptionalArgument:Boolean;
-var N:TMathNode; Offset,Resume:Integer; Value:string; WasNormalizing:Boolean;
+var N:TMathNode; Offset,Resume,First:Integer; Value,Opening,Closing:string; WasNormalizing:Boolean;
 begin
   N:=MissingOptionalArgument(CurrentNode); Result:=N<>nil; if not Result then Exit;
   Offset:=MathSourceOffset(N); Value:=N.Text; if Value='\NoValue' then Value:='';
+  Opening:='['; Closing:=']';
+  if N is TDelimitedArgument then begin
+    Opening:=TDelimitedArgument(N).Opening; Closing:=TDelimitedArgument(N).Closing;
+    if EndsTeXControlWord(Opening) then Opening:=Opening+' ';
+  end;
+  First:=Offset+Length(Opening);
   Resume:=-1; if SourceCaret=FOptionalResumeOffset then Resume:=FOptionalResumeCaret;
   WasNormalizing:=FNormalizeOptional; FNormalizeOptional:=False;
   FOptionalCommandStart:=MathSourceOffset(N.Parent)-Length(N.Parent.Prefix);
@@ -3734,19 +3738,19 @@ begin
     FOptionalTransient:=True; FMaterializingOptional:=True;
   end;
   try
-    Commit(Copy(FSource,1,Offset)+'['+Value+']'+Copy(FSource,Offset+1,MaxInt),Offset+1+IfThen(Resume<0,Length(Value),Resume));
-    if Resume<0 then SetSourceSelection(Offset+1,Offset+1+Length(Value));
+    Commit(Copy(FSource,1,Offset)+Opening+Value+Closing+Copy(FSource,Offset+1,MaxInt),First+IfThen(Resume<0,Length(Value),Resume));
+    if Resume<0 then SetSourceSelection(First,First+Length(Value));
   finally FNormalizeOptional:=WasNormalizing; FMaterializingOptional:=False; end;
   NotifySelection;
 end;
 procedure TMathEditor.FinishOptionalEdit;
-var Position,Resume,Anchor,Focus,CommandStart:Integer; Value,Content:string; Silent,Removed:Boolean;
-    Argument,Protected:TMathNode; I:Integer;
+var Position,Resume,Anchor,Focus,CommandStart:Integer; Value:string; Silent,Removed:Boolean;
+    Argument,Protected:TMathNode;
   function EditedArgument(Node:TMathNode):TMathNode;
   var J:Integer;
   begin
     Result:=nil;
-    if (Node.Kind=mkCommand) and (MathSourceOffset(Node)-Length(Node.Prefix)=CommandStart) then begin
+    if (Node.Kind in [mkCommand,mkEnvironment]) and (MathSourceOffset(Node)-Length(Node.Prefix)=CommandStart) then begin
       if FOptionalArgumentIndex<Node.Children.Count then Result:=TMathNode(Node.Children[FOptionalArgumentIndex]); Exit;
     end;
     for J:=0 to Node.Children.Count-1 do begin Result:=EditedArgument(TMathNode(Node.Children[J])); if Result<>nil then Exit; end;
@@ -3755,9 +3759,7 @@ begin
   if FMaterializingOptional or (FOptionalCommandStart<0) or (FRoot=nil) then Exit;
   CommandStart:=FOptionalCommandStart; FOptionalCommandStart:=-1;
   Argument:=EditedArgument(FRoot);
-  if (Argument=nil) or (Argument.Kind<>mkOptional) or not Argument.OptionalDefault or (Argument.Suffix<>']') then Exit;
-  Content:=''; for I:=0 to Argument.Children.Count-1 do Content:=Content+TMathNode(Argument.Children[I]).TeX;
-  if Content<>Argument.Text then Exit;
+  if not SuppliedDefault(Argument) or (ArgumentContent(Argument)<>Argument.Text) then Exit;
   { Keep the argument being entered. Removing its brackets would discard
     the click position, and earlier optional slots may depend on it. }
   Protected:=CurrentNode; while (Protected<>nil) and (Protected.Kind<>mkOptional) do Protected:=Protected.Parent;
@@ -3796,8 +3798,7 @@ begin
   if ReplaceTableSelection(Value) then Exit;
   N:=CurrentNode; if N=nil then Exit;
   if InMath and not InTextArgument and not FSelected and not SelectionRange(A,B) then begin
-    A:=ScriptBoundaryEnd(FRoot,SourceCaret);
-    if A<>SourceCaret then begin SetSourceCaret(A); N:=CurrentNode; end;
+    if AtScriptBoundary(A) then begin SetSourceCaret(A); N:=CurrentNode; end;
   end;
   Closing:=MatchingRight(Value); V:=Value;
   if Closing<>'' then begin
@@ -3809,7 +3810,7 @@ begin
     if (N.Parent<>nil) and (N.Parent.Kind=mkOptional) and (N.Parent.Parent<>nil) and
       (N.Parent.Parent.Kind=mkEnvironment) and (A>=MathSourceOffset(N)) and (B<=MathSourceOffset(N)+Length(N.Text)) then begin
       A:=A-MathSourceOffset(N); B:=B-MathSourceOffset(N);
-      S:=Copy(N.Text,1,A)+Value+Copy(N.Text,B+1,MaxInt); ApplyField(S,UTF8Length(Copy(S,1,A+Length(Value)))); Exit;
+      S:=Copy(N.Text,1,A)+Value+Copy(N.Text,B+1,MaxInt); ApplyField(S,FieldCharOffset(S,A+Length(Value))); Exit;
     end;
     if (Closing<>'') or (Value='{') then
     begin
@@ -3828,7 +3829,7 @@ begin
   end;
   if FSelected and InMath and not InTextArgument and ((Value='{') or (Closing<>'')) then
   begin
-    A:=NodeOffset(N); B:=A+Length(N.Text);
+    A:=MathSourceOffset(N); B:=A+Length(N.Text);
     if Closing='' then Closing:='}';
    Commit(Copy(FSource,1,A)+V+N.Text+Closing+Copy(FSource,B+1,MaxInt),A+Length(V)); Exit;
   end;
@@ -3867,7 +3868,8 @@ end;
 procedure TMathEditor.InsertTeX(const Value:string);
 begin if InMath then ReplaceSelection(Value) else InsertEquation(Value); end;
 procedure TMathEditor.InsertCommand(const Value:string);
-var N,Argument:TMathNode; I,Offset,A,B,Slot,OptionalField:Integer; TextValue,Environment:string; ControlWord:Boolean;
+const Delimiters='|!+/:;?=@,-';
+var N:TMathNode; I,Offset,A,B,Slot:Integer; TextValue,Environment,Prefix,Delimiter:string; ControlWord:Boolean;
 begin
   N:=CurrentNode; if N=nil then Exit;
   if Copy(Value,1,7)='\begin{' then begin
@@ -3877,89 +3879,81 @@ begin
       WrapSelection(Value+LineEnding,LineEnding+'\end{'+Environment+'}'); Exit;
     end;
   end;
-  if (Value='\verb') or (Value='\verb*') then begin WrapSelection(Value+'|','|'); Exit; end;
-  if Copy(Value,1,5)='\verb' then begin
-    I:=6; if Copy(Value,I,1)='*' then Inc(I);
-    if (Length(Value)=I) and not (Value[I] in ['a'..'z','A'..'Z','@',' ',#9,#10,#13]) then
-    begin WrapSelection(Value,Value[I]); Exit; end;
+  I:=1; TextValue:=ReadBodyCommand(Value,I);
+  if IsInlineLiteral(TextValue) then begin
+    SkipInlineOptions(Value,TextValue,I);
+    Prefix:=Copy(Value,1,I-1);
+    if (TextValue='mintinline') and (Copy(Prefix,I-1,1)<>'}') then Prefix:=Prefix+'{text}';
+    if I>Length(Value) then begin
+      Delimiter:='|';
+      if SelectionRange(A,B) then begin
+        TextValue:=Copy(FSource,A+1,B-A);
+        for I:=1 to Length(Delimiters) do
+          if Pos(Delimiters[I],TextValue)=0 then begin Delimiter:=Delimiters[I]; Break; end;
+      end;
+      WrapSelection(Prefix+Delimiter,Delimiter); Exit;
+    end;
+    if (UTF8CodepointSize(PChar(Value)+I-1)=Length(Value)-I+1) and not (Value[I] in [' ',#9,#10,#13]) then begin
+      Delimiter:=Copy(Value,I,MaxInt);
+      if ((TextValue='lstinline') or (TextValue='mintinline')) and (Value[I]='{') then WrapSelection(Prefix+'{','}')
+      else WrapSelection(Prefix+Delimiter,Delimiter);
+      Exit;
+    end;
   end;
   if MatchingRight(Trim(Value))<>'' then begin ReplaceSelection(Trim(Value)); Exit; end;
   TextValue:=Value; ControlWord:=(Length(Value)>1) and (Value[1]='\');
   for I:=2 to Length(Value) do
     if not (Value[I] in ['a'..'z','A'..'Z','@']) then ControlWord:=False;
-  if ControlWord then TextValue:=MacroTemplate(Value);
-  if ControlWord and (TextValue=Value) then TextValue:=TextValue+ControlWordSuffix(Value);
-  Slot:=Pos('{}',TextValue);
+  Slot:=0;
+  if ControlWord then begin
+    TextValue:=MacroTemplate(Value,@Slot);
+    if TextValue=Value then TextValue:=TextValue+ControlWordSuffix(Value);
+  end;
+  if Slot=0 then Slot:=Pos('{}',TextValue);
   if (Slot>0) and SelectionRange(A,B) then begin
     WrapSelection(Copy(TextValue,1,Slot),Copy(TextValue,Slot+1,MaxInt)); Exit;
   end;
   if (Slot>0) and FSelected and (N.Text<>'') then begin
-    SetSourceSelection(NodeOffset(N),NodeOffset(N)+Length(N.Text));
+    SetSourceSelection(MathSourceOffset(N),MathSourceOffset(N)+Length(N.Text));
     WrapSelection(Copy(TextValue,1,Slot),Copy(TextValue,Slot+1,MaxInt)); Exit;
   end;
-  Offset:=NodeOffset(N);
-  if not FSelected then Inc(Offset,Length(UTF8Copy(N.Text,1,FCaret)));
+  Offset:=MathSourceOffset(N);
+  if not FSelected then Inc(Offset,FieldByteOffset(N.Text,FCaret));
   ReplaceSelection(TextValue);
-  if (Pos('{}',TextValue)=0) and (Pos('[',TextValue)=0) then Exit;
-  OptionalField:=-1;
-  for I:=0 to FFields.Count-1 do
-  begin
-    N:=TMathNode(FFields[I]);
-    { Empty boundary fields before/after a command are not its arguments. }
-    if (NodeOffset(N)<=Offset) or (NodeOffset(N)>=Offset+Length(TextValue)) then Continue;
-    Argument:=N.Parent;
-    while (Argument<>nil) and not (Argument.Kind in [mkOptional,mkCommand,mkFormula]) do Argument:=Argument.Parent;
-    if (Argument<>nil) and (Argument.Kind=mkOptional) then begin
-      if OptionalField<0 then OptionalField:=I;
-      Continue;
-    end;
-    if IsEmptyMathArgument(N) or ((N.Text='') and (N.Parent<>nil) and (N.Parent.Parent<>nil) and
-      (N.Parent.Parent.Kind=mkGroup)) then begin SelectField(I); Exit; end;
-  end;
-  if OptionalField>=0 then SelectField(OptionalField);
+  if (Slot=0) and (Pos('[',TextValue)=0) then Exit;
+  FocusInsertion(Offset+1,Offset+Length(TextValue)-1,itCommand);
 end;
-procedure TMathEditor.InsertSymbol(const Value:string);
-begin InsertTeX(TextToTeX(Value)); end;
 procedure TMathEditor.InsertStructure(Kind:TMathKind);
-var S,V:string; N,P:TMathNode; I,StartOffset,EndOffset:Integer;
+var S,V:string; N:TMathNode; StartOffset,EndOffset:Integer;
 begin
   S:=MathTemplate(Kind); N:=CurrentNode;
   if N=nil then Exit;
-  StartOffset:=NodeOffset(N);
-  if not FSelected then Inc(StartOffset,Length(UTF8Copy(N.Text,1,FCaret)));
+  StartOffset:=MathSourceOffset(N);
+  if not FSelected then Inc(StartOffset,FieldByteOffset(N.Text,FCaret));
   if FSelected then V:=N.Text else V:='';
   if (V<>'') and (Pos('{}',S)>0) then Insert(V,S,Pos('{}',S)+1);
   EndOffset:=StartOffset+Length(S);
   if not InMath then Inc(EndOffset,2);
   if InMath then ReplaceSelection(S) else InsertEquation(S);
-  for I:=0 to FFields.Count-1 do
-  begin
-    N:=TMathNode(FFields[I]); P:=N.Parent;
-    if (NodeOffset(N)<StartOffset) or (NodeOffset(N)>EndOffset) then Continue;
-    if IsEmptyMathArgument(N) and (P<>nil) and (P.Parent<>nil) and
-       (P.Parent.Kind in [mkGroup,mkOptional]) then
-    begin SelectField(I); Break; end;
-  end;
+  FocusInsertion(StartOffset,EndOffset,itStructure);
   FSelected:=True;
 end;
+procedure TMathEditor.StepLocalHistory(Undoing:Boolean);
+var Index,Offset:Integer;
+begin
+  if (FLocalDocument=nil) or (FLocalDocument.History.Count(Undoing)=0) then Exit;
+  Index:=0; Offset:=SourceCaret;
+  FLocalDocument.Blocks[0]:=FSource;
+  FLocalDocument.History.Restore(FLocalDocument,Undoing,1,Index,Offset);
+  FEmptyScriptStart:=-1;
+  FOptionalResumeOffset:=-1; FOptionalCommandStart:=-1; FOptionalTransient:=False; FOptionalBefore:='';
+  FSource:=FLocalDocument.Blocks[0]; FLocalDocument.Blocks[0]:='';
+  ParseSource; SetSourceCaret(Offset); NotifyChange;
+end;
 procedure TMathEditor.Undo;
-var S:string;
-begin
-  if FUndo.Count=0 then Exit;
-  FEmptyScriptStart:=-1;
-  FOptionalResumeOffset:=-1; FOptionalCommandStart:=-1; FOptionalTransient:=False; FOptionalBefore:='';
-  S:=FUndo[FUndo.Count-1]; FUndo.Delete(FUndo.Count-1); FRedo.Add(FSource);
-  FSource:=S; ParseSource; FSelected:=True; Schedule; NotifyChange;
-end;
+begin StepLocalHistory(True); end;
 procedure TMathEditor.Redo;
-var S:string;
-begin
-  if FRedo.Count=0 then Exit;
-  FEmptyScriptStart:=-1;
-  FOptionalResumeOffset:=-1; FOptionalCommandStart:=-1; FOptionalTransient:=False; FOptionalBefore:='';
-  S:=FRedo[FRedo.Count-1]; FRedo.Delete(FRedo.Count-1); FUndo.Add(FSource);
-  FSource:=S; ParseSource; FSelected:=True; Schedule; NotifyChange;
-end;
+begin StepLocalHistory(False); end;
 procedure TMathEditor.ClipboardCommand(Key:Word);
 var A,B:Integer; Value,Body,Tail:string; N:TMathNode; Spans:TMathSpans;
 begin
@@ -3967,8 +3961,8 @@ begin
     if Key=VK_A then begin FGeneratedAnchor:=0; FGeneratedFocus:=UTF8Length(FGeneratedPreview.RenderedText); Invalidate; end
     else if Key in [VK_C,VK_X] then begin
       if (FGeneratedAnchor>=0) and (FGeneratedAnchor<>FGeneratedFocus) then
-        Clipboard.AsText:=FGeneratedPreview.SelectedText(FGeneratedAnchor,FGeneratedFocus)
-      else Clipboard.AsText:=FGeneratedPreview.RenderedText;
+        WriteClipboardText(FGeneratedPreview.SelectedText(FGeneratedAnchor,FGeneratedFocus))
+      else WriteClipboardText(FGeneratedPreview.RenderedText);
     end;
     Exit;
   end;
@@ -3980,6 +3974,7 @@ begin
       VK_X:FCommandEdit.CutToClipboard;
       VK_V:begin
         A:=FCommandEdit.SelStart; B:=FCommandEdit.SelLength; Value:=ReadClipboardText;
+        if Value='' then Exit;
         FCommandEdit.Text:=UTF8Copy(FCommandEdit.Text,1,A)+Value+UTF8Copy(FCommandEdit.Text,A+B+1,MaxInt);
         FCommandEdit.SelStart:=A+UTF8Length(Value);
       end;
@@ -3988,7 +3983,7 @@ begin
   end;
   if (Key in [VK_C,VK_X]) and SelectionRange(A,B) then
   begin
-    if SelectingTableCells then Clipboard.AsText:=TableSelectionText
+    if SelectingTableCells then WriteClipboardText(TableSelectionText)
     else WriteVisualClipboard(ProseFragment(FRoot,FSource,A,B),BodyClipboardFragment(FRoot,FSource,A,B,not FParagraph));
     if Key=VK_X then ReplaceSelection(''); Exit;
   end;
@@ -4003,6 +3998,7 @@ begin
     VK_V:begin
       if FParagraph and not InMath and not IsCodeField(CurrentNode) and not IsVerbatimField(CurrentNode) then Value:=ReadBodyClipboard
       else Value:=ReadClipboardText;
+      if Value='' then Exit;
       if InMath and not InTextArgument and HasVisualClipboard then begin
         Spans:=FindMath(Value);
         if Length(Spans)=1 then begin
@@ -4013,29 +4009,11 @@ begin
             Value:=Copy(Value,Spans[0].Start,Spans[0].Count);
         end;
       end;
-      ReplaceSelection(Value);
+      if Value<>'' then ReplaceSelection(Value);
     end;
   end;
 end;
 
-{$IFDEF LCLgtk3}
-function GTKPrintableKey(Shift:TShiftState; out Text:string):Boolean;
-var Event:PGdkEvent;
-begin
-  Result:=False; Text:='';
-  if Shift*[ssCtrl,ssAlt,ssMeta]<>[] then Exit;
-  Event:=gtk_get_current_event; if Event=nil then Exit;
-  try
-    { LCL GTK3 4.0 passes ASCII punctuation as virtual key codes: '(' is
-      VK_DOWN, '$' is VK_HOME, etc. Use the native text before navigation
-      sees those collisions; actual arrow/function keys have other keyvals. }
-    if (Event^.type_=GDK_KEY_PRESS) and
-       (Event^.key.keyval in [33..47,58..64,91..96,123..126]) then begin
-      Text:=Event^.key.string_; Result:=Text<>'';
-    end;
-  finally gdk_event_free(Event); end;
-end;
-{$ENDIF}
 procedure TMathEditor.KeyDown(var Key:Word; Shift:TShiftState);
 var C:TWinControl; Scroll:TScrollBox; X,Y:Integer; WasNormalizing:Boolean;
     {$IFDEF LCLgtk3}KeyText:string;{$ENDIF}
@@ -4088,7 +4066,7 @@ begin
     else if ssShift in Shift then NextField(-1) else NextField(1);
     Key:=0; Exit;
   end;
-  if ssCtrl in Shift then
+  if (ssCtrl in Shift) and not (Key in [VK_LEFT,VK_RIGHT]) then
   begin
     case Key of
       VK_Z:if ssShift in Shift then begin
@@ -4117,7 +4095,7 @@ begin
     Adjacent:=N; while (Adjacent<>nil) and (Adjacent.Kind<>mkVerbatim) do Adjacent:=Adjacent.Parent;
     if Adjacent<>nil then begin
       if not SelectionRange(A,B) then begin A:=SourceCaret; B:=A; end;
-      Commit(Copy(FSource,1,A)+LineEnding+Copy(FSource,B+1,MaxInt),A+Length(LineEnding));
+      Commit(ReplaceSourceRange(FSource,A,B,LineEnding),A+Length(LineEnding));
     end;
     Key:=0; Exit;
   end;
@@ -4163,8 +4141,7 @@ begin
       if not MoveVertical(IfThen(Key=VK_UP,-1,1)) and Assigned(FBoundary) then
         FBoundary(Self,IfThen(Key=VK_UP,-1,1),False);
     end;
-    VK_LEFT:MoveHorizontal(-1);
-    VK_RIGHT:MoveHorizontal(1);
+    VK_LEFT,VK_RIGHT:MoveHorizontal(IfThen(Key=VK_LEFT,-1,1),ssCtrl in Shift);
     VK_HOME:MoveLineEdge(False);
     VK_END:MoveLineEdge(True);
     VK_BACK,VK_DELETE:
@@ -4174,13 +4151,13 @@ begin
           if (N.Kind in [mkProse,mkText,mkTextCommand]) and (Key=VK_BACK) and (FCaret=0) and (FActive>0) then
           begin
             Adjacent:=TMathNode(FFields[FActive-1]);
-            if (Adjacent.Kind in [mkProse,mkText,mkTextCommand]) and (NodeOffset(Adjacent)+Length(Adjacent.Text)=NodeOffset(N)) then
+            if (Adjacent.Kind in [mkProse,mkText,mkTextCommand]) and (MathSourceOffset(Adjacent)+Length(Adjacent.Text)=MathSourceOffset(N)) then
             begin Dec(FActive); N:=Adjacent; FCaret:=UTF8Length(N.Text); end;
           end;
           if (N.Kind in [mkProse,mkText,mkTextCommand]) and (Key=VK_DELETE) and (FCaret=UTF8Length(N.Text)) and (FActive<FFields.Count-1) then
           begin
             Adjacent:=TMathNode(FFields[FActive+1]);
-            if (Adjacent.Kind in [mkProse,mkText,mkTextCommand]) and (NodeOffset(N)+Length(N.Text)=NodeOffset(Adjacent)) then
+            if (Adjacent.Kind in [mkProse,mkText,mkTextCommand]) and (MathSourceOffset(N)+Length(N.Text)=MathSourceOffset(Adjacent)) then
             begin Inc(FActive); N:=Adjacent; FCaret:=0; end;
           end;
           S:=N.Text;
@@ -4191,12 +4168,9 @@ begin
              (((Key=VK_BACK) and (FCaret>0)) or ((Key=VK_DELETE) and (FCaret<UTF8Length(S)))) then
           begin S:=''; FCaret:=0; end
           else if (N.Kind=mkProse) and not IsVerbatimField(N) and not IsCodeField(N) and
-            (((Key=VK_BACK) and (FCaret>0) and (UTF8Copy(S,FCaret,1)[1] in [' ',#9,#10,#13])) or
-             ((Key=VK_DELETE) and (FCaret<UTF8Length(S)) and (UTF8Copy(S,FCaret+1,1)[1] in [' ',#9,#10,#13]))) then
+             InterwordSpace(S,FCaret,A,B) and (((Key=VK_BACK) and (A<FCaret)) or
+             ((Key=VK_DELETE) and (B>FCaret))) then
           begin
-            A:=FCaret; B:=FCaret;
-            while (A>0) and (UTF8Copy(S,A,1)[1] in [' ',#9,#10,#13]) do Dec(A);
-            while (B<UTF8Length(S)) and (UTF8Copy(S,B+1,1)[1] in [' ',#9,#10,#13]) do Inc(B);
             UTF8Delete(S,A+1,B-A); FCaret:=A;
           end
           else if (Key=VK_BACK) and (FCaret>0) then
@@ -4209,14 +4183,17 @@ begin
   end;
   if Selecting then
   begin
-  FSelectionAnchor:=Anchor; FSelectionFocus:=-1;
+    FSelectionAnchor:=Anchor; FSelectionFocus:=-1;
     if Assigned(FDocumentGesture) then FDocumentGesture(Self,Point(0,0),3,Shift);
   end;
   Key:=0; Invalidate;
 end;
 procedure TMathEditor.UTF8KeyPress(var UTF8Key:TUTF8Char);
 begin
-  InputText(UTF8Key); UTF8Key:='';
+  { Control shortcuts can also arrive as character events. Enter and Tab
+    have already been handled by KeyDown. }
+  if (UTF8Key<>'') and not (UTF8Key[1] in [#0..#31,#127]) then InputText(UTF8Key);
+  UTF8Key:='';
 end;
 procedure TMathEditor.InputText(const AText:string);
 var Value,Escaped,Ch,Command:string; Handled,WasNormalizing:Boolean; A,B,I,P:Integer; N:TMathNode; Key:Word;
@@ -4262,19 +4239,19 @@ begin
     I:=MathSourceOffset(N);
     if (A>=I) and (B<=I+Length(N.Text)) then begin
       Value:=Copy(N.Text,1,A-I)+Value+Copy(N.Text,B-I+1,MaxInt);
-      ApplyField(Value,UTF8Length(Copy(N.Text,1,A-I))+UTF8Length(AText)); Exit;
+      ApplyField(Value,FieldCharOffset(N.Text,A-I)+UTF8Length(AText)); Exit;
     end;
   end;
   if IsCodeField(CurrentNode) or (NativeUnitField and (Value<>'\') and not ((Value=' ') and InMath)) then begin
     if NativeUnitField then Value:=StringReplace(Value,'%','\%',[rfReplaceAll]);
     if not SelectionRange(A,B) then begin A:=SourceCaret; B:=A; end;
-    Commit(Copy(FSource,1,A)+Value+Copy(FSource,B+1,MaxInt),A+Length(Value)); Exit;
+    Commit(ReplaceSourceRange(FSource,A,B,Value),A+Length(Value)); Exit;
   end;
   if IsLabelField(CurrentNode) then begin
     if Value=' ' then begin if not MathSpace then NextField(1); Exit; end;
     if (Value<>'') and (Ord(Value[1])>=33) and (Value<>'{') and (Value<>'}') and (Value<>'\') then begin
       if not SelectionRange(A,B) then begin A:=SourceCaret; B:=A; end;
-    Commit(Copy(FSource,1,A)+Value+Copy(FSource,B+1,MaxInt),A+Length(Value));
+    Commit(ReplaceSourceRange(FSource,A,B,Value),A+Length(Value));
     end;
     Exit;
   end;
@@ -4286,7 +4263,7 @@ begin
     end;
     if (Value<>'') and (Ord(Value[1])>=32) then begin
       if not SelectionRange(A,B) then begin A:=SourceCaret; B:=A; end;
-    Commit(Copy(FSource,1,A)+Value+Copy(FSource,B+1,MaxInt),A+Length(Value));
+    Commit(ReplaceSourceRange(FSource,A,B,Value),A+Length(Value));
     end;
     Exit;
   end;
@@ -4326,30 +4303,51 @@ begin
     Dest.Add(IntToStr(I+1)+': '+S);
   end;
 end;
-procedure TMathEditor.MacroNames(Dest:TStrings);
-begin LoadRegistry; FRegistry.Names(Dest); end;
-function TMathEditor.MacroTemplate(const MacroName:string):string;
+function TMathEditor.RegistryAtCaret:TMacroRegistry;
+var Before:string;
+begin
+  LoadRegistry; Result:=FRegistry;
+  if not FParagraph then Exit;
+  Before:=Copy(FSource,1,SourceCaret);
+  if not ContainsTeXDefinitions(Before,FRegistry) then Exit;
+  Result:=FRegistry.Clone;
+  try Result.ApplyDefinitions(Before); except Result.Free; raise; end;
+end;
+procedure TMathEditor.MacroNames(Dest:TStrings; ProjectOnly:Boolean);
+var Scope:TMacroRegistry;
+begin
+  if not ProjectOnly then begin LoadRegistry; FRegistry.Names(Dest); Exit; end;
+  Scope:=RegistryAtCaret;
+  try Scope.Names(Dest,True); finally if Scope<>FRegistry then Scope.Free; end;
+end;
+function TMathEditor.MacroTemplate(const MacroName:string; RequiredSlot:PInteger):string;
 var M:TMacroInfo; I,N:Integer; S:string; Scope:TMacroRegistry;
 begin
-  LoadRegistry;
+  if RequiredSlot<>nil then RequiredSlot^:=0;
   S:=MacroName; if (S<>'') and (S[1]='\') then Delete(S,1,1);
-  Scope:=FRegistry.Clone;
+  Scope:=RegistryAtCaret;
   try
-    if FParagraph then Scope.ApplyDefinitions(Copy(FSource,1,SourceCaret));
-    M:=Scope.Find(S); Result:='\'+S; N:=MathArgumentCount(S);
+    M:=Scope.Find(S); Result:='\'+S; N:=SuggestedArgumentCount(S);
+    if (M=nil) or (M.PackageSource<>'') then begin
+      if (N>=0) and (M<>nil) and (M.ArgCount<>N) then M:=nil;
+      if S='genfrac' then begin
+        if RequiredSlot<>nil then RequiredSlot^:=Length(Result)+9;
+        Exit(Result+'{}{}{}{}{}{}');
+      end;
+      if S='cfrac' then Exit(Result+'{}{}');
+    end;
     if Scope.Presentation and (BeamerArgumentCount(S)>=0) then begin
       for I:=1 to BeamerArgumentCount(S) do Result:=Result+'{}'; Exit;
     end;
     if IsExtensibleMathArrow(S) and ((M=nil) or (M.PackageSource<>'')) then Exit('\'+S+'[]{}');
     if M<>nil then begin
-      for I:=1 to M.ArgCount do
-        if M.ArgumentKind(I,S) in ['o','O'] then begin
-          if S='\NoValue' then S:='';
-          Result:=Result+'['+S+']';
-        end else Result:=Result+'{}';
-      Exit;
+      S:=M.ArgumentTemplate(True,I);
+      if (RequiredSlot<>nil) and (S<>'') then begin
+        if I<0 then RequiredSlot^:=-1 else RequiredSlot^:=Length(Result)+I;
+      end;
+      Exit(Result+S);
     end;
-  finally Scope.Free; end;
+  finally if Scope<>FRegistry then Scope.Free; end;
   if N<0 then Exit;
   for I:=1 to N do Result:=Result+'{}';
 end;

@@ -1,15 +1,28 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Export the vector master and update the embedded Lazarus form icon.
-
-Authoring dependencies: ImageMagick (`convert`) and Python Pillow.
-Normal Lazarus builds use the committed assets and do not need these tools.
-"""
+"""Export the project icon and the vector About artwork."""
+from io import BytesIO
 from pathlib import Path
-import re
+from tempfile import TemporaryDirectory
 import struct
 import subprocess
 
 from PIL import Image
+
+
+def rasterize(svg, color=None, size=None):
+    args = ['convert', '-background', 'none']
+    with TemporaryDirectory() as folder:
+        if color:
+            source = svg.read_bytes().replace(b'#173653', color)
+            svg = Path(folder) / 'icon.svg'
+            svg.write_bytes(source)
+            args.extend(['-density', '768'])
+        args.append(str(svg))
+        if size:
+            args.extend(['-resize', size])
+        data = subprocess.check_output([*args, 'png:-'])
+    with Image.open(BytesIO(data)) as image:
+        return image.convert('RGBA')
 
 
 def legacy_ico(image, sizes=(16, 24, 32, 48, 64, 128, 256)):
@@ -41,27 +54,13 @@ def legacy_ico(image, sizes=(16, 24, 32, 48, 64, 128, 256)):
 
 def main():
     directory = Path(__file__).resolve().parent
-    subprocess.run([
-        "convert", "-background", "none", str(directory / "pastex.svg"),
-        "-resize", "256x256", str(directory / "pastex.png"),
-    ], check=True)
-    with Image.open(directory / "pastex.png") as image:
-        (directory / "pastex.ico").write_bytes(legacy_ico(image.convert("RGBA")))
-    data = (directory / "pastex.ico").read_bytes()
-    # Lazarus Project Options uses this conventional project-local copy.
-    (directory.parent / "pastex.ico").write_bytes(data)
-    encoded = (struct.pack("<I", len(data)) + data).hex().upper()
-    lines = ["    " + encoded[i:i + 64] for i in range(0, len(encoded), 64)]
-    replacement = "  Icon.Data = {\n" + "\n".join(lines) + "\n  }"
-    form = directory.parent / "src" / "mainform.lfm"
-    source, count = re.subn(
-        r"^  Icon\.Data = \{.*?^  \}", replacement,
-        form.read_text(encoding="utf-8"), count=1, flags=re.MULTILINE | re.DOTALL,
-    )
-    if count != 1:
-        raise RuntimeError("Cannot find the main form's Icon.Data property")
-    form.write_text(source, encoding="utf-8")
-    vector = (directory / "pastex.svg").read_text().replace("\n", " ")
+    svg = directory / 'pastex.svg'
+    image = rasterize(svg, size='256x256')
+    image.save(directory / 'pastex.png')
+    data = legacy_ico(image)
+    (directory / 'pastex.ico').write_bytes(data)
+    (directory.parent / 'pastex.ico').write_bytes(data)
+    vector = svg.read_text(encoding='utf-8').replace("\n", " ")
     chunks = [vector[i:i + 100].replace("'", "''")
               for i in range(0, len(vector), 100)]
     (directory.parent / "src/vectorartwork.lrs").write_text(

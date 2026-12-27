@@ -46,7 +46,8 @@ end;
 procedure TMainForm.ToggleInlineSubfiles(Sender:TObject);
 var Linked:TLinkedSource; P:TTeXProject; Session:TOpenDocument; Source:string;
 begin
-  if FUpdatingRibbon or FLoading or DeferInput(@ToggleInlineSubfiles,Sender) then Exit;
+  if FUpdatingRibbon or FLoading then Exit;
+  FinishInput;
   if not SyncLinkedSource then Exit;
   FRestoreInlineSubfiles:=False; ExitSplitView; CurrentVisualEditor.FinishCommand;
   Session:=TOpenDocument(FSessions[FSessionIndex]); Linked:=Session.Linked;
@@ -60,11 +61,11 @@ begin
     finally P.Free; end;
   end else begin
     Linked.SetExpanded(not Linked.Expanded);
-    if Linked.Expanded then begin P:=Project; try Linked.Refresh(P); finally P.Free; end; end;
+    if Linked.Expanded then begin P:=Project(Linked); try Linked.Refresh(P); finally P.Free; end; end;
   end;
-  Source:=Linked.Text; FReblockQueued:=False; FVisualUndo.Clear; FVisualRedo.Clear;
+  Source:=Linked.Text; FReblockQueued:=False; Document.History.Clear;
   Document.ParseFile(Source);
-  if FPagedView<>nil then FPagedView.Load(Source,DocumentDirectory,Engine.Text)
+  if FPagedView<>nil then FPagedView.Load(Source,DocumentDirectory,Engine.Text,Document.History)
   else BuildCards;
   UpdateLinkedBoundaries;
   QueuePreview;
@@ -148,6 +149,7 @@ var Linked:TLinkedSource; DirtyFiles:TStringList; Other:TOpenDocument; I,J:Integ
 begin
   Linked:=LinkedProject; DirtyFiles:=TStringList.Create;
   try
+    {$IFDEF UNIX}DirtyFiles.CaseSensitive:=True;{$ENDIF}
     Linked.ChangedFiles(DirtyFiles);
     for I:=0 to FSessions.Count-1 do if I<>FSessionIndex then begin
       Other:=TOpenDocument(FSessions[I]); J:=DirtyFiles.IndexOf(Other.FileName);
@@ -160,8 +162,8 @@ begin
     for I:=0 to FSessions.Count-1 do if I<>FSessionIndex then begin
       Other:=TOpenDocument(FSessions[I]); if DirtyFiles.IndexOf(Other.FileName)<0 then Continue;
       Value:=Linked.FileSource(Other.FileName); FreeAndNil(Other.Linked);
-      Other.Document.ParseFile(Value); Other.Modified:=False; Other.ReloadLinked:=True; Other.NeedsPreview:=True;
-      Other.Undo.Clear; Other.Redo.Clear;
+      Other.DiskKey:=SourceFingerprint(Value); Other.Document.ParseFile(Value); Other.Modified:=False; Other.ReloadLinked:=True; Other.NeedsPreview:=True;
+      Other.Document.History.Clear;
     end;
   finally DirtyFiles.Free; end;
 end;

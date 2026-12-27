@@ -1,9 +1,12 @@
 \documentclass{article}
 \usepackage{amsmath,amssymb,xcolor,dashrule,iftex,enumitem}
+\newlength{\panelwidth}
+\setlength{\panelwidth}{\dimexpr(\textwidth-2em)/2\relax}
 \begin{document}
 \section{Text formatting}
-The Home ribbon writes ordinary TeX commands: \textrm{Roman},
-\textsf{sans serif}, \texttt{monospace}, \textbf{bold}, and \textit{italic}.
+The Home tab applies font styles such as \textrm{Roman},
+\textsf{sans serif}, \texttt{monospace}, \textbf{bold}, \textit{italic},
+and \underline{underlined text}.
 \textcolor[HTML]{285E9C}{Text colors} remain part of the document source.
 
 {\small Small text}, {\normalsize normal text}, and {\Large large text}.
@@ -14,12 +17,37 @@ The Home ribbon writes ordinary TeX commands: \textrm{Roman},
 
 \begin{flushright}Right aligned paragraph.\end{flushright}
 
-Normal paragraphs use the TeX document's default alignment.
+\hangindent=2em \hangafter=1 \noindent
+\textbf{Hanging indent.} The first line begins at the left margin.
+Subsequent lines start two ems farther to the right, as in a glossary entry
+or a bibliographic reference.
+
+\parshape=3 0pt \linewidth 1em \dimexpr\linewidth-1em\relax
+  2em \dimexpr\linewidth-2em\relax
+\noindent Three measures share the same right margin.\\
+The second line begins one em from the left margin.\\
+The third begins two ems from the margin.\\
+Later lines repeat the third measure.
 
 \begin{enumerate}[label=(\alph*),start=3,nosep,leftmargin=2em]
 \item A compact list starting at (c).
 \item Change the label, starting number or spacing in its source options.
 \end{enumerate}
+
+\begin{quote}
+A short quotation can contain mathematics, such as $a^2+b^2=c^2$.
+\end{quote}
+
+\begin{quotation}
+A longer passage can span several paragraphs.
+
+Each paragraph begins with an indentation inside the quotation margins.
+\end{quotation}
+
+\begin{verse}
+The shadow of a passing cloud\\
+crosses the numbered rows of trees.
+\end{verse}
 
 \noindent Left\hfill Centre\hfill Right
 
@@ -46,9 +74,12 @@ Longer text wraps at the normal paragraph margin.
 \textsf{\textit{\textbf{Bold italic sans serif}}},
 \textrm{\textsc{Small capitals}}, and
 \textsl{\textsc{Slanted small capitals}} combine family, weight and shape.
-Select only part of a styled phrase. The ribbon should show the active styles;
-clicking an active style removes it and preserves the selection. Change the
-family list from Roman to Sans serif, then inspect the source.
+Select part of a phrase to see its active styles on the Home tab.
+Choose a different family or click an active style to remove it.
+
+{\fontfamily{\sfdefault}\fontshape{it}The original face continues here.
+\selectfont This sentence uses the requested sans serif italic face.}
+The surrounding paragraph keeps its original font.
 
 \section{Sizes, color and literal characters}
 {\footnotesize Footnote size}, {\small small}, {\normalsize normal},
@@ -63,7 +94,9 @@ color with the triangle beside Text color, or use Clear formatting.
 Literal characters: \% \$ \& \# \_ \{ \} \textbackslash{}.
 Text angle brackets: \textless{}tag\textgreater{}; math relations: $a<b>c$.
 The logos are \TeX{} and \LaTeX{}. This line ends explicitly.\newline
-The next line still belongs to the same paragraph.
+The next line still belongs to the same paragraph.\\*[4pt]
+The starred break adds 4\,pt and keeps these two lines on the same page.\vspace{4pt}\newline
+\verb|\vspace{4pt}| adds space after the line containing it.
 
 \section{Boxes and local declarations}
 Two top-aligned minipages keep their own line width:
@@ -78,33 +111,32 @@ A second column with a dashed rule.
 \par\noindent\hdashrule{\linewidth}{0.6pt}{3pt 2pt}
 \end{minipage}
 
-Text and mathematics can share a frame: \fbox{Text $x^2+\frac{1}{y}$}.
-Compare \framebox[8em][c]{Centered $a+b$} and \mbox{Unbroken text $n^2$}.
-Click inside a box to open the Box tab; Box settings changes its contents,
-width or alignment. Edit box source expands its code in place.
+Compare \fbox{Text $x^2+\frac{1}{y}$}, \framebox[8em][c]{Centered $a+b$}
+and \mbox{Unbroken text $n^2$}. Click inside a box and choose
+\textbf{Box settings} to change its contents, width or alignment.
+Choose \textbf{Edit box source} to edit its code in place.
 
-Fixed-height boxes support outer and inner alignment:
-\parbox[t][3em][t]{.35\linewidth}{Top-aligned text\\on two lines.}\quad
-\parbox[t][3em][b]{.35\linewidth}{Bottom-aligned text\\on two lines.}
+The two boxes share a calculated width of \the\panelwidth.
+
+\noindent\parbox[t][3em][t]{\panelwidth}{Top-aligned text\\on two lines.}\hfill
+\parbox[t][3em][b]{\panelwidth}{Bottom-aligned text\\on two lines.}
 
 {\small\bfseries Local size and weight declarations apply only inside this group.}
-Hover over a group or command to reveal its dashed outline. The plus button
-opens editable source; the minus collapses it. These controls belong to the editor overlay.
+Hover over a group or command to reveal its outline. Choose plus to edit
+the source in place and minus to return to the formatted text.
 
 % Select this comment and use Ctrl+/ to turn it into ordinary text.
-\section{Selection and scrolling practice}
-Drag across several lines and paragraphs, then scroll using the wheel while
-leaving the caret in the document. The selection and viewport should remain
-where you put them. Double-click a word, extend with Shift+arrows, copy it, and
-compare the selection in the full source editor using Ctrl+Shift+U.
+\section{Selection and source editing}
+Double-click a word to select it. Hold Shift and use the arrow keys to
+extend the selection across lines or paragraphs. Press Ctrl+Shift+U to
+locate the same passage in the complete document source.
 
-This second paragraph provides another selection endpoint. Ctrl+L shows a
-gray source box for a selection; toggling it back keeps the source unchanged.
+For a local edit, select the passage and press Ctrl+L. Edit the highlighted
+source and press Ctrl+L again to return to the formatted passage.
 
 \section{Literal text}
-In PasTeX, click inside either example and type. Enter inserts a literal line
-break; braces, percent signs and backslashes keep their original characters.
-Undo and redo work as in the body. The source remains ordinary \LaTeX.
+The \texttt{verbatim} environment preserves line breaks, repeated spaces,
+braces, percent signs and backslashes.
 
 \begin{verbatim}
 \frac{x}{y}  $literal delimiters$  % literal percent
@@ -118,14 +150,13 @@ one space  two spaces   three spaces
 \unknown{literal command}
 \end{verbatim*}
 
-Use inline \verb|\verb| for a short literal fragment, for example
-\verb|C:\work\notes.tex|. Unsupported literal environments from other packages
-keep their complete editable source box.
+Use \verb|\verb| for short fragments such as \verb|\frac{x}{y}|.
+Choose a delimiter absent from the text, as in \verb!x|y!.
+Compare \verb|a  b| with \verb*|a  b| to see individual spaces.
 \section{Footnotes and margin notes}
 This sentence has an editable footnote\footnote{A note can contain
 \textbf{formatted text} and mathematics such as $x^2+1$.}.
 The next mark and its text are separate commands\footnotemark.
 \footnotetext{This note belongs to the preceding mark.}
-A short margin note\marginpar{Review this paragraph.} demonstrates placement
-outside the text column. The compiled paged view uses the document's real layout.
+A margin note\marginpar{Review this paragraph.} appears outside the text column.
 \end{document}

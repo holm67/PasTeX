@@ -8,6 +8,7 @@ function ParseParagraphSource(const Source:string; Macros:TMacroRegistry; First,
 function ParsePreambleCode(const Source:string; Macros:TMacroRegistry):TMathNode;
 function InstrumentParagraph(Node:TMathNode):string;
 function IsVerbatimField(Node:TMathNode):Boolean;
+function ReadOnlyTable(Node:TMathNode):TTeXTable;
 function IsDefinitionField(Node:TMathNode):Boolean;
 function IsCodeField(Node:TMathNode):Boolean;
 function HasCodeObjects(Node:TMathNode):Boolean;
@@ -21,19 +22,38 @@ function ParagraphStyleName(Node:TMathNode; Registry:TMacroRegistry):string;
 function DefinitionPreviewSource(const Text:string; Registry:TMacroRegistry=nil):string;
 procedure PrepareDefinitionBodies(Root:TMathNode; Registry:TMacroRegistry);
 implementation
-uses TeXBibliography, TeXTextStyle, TeXFontData, TeXUnicode, TeXPackagePreview, CommandDefinition, TikZModel, TeXDocument, MathSpacing, BeamerModel;
+uses TeXInputs, TeXBibliography, TeXTextStyle, TeXFontData, TeXUnicode, TeXPackagePreview, CommandDefinition, TikZModel, TeXDocument, MathSpacing, BeamerModel, TeXSectioning, SourceRanges, MathCommands;
+type
+  TParsedTable=class(TMathNode)
+    Model:TTeXTable;
+    destructor Destroy; override;
+  end;
+destructor TParsedTable.Destroy;
+begin Model.Free; inherited Destroy; end;
+function ReadOnlyTable(Node:TMathNode):TTeXTable;
+begin
+  { Only a table queried by the editor retains its cell index. Source
+    edits replace the parse tree, so the index has the same lifetime. }
+  if not (Node is TParsedTable) then Exit(nil);
+  with TParsedTable(Node) do begin
+    if Model=nil then begin
+      Model:=TTeXTable.Create;
+      if not Model.Load(TeX) then FreeAndNil(Model);
+    end;
+    Result:=Model;
+  end;
+end;
 function ParseParagraphSource(const Source:string; Macros:TMacroRegistry; First,Last:Integer):TMathNode;
 var Marker,Code:string; Point:Cardinal; Restored:Boolean;
   procedure Restore(Node:TMathNode);
-  var I,P:Integer; Before,After:string; Kind:TMathKind; Box:TMathNode;
+  var I,P:Integer; Before,After:string; Kind:TMathKind;
   begin
     P:=Pos(Marker,Node.Text);
     if (P>0) and (Node.Kind in [mkText,mkProse]) then begin
       Kind:=Node.Kind; Before:=Copy(Node.Text,1,P-1); After:=Copy(Node.Text,P+Length(Marker),MaxInt);
       Node.Kind:=mkRow; Node.Text:=''; Node.Children.Clear;
       if Before<>'' then Node.Add(TMathNode.Create(Kind,Before));
-      Box:=Node.Add(TMathNode.Create(mkUnknownCommand)); Box.SourceEditing:=True;
-      Box.Add(TMathNode.Create(mkProse,Code));
+      Node.Add(SourceCommand(Code,True));
       if After<>'' then Node.Add(TMathNode.Create(Kind,After));
       Restored:=True; Exit;
     end;
@@ -45,19 +65,19 @@ begin
   Point:=$E000;
   repeat Marker:=UTF8Encode(UnicodeString(WideChar(Point))); Inc(Point); until Pos(Marker,Source)=0;
   Code:=Copy(Source,First+1,Last-First); Restored:=False;
-  Result:=ParseParagraph(Copy(Source,1,First)+Marker+Copy(Source,Last+1,MaxInt),Macros);
+  Result:=ParseParagraph(ReplaceSourceRange(Source,First,Last,Marker),Macros);
   try
     Restore(Result);
     if not Restored or (Result.TeX<>Source) then raise Exception.Create('Invalid source selection');
   except Result.Free; raise; end;
 end;
 function ParsePreambleCode(const Source:string; Macros:TMacroRegistry):TMathNode;
-var P,Q,First:Integer; Command,Name,Ending:string; Delimiter:Char;
+var P,Q,First:Integer;
   procedure CodeUntil(Finish:Integer);
   begin
     if Finish<=First then Exit;
     if Trim(Copy(Source,First,Finish-First))='' then Result.Add(TMathNode.Create(mkProse,Copy(Source,First,Finish-First)))
-    else Result.Add(TMathNode.Create(mkUnknownCommand)).Add(TMathNode.Create(mkProse,Copy(Source,First,Finish-First)));
+    else Result.Add(SourceCommand(Copy(Source,First,Finish-First)));
   end;
 begin
   Result:=TMathNode.Create(mkRow); P:=1; First:=1;
@@ -68,46 +88,25 @@ begin
     Q:=P;
     if ReadTeXDefinition(Source,Q) then begin
       CodeUntil(P); Result.Add(DefinitionNode(Copy(Source,P,Q-P))); P:=Q; First:=P;
-    end else begin
-      Command:=ReadTeXCommand(Source,P);
-      if (Command='verb') or (Command='Verb') then begin
-        if Copy(Source,P,1)='*' then Inc(P);
-        if P<=Length(Source) then begin
-          Delimiter:=Source[P]; Inc(P); while (P<=Length(Source)) and (Source[P]<>Delimiter) do Inc(P); Inc(P);
-        end;
-      end else if Command='begin' then begin
-        Name:=ReadTeXGroup(Source,P,'{','}');
-        if IsTeXVerbatimEnvironment(Name) then begin
-          Ending:='\end{'+Name+'}'; P:=Min(Length(Source)+1,EnvironmentEnd(Source,P,Name)+Length(Ending));
-        end;
-      end;
-    end;
+    end else if not SkipTeXLiteral(Source,P) then ReadTeXCommand(Source,P);
   end;
   CodeUntil(P); PrepareDefinitionBodies(Result,Macros);
 end;
 function DefinitionPreviewSource(const Text:string; Registry:TMacroRegistry):string;
   function MathContent(const Source:string; Depth:Integer):Boolean;
   var P,A,Count,Slot:Integer; Command,Family,WordText:string; Info:TMacroInfo;
-      HasMath,HasProse,HasAtom,Native:Boolean; Delimiter:Char;
+      HasMath,HasProse,HasAtom,Native:Boolean;
   begin
     HasMath:=False; HasProse:=False; HasAtom:=False; P:=1;
     while P<=Length(Source) do begin
       SkipTeXSpace(Source,P); if P>Length(Source) then Break;
       if Source[P]='\' then begin
+        if SkipTeXLiteral(Source,P) then begin HasProse:=True; Continue; end;
         Command:=ReadTeXCommand(Source,P);
         if (Command='begin') or (Command='end') then begin
           Family:=ReadTeXGroup(Source,P,'{','}');
-          Native:=(Pos('matrix',Family)>0) or (Family='array') or (Family='cases') or
-            (Family='aligned') or (Family='alignedat') or (Family='gathered') or (Family='split');
+          Native:=MathGridKind(Family)<>mgNone;
           HasMath:=HasMath or Native; HasProse:=HasProse or not Native; Continue;
-        end;
-        if (Command='verb') or (Command='Verb') then begin
-          HasProse:=True; if Copy(Source,P,1)='*' then Inc(P);
-          if P<=Length(Source) then begin
-            Delimiter:=Source[P]; Inc(P);
-            while (P<=Length(Source)) and (Source[P]<>Delimiter) do Inc(P); Inc(P);
-          end;
-          Continue;
         end;
         Native:=not IsTextStyleSwitch(Command) and not IsCitationCommand(Command) and not IsLabelReference(Command) and
           ((Command='text') or (Copy(Command,1,4)<>'text')) and (Command<>'emph') and
@@ -213,7 +212,7 @@ end;
 function HasMacroDefinitions(Node:TMathNode):Boolean;
 var I:Integer;
 begin
-  if Node.Kind=mkDefinition then Exit(True);
+  if (Node.Kind=mkDefinition) or Node.SectionChange or Node.LayoutChange then Exit(True);
   for I:=0 to Node.Children.Count-1 do if HasMacroDefinitions(TMathNode(Node.Children[I])) then Exit(True);
   Result:=False;
 end;
@@ -236,16 +235,12 @@ begin
     Exit;
   end;
   P:=1; Command:=ReadTeXCommand(Node.Prefix,P);
-  if (Command='textbf') or (Command='textit') or (Command='emph') or
-     (Command='textrm') or (Command='textsf') or (Command='texttt') or
-     (Command='textsc') or (Command='textsl') or (Command='textup') or (Command='textmd') or (Command='textnormal') or
-     (Command='textcolor') or (Command='underline') then Result:='\'+Command;
+  if IsTextFormat(Command) or (Command='textcolor') then Result:='\'+Command;
 end;
 function IsVerbatimField(Node:TMathNode):Boolean;
 begin
   while Node<>nil do begin
-    if (Node.Kind=mkVerbatim) or ((Node.Kind=mkGroup) and
-      ((Copy(Node.Prefix,1,5)='\verb') or (Copy(Node.Prefix,1,10)='\lstinline'))) then Exit(True);
+    if (Node.Kind=mkVerbatim) or InlineLiteralGroup(Node) then Exit(True);
     Node:=Node.Parent;
   end;
   Result:=False;
@@ -290,9 +285,9 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
       (Name='textbackslash') or (Name='textbraceleft') or (Name='textbraceright') or
       (Name='textless') or (Name='textgreater') or
       (Name='textunderscore') or (Name='textasciicircum') or (Name='textasciitilde') or (Name='textbar') or
-      IsLabelReference(Name) or (Name='verb') or (Name='lstinline') or
+      IsLabelReference(Name) or
       (Name='includegraphics') or (Name='includepdf') or (Name='bibliography') or (Name='bibliographystyle') or
-      (Name='setcounter') or (Name='centering') or (Name='raggedleft') or (Name='raggedright') or (Name='leavevmode') or
+      (Name='setcounter') or (Name='leavevmode') or (Name='nointerlineskip') or
       (Name='footnote') or (Name='footnotetext') or (Name='footnotemark') or (Name='marginpar') or
       (Name='\') or (Name='newline') or (Name='par') or (Name='linebreak') or (Name='nolinebreak') or
       (Name='pagebreak') or (Name='nopagebreak') or (Name='newpage') or (Name='clearpage') or
@@ -300,11 +295,23 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
       IsCitationCommand(Name);
   end;
 
+  function ItemEnvironment(const Name:string):string;
+  const Lists:array[0..2] of string=('itemize','enumerate','description');
+  var Info:TEnvironmentMacro; List:string;
+  begin
+    for List in Lists do if Name=List then Exit(List);
+    Info:=Scope.FindEnvironment(Name);
+    if Info<>nil then
+      for List in Lists do if Pos('\begin{'+List+'}',Info.Body)>0 then Exit(List);
+    Result:='';
+  end;
+
   function RenderedEnvironment(const Name:string):Boolean;
   begin
     Result:=FloatEnvironment(Name) or Scope.IsTheorem(Name) or
       (Name='adjustbox') or (Name='landscape') or (Name='abstract') or (Name='proof') or (Name='center') or (Name='flushleft') or (Name='flushright') or
-      (Name='itemize') or (Name='enumerate') or (Name='description') or (Name='minipage') or (Name='tcolorbox') or
+      (Name='itemize') or (Name='enumerate') or (Name='description') or
+      (Name='quote') or (Name='quotation') or (Name='verse') or (Name='minipage') or (Name='tcolorbox') or
       (Scope.Presentation and BeamerEnvironment(Name));
   end;
 
@@ -316,18 +323,72 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
   end;
 
   function Part(var P:Integer; Limit:Integer; Grouped:Boolean; const StopEnv:string=''; StopItem:Boolean=False; StopColumn:Boolean=False):TMathNode;
-  var A,Q,I,J,K,Opening,Closing,MathStart,EndAt,CellEnd:Integer; Cmd,Env,Error:string;
-      Node,MathRoot,Option,RowNode,CellNode:TMathNode; Editable,Structural:Boolean;
+  var A,Q,I,J,K,Opening,MathStart,MathEnd,EndAt,CellEnd:Integer; Cmd,Env,Error:string;
+      Node,MathRoot,Option,RowNode,CellNode:TMathNode; Editable,Structural,Starred,LayoutChange:Boolean;
       Table:TTeXTable; TableRow:TTableRow; SavedScope,LocalScope:TMacroRegistry; Info:TMacroInfo; Count:Integer;
       Entry:TDiagramOption; TitleNode:TMathNode; FirstAt,LastAt,After:Integer;
-      RowOrder:TTableRowOrder; Fill:TTeXFill; SpaceWidth:Double;
+      RowOrder:TTableRowOrder; Space:THorizontalSpace; Alignment:TParagraphAlignment; Penalty:Integer;
+      PenaltyKind:TTeXPenaltyKind;
+      PenaltyMode:TTeXPenaltyMode;
+      KeepNext:Boolean;
+      SkipAssignment:TParagraphSkipAssignment; Definition:TEnvironmentMacro;
+      LengthAssignment:TLayoutLengthAssignment;
       Frame:TBeamerFrame; Zoom:TBeamerZoom; Role,Overlay:string;
       VisibleRows:array of Boolean;
-    procedure ControlWordSpace(Field:TMathNode);
+    procedure ReadArguments(Count:Integer);
+    var I,Q,Opening:Integer; Param:TDocumentParameter; Span:TArgumentRange;
+        Seen:TTeXArgumentSet; Literal:Boolean; Option:TMathNode; Error:string;
+    begin
+      Seen:=[];
+      for I:=1 to Count do begin
+        ReadPreviewSeparator(Node,Info,I,Source,P,Limit);
+        Q:=P; SkipTeXSpace(Source,Q);
+        if Info<>nil then Param:=Info.InvocationParameter(I,Source,P,Limit,Seen) else Param.Kind:='m';
+        if Param.Kind in SpecialParameters then begin
+          Literal:=PackageLiteralArgument(Info.PreviewAdapter,Info.PreviewName,I);
+          Option:=ParameterNode(Source,P,Limit,Param,Span,Literal);
+          if Option=nil then Break;
+          Node.Add(Option);
+          if Option.Kind=mkRaw then Continue;
+          Opening:=Span.First;
+          if Span.Finish=0 then Option.Add(TMathNode.Create(mkProse))
+          else if Literal then Option.Add(TMathNode.Create(mkProse,Copy(Source,Opening,Span.After-Opening)))
+          else Option.Add(Part(Opening,Span.After-1,False));
+          if Info.PreviewName<>'' then Option.Hidden:=not PackageVisibleArgument(Info.PreviewAdapter,Info.PreviewName,I);
+          Continue;
+        end;
+        if (Q>Limit) or ((Node.Kind=mkEnvironment) and (Copy(Source,Q,5)='\end{')) then Break;
+        if Source[Q]='{' then begin
+          Opening:=Q+1; Option:=Node.Add(TMathNode.Create(mkGroup)); Option.Prefix:=Copy(Source,P,Opening-P);
+          if (Info<>nil) and PackageLiteralArgument(Info.PreviewAdapter,Info.PreviewName,I) then begin
+            P:=Q; Error:=ReadTeXGroup(Source,P,'{','}',True); Option.Add(TMathNode.Create(mkProse,Error));
+            if (P>1) and (Source[P-1]='}') then Option.Suffix:='}';
+          end else begin
+            P:=Opening; Option.Add(Part(P,Limit,True));
+            if Copy(Source,P,1)='}' then begin Option.Suffix:='}'; Inc(P); end;
+          end;
+        end else begin
+          Opening:=Q;
+          if Source[Q]='\' then begin ReadTeXCommand(Source,Q); Option:=TMathNode.Create(mkTextCommand,Copy(Source,Opening,Q-Opening)); end
+          else begin NextUTF8CodePoint(Source,Q); Option:=TMathNode.Create(mkProse,Copy(Source,Opening,Q-Opening)); end;
+          Node.Add(Option); Option.Prefix:=Copy(Source,P,Opening-P); P:=Q;
+        end;
+        if (Info<>nil) and (Info.PreviewName<>'') then Option.Hidden:=not PackageVisibleArgument(Info.PreviewAdapter,Info.PreviewName,I);
+      end;
+    end;
+    procedure ReadBody;
+    begin
+      Node.Add(Part(P,Limit,False,Env));
+      if Copy(Source,P,Length(Env)+6)='\end{'+Env+'}' then begin
+        Node.Suffix:='\end{'+Env+'}'; Inc(P,Length(Node.Suffix));
+      end;
+    end;
+    procedure ControlWordSpace(Field:TMathNode; Primitive:Boolean=False);
     var Q,Lines:Integer;
     begin
       if (Cmd='') or not (Cmd[1] in ['a'..'z','A'..'Z']) or
-        (Field.Children.Count<>0) or (Field.Text<>'\'+Cmd) or
+        ((Field.Kind<>mkUnknownCommand) and ((Field.Children.Count<>0) or (not Primitive and (Field.Text<>'\'+Cmd)))) or
+        ((Field.Kind=mkUnknownCommand) and (Field.TeX<>'\'+Cmd)) or
         (Field.Prefix<>'') or (Field.Suffix<>'') then Exit;
       Q:=P; Lines:=0;
       while (Q<=Limit) and (Source[Q] in [' ',#9,#10,#13]) do begin
@@ -369,39 +430,26 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
         if Grouped and (Source[P]='}') then Break;
         if (StopEnv='@group') and (Copy(Source,P,9)='\endgroup') and
           ((P+9>Limit) or not (Source[P+9] in ['a'..'z','A'..'Z'])) then Break;
+        if (StopEnv='@bgroup') and (Copy(Source,P,7)='\egroup') and
+          ((P+7>Limit) or not (Source[P+7] in ['a'..'z','A'..'Z'])) then Break;
         if StopItem and (Copy(Source,P,5)='\item') and ((P+5>Limit) or not (Source[P+5] in ['a'..'z','A'..'Z'])) then Break;
         if StopColumn and (Copy(Source,P,7)='\column') and ((P+7>Limit) or not (Source[P+7] in ['a'..'z','A'..'Z'])) then Break;
         if (StopEnv<>'') and (Copy(Source,P,Length(StopEnv)+6)='\end{'+StopEnv+'}') then Break;
         { Parts visit source in order. Skip spans consumed by literal commands
           instead of searching every equation for every word in a paragraph. }
-        while (NextSpan<Length(Spans)) and (Spans[NextSpan].Start<=P) do Inc(NextSpan);
-        if NextSpan<Length(Spans) then begin
-          I:=NextSpan;
-          if Spans[I].Environment<>'' then
-          begin
-            Opening:=Length('\begin{'+Spans[I].Environment+'}');
-            Closing:=Length('\end{'+Spans[I].Environment+'}');
-          end
-          else if (Copy(Source,Spans[I].Start-2,2)='$$') or
-            (Copy(Source,Spans[I].Start-2,2)='\(') or
-            (Copy(Source,Spans[I].Start-2,2)='\[') then
-          begin Opening:=2; Closing:=2; end
-          else begin Opening:=1; Closing:=1; end;
-          if P=Spans[I].Start-Opening then begin
-          Node:=Result.Add(TMathNode.Create(mkFormula));
-          Node.Prefix:=Copy(Source,P,Opening);
-          Node.Suffix:=Copy(Source,Spans[I].Start+Spans[I].Count,Closing);
-          MathStart:=Spans[I].Start;
+        while (NextSpan<Length(Spans)) and (Spans[NextSpan].First<P) do Inc(NextSpan);
+        if (NextSpan<Length(Spans)) and (Spans[NextSpan].First=P) and (Spans[NextSpan].After<=Limit+1) then begin
+          I:=NextSpan; Inc(NextSpan);
+          MathStart:=Spans[I].Start; MathEnd:=MathStart+Spans[I].Count;
           if (Spans[I].Environment='alignat') or (Spans[I].Environment='alignat*') then
-          begin
             ReadTeXGroup(Source,MathStart,'{','}');
-            Node.Prefix:=Node.Prefix+Copy(Source,Spans[I].Start,MathStart-Spans[I].Start);
-          end;
-          if not ParseMath(Copy(Source,MathStart,Spans[I].Count+Spans[I].Start-MathStart),MathRoot,Error,Scope,True,@ParagraphModel.ParseParagraph) then
-            MathRoot:=TMathNode.Create(mkText,Copy(Source,MathStart,Spans[I].Count+Spans[I].Start-MathStart));
+          Node:=Result.Add(TMathNode.Create(mkFormula));
+          Node.Prefix:=Copy(Source,P,MathStart-P);
+          Node.Suffix:=Copy(Source,MathEnd,Spans[I].After-MathEnd);
+          if not ParseMath(Copy(Source,MathStart,MathEnd-MathStart),MathRoot,Error,Scope,True,@ParagraphModel.ParseParagraph,Scopes) then
+            MathRoot:=TMathNode.Create(mkText,Copy(Source,MathStart,MathEnd-MathStart));
           Node.Add(MathRoot);
-          P:=Spans[I].Start+Spans[I].Count+Closing; Inc(NextSpan); Continue;
-          end;
+          P:=Spans[I].After; Continue;
         end;
         A:=P;
         if Source[P]='%' then
@@ -413,27 +461,39 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
         if Source[P]='\' then
         begin
           Q:=P;
-          if ReadEngineConditional(Source,Scope.Engine,Q,FirstAt,LastAt,Scope) and (Q<=Limit+1) then begin
+          if ReadEngineConditional(Source,Scope.Engine,Q,FirstAt,LastAt,Scope,cmText) and (Q<=Limit+1) then begin
             P:=FirstAt; Node:=Part(P,LastAt-1,False);
             Node.Prefix:=Copy(Source,A,FirstAt-A); Node.Suffix:=Copy(Source,LastAt,Q-LastAt);
             Result.Add(Node); P:=Q; Continue;
           end;
-          if ReadTeXDefinition(Source,Q) then begin
-            P:=Min(Q,Limit+1); Node:=DefinitionNode(Copy(Source,A,P-A)); Result.Add(Node);
-            Scope.ApplyDefinitions(Node.TeX);
-            Q:=1; Cmd:=ReadTeXCommand(Node.TeX,Q);
-            if (Cmd='gdef') or (Cmd='xdef') then for J:=0 to Scopes.Count-2 do TMacroRegistry(Scopes[J]).ApplyDefinitions(Node.TeX);
+          if ReadTeXDeclaration(Source,Q,Scope,@LayoutChange) then begin
+            P:=Min(Q,Limit+1);
+            if LayoutChange then begin
+              if Source[P-1]<>'}' then while (P<=Limit) and (Source[P] in [' ',#9]) do Inc(P);
+              Node:=TMathNode.Create(mkCommand,Copy(Source,A,P-A)); Node.LayoutChange:=True;
+            end else Node:=DefinitionNode(Copy(Source,A,P-A));
+            Result.Add(Node);
+            Scope.ApplyDefinition(Node.TeX,Scopes);
             Continue;
           end;
-          Cmd:=ReadTeXCommand(Source,P);
+          Node:=RegisterOutputNode(Source,P,Limit+1,Scope,mkTextCommand);
+          if Node<>nil then begin Result.Add(Node); Continue; end;
+          Cmd:=ReadBodyCommand(Source,P);
+          Node:=InlineLiteralNode(Source,Cmd,A,P,Limit);
+          if Node<>nil then begin Result.Add(Node); Continue; end;
           if Cmd='color' then begin
             ReadTeXGroup(Source,P,'[',']'); ReadTeXGroup(Source,P,'{','}');
             Result.Add(TMathNode.Create(mkTextCommand,Copy(Source,A,P-A))); Continue;
           end;
-          if Cmd='begingroup' then begin
+          if (Cmd='begingroup') or (Cmd='bgroup') then begin
             Node:=Result.Add(TMathNode.Create(mkGroup)); Node.Prefix:=Copy(Source,A,P-A);
-            Node.Add(Part(P,Limit,False,'@group'));
-            Q:=P; if ReadTeXCommand(Source,Q)='endgroup' then begin Node.Suffix:=Copy(Source,P,Q-P); P:=Q; end;
+            if Cmd='begingroup' then begin Env:='@group'; Error:='endgroup'; end
+            else begin Env:='@bgroup'; Error:='egroup'; end;
+            Node.Add(Part(P,Limit,Cmd='bgroup',Env));
+            Q:=P;
+            if (Cmd='bgroup') and (Copy(Source,P,1)='}') then Inc(Q)
+            else if ReadTeXCommand(Source,Q)<>Error then Q:=P;
+            Node.Suffix:=Copy(Source,P,Q-P); P:=Q;
             Continue;
           end;
           if Scope.Presentation and ((Cmd='begin') or (Cmd='frame')) and ReadBeamerFrame(Source,A,Frame) then begin
@@ -482,11 +542,57 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
             end;
             Continue;
           end;
-          if ReadHorizontalFill('\'+Cmd,Fill) then begin
-            while (P<=Limit) and (Source[P] in [' ',#9,#10,#13]) do Inc(P);
-            Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A))); Continue;
+          if ReadParagraphAlignment(Cmd,Alignment) then begin
+            Info:=Scope.Find(Cmd);
+            if UsesStandardDefinition(Info) then begin
+              Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A)));
+              ControlWordSpace(Node); Continue;
+            end;
           end;
-          if (Cmd<>' ') and (Cmd<>'space') and ReadMathSpace('\'+Cmd,SpaceWidth,Error) then begin
+          Q:=P;
+          if (ReadParagraphSkipAssignment(Source,Cmd,Q,SkipAssignment,Scope.Engine,RegistryLengths(Scope)) or
+              ReadLayoutLengthAssignment(Source,Cmd,Q,LengthAssignment,[llTopSkip]+ParagraphLengthRegisters,Scope.Engine,RegistryLengths(Scope)) or
+              ReadParagraphShape(Source,Cmd,Q,RegistryLengths(Scope))) and (Q<=Limit+1) and
+             UsesStandardDefinition(Scope.Find(Cmd)) then begin
+            P:=Q; Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A))); Continue;
+          end;
+          Q:=P;
+          if ReadPenaltySetting(Source,Cmd,Q,PenaltyKind,Penalty) and (Q<=Limit+1) and
+             UsesStandardDefinition(Scope.Find(Cmd)) then begin
+            P:=Q; Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A)));
+            ControlWordSpace(Node); Continue;
+          end;
+          if ReadBreakPenalty(Source,Cmd,Q,Penalty,PenaltyMode) and (Q<=Limit+1) and
+             UsesStandardDefinition(Scope.Find(Cmd)) then begin
+            P:=Q; Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A)));
+            ControlWordSpace(Node); Continue;
+          end;
+          if ((Cmd='par') or (Cmd='newpage') or (Cmd='clearpage') or (Cmd='nointerlineskip') or
+             (Cmd='@') or (Cmd='/') or (Cmd='-') or (Cmd='nocorr')) and
+            UsesStandardDefinition(Scope.Find(Cmd)) then begin
+            Node:=Result.Add(TMathNode.Create(mkTextCommand,Copy(Source,A,P-A)));
+            ControlWordSpace(Node); Continue;
+          end;
+          if ((Cmd='\') or (Cmd='newline')) and ReadTextLineBreak(Source,Cmd,Q,Space,KeepNext,RegistryLengths(Scope)) and
+             (Q<=Limit+1) and UsesStandardDefinition(Scope.Find(Cmd)) then begin
+            P:=Q; Node:=Result.Add(TMathNode.Create(mkTextCommand,Copy(Source,A,P-A)));
+            ControlWordSpace(Node); Continue;
+          end;
+          if ReadVerticalSkip(Source,Cmd,Q,Space,Scope.Engine,RegistryLengths(Scope)) and (Q<=Limit+1) and
+             UsesStandardDefinition(Scope.Find(Cmd)) then begin
+            P:=Q; Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A)));
+            ControlWordSpace(Node); Continue;
+          end;
+          if (Cmd='hskip') or (Cmd='kern') then begin
+            Q:=P; Info:=Scope.Find(Cmd);
+            if UsesStandardDefinition(Info) and
+               ReadSpacePrimitive(Source,Cmd,Q,Space,Scope.Engine,RegistryLengths(Scope)) and (Q<=Limit+1) then begin
+              Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,Q-A)));
+              P:=Q; while (P<=Limit) and (Source[P] in [' ',#9,#10,#13]) do Inc(P);
+              Node.Suffix:=Copy(Source,Q,P-Q); Continue;
+            end;
+          end;
+          if (Cmd<>' ') and (Cmd<>'space') and ReadHorizontalSpace('\'+Cmd,Space) then begin
             Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A)));
             ControlWordSpace(Node); Continue;
           end;
@@ -494,121 +600,68 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
             while (P<=Limit) and (Source[P] in [' ',#9,#10,#13]) do Inc(P);
             Node:=Result.Add(TMathNode.Create(mkRaw,Copy(Source,A,P-A))); Node.Hidden:=True; Continue;
           end;
-          if Cmd='appendix' then begin
-            Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A))); Continue;
+          if SectionControl(Cmd) then begin
+            Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A))); Node.SectionChange:=True;
+            Scope.ApplySectionControl(Cmd,Scopes); Continue;
+          end;
+          if SectionIndex(Cmd)>=0 then begin
+            Q:=SectionTitleAt(Source,P,Starred);
+            if (Q>0) and (Q<=Limit) then begin
+              P:=Q+1; Node:=Result.Add(TMathNode.Create(mkGroup)); Node.Prefix:=Copy(Source,A,P-A);
+              Node.SectionChange:=True; Scope.AdvanceSection(Cmd,Starred,Scopes);
+              Node.Add(Part(P,Limit,True));
+              if (P<=Limit) and (Source[P]='}') then begin Node.Suffix:='}'; Inc(P); end;
+              Continue;
+            end;
           end;
           if (Cmd='hrule') or (Cmd='vrule') then begin
             Q:=P;
             while ReadTeXRuleDimension(Source,Q,Env,Error) do P:=Q;
-            Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A))); Continue;
+            Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A)));
+            ControlWordSpace(Node,True); Continue;
           end;
           if (Cmd='xymatrix') or (Copy(Cmd,1,9)='xymatrix@') then begin
             Q:=P;
             while (Q<=Limit) and not (Source[Q] in ['{',#10,#13]) do Inc(Q);
             if Copy(Source,Q,1)='{' then begin ReadTeXGroup(Source,Q,'{','}'); P:=Q; end;
-            Node:=TMathNode.Create(mkUnknownCommand);
-            Node.Add(TMathNode.Create(mkProse,Copy(Source,A,P-A))); Result.Add(Node); Continue;
+            Result.Add(SourceCommand(Copy(Source,A,P-A))); Continue;
           end;
-          if IsTeXInputCommand(Cmd) or
-             (Cmd='vspace') or (Cmd='vskip') or (Cmd='smallskip') or (Cmd='medskip') or (Cmd='bigskip') or
-             IsGeneratedTeXCommand(Cmd) then begin
+          if IsTeXInputCommand(Cmd) then begin
+            ReadTeXInput(Source,Cmd,P);
+            Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A))); Continue;
+          end;
+          if IsGeneratedTeXCommand(Cmd) then begin
             if Copy(Source,P,1)='*' then Inc(P);
             Q:=P; SkipTeXSpace(Source,Q);
             if Copy(Source,Q,1)='[' then begin ReadTeXGroup(Source,Q,'[',']'); P:=Q; SkipTeXSpace(Source,Q); end;
-            if Copy(Source,Q,1)='{' then begin ReadTeXGroup(Source,Q,'{','}'); P:=Q; end
-            else if (Cmd='input') or (Cmd='vskip') then begin P:=Q; while (P<=Limit) and not (Source[P] in [' ',#9,#10,#13]) do Inc(P); end;
+            if Copy(Source,Q,1)='{' then begin ReadTeXGroup(Source,Q,'{','}'); P:=Q; end;
             Node:=TMathNode.Create(mkCommand,Copy(Source,A,P-A)); Result.Add(Node); Continue;
           end;
           Info:=Scope.Find(Cmd);
           if (Cmd='hspace') and (Copy(Source,P,1)='*') then begin Inc(P); Cmd:=Cmd+'*'; Info:=Scope.Find(Cmd); end;
           if IsTextStyleSwitch(Cmd) and ((Info=nil) or (Info.PackageSource<>'')) then begin
             ReadTextStyleArguments(Source,Cmd,P);
-            Node:=Result.Add(TMathNode.Create(mkUnknownCommand));
-            Node.Add(TMathNode.Create(mkProse,Copy(Source,A,P-A))); Continue;
+            Node:=Result.Add(SourceCommand(Copy(Source,A,P-A))); ControlWordSpace(Node); Continue;
           end;
           if ((Info=nil) or not Info.Undefined) and ((TeXTextAccent(Cmd)>=0) or
             ((Info<>nil) and ((Info.GlyphFont<>'') or (Info.GlyphPlan<>''))) or ((Info<>nil) and Info.Expandable and
-            ((Info.PackageSource='') or (not KnownTextCommand(Cmd) and (Cmd<>'textbf') and (Cmd<>'textit') and
-             (Cmd<>'textsf') and (Cmd<>'texttt') and (Cmd<>'textrm') and (Cmd<>'textsc') and (Cmd<>'textsl') and
-             (Cmd<>'textup') and (Cmd<>'textmd') and (Cmd<>'textnormal') and (Cmd<>'emph') and (Cmd<>'underline'))))) then begin
+            ((Info.PackageSource='') or (not KnownTextCommand(Cmd) and not IsTextFormat(Cmd))))) then begin
             Node:=Result.Add(TMathNode.Create(mkCommand,Copy(Source,A,P-A)));
-            Node.NativePackage:=(Info<>nil) and (Info.PreviewName<>'');
+            StartPreviewCommand(Node,Info,Source,P,Limit);
             if Info<>nil then Node.LiteralArguments:=Scope.RequiresLiteralArguments(Cmd);
-            if (Info<>nil) and (Info.PreviewAdapter='derivative') and (Copy(Source,P,1)='*') then begin
-              Node.Text:=Node.Text+'*'; Inc(P);
-            end;
             Count:=1; if Info<>nil then Count:=Info.ArgCount;
             if Info<>nil then Count:=PackageArgumentCount(Info.PreviewAdapter,Source,P,Count);
             if TeXTextAccent(Cmd)>=0 then Count:=1;
-            if (Info<>nil) and Info.OptionalFirst and (Info.Signature='') then begin
-              Option:=Node.Add(TMathNode.Create(mkOptional));
-              Info.ArgumentKind(1,Option.Text);
-              Option.OptionalDefault:=True;
-              Q:=P; SkipTeXSpace(Source,Q);
-              if Copy(Source,Q,1)='[' then begin
-                Opening:=Q+1; Error:=ReadTeXGroup(Source,Q,'[',']');
-                Option.Prefix:=Copy(Source,P,Opening-P); Option.Suffix:=']';
-                EndAt:=Q-2; Option.Add(Part(Opening,EndAt,False)); P:=Q;
-              end else Option.Add(TMathNode.Create(mkProse));
-              Dec(Count);
-            end;
-            for I:=1 to Count do begin
-              if (Info<>nil) and (Info.PreviewAdapter='derivative') and (I=3) then begin
-                Q:=P; SkipTeXSpace(Source,Q);
-                while (Q<=Limit) and (Source[Q] in ['/','!']) do Inc(Q);
-                if Trim(Copy(Source,P,Q-P))<>'' then begin Node.Add(TMathNode.Create(mkRaw,Copy(Source,P,Q-P))); P:=Q; end;
-              end;
-              Q:=P; SkipTeXSpace(Source,Q);
-              if (Info<>nil) and (Info.Signature<>'') and (Info.ArgumentKind(I,Error) in ['o','O']) then begin
-                Option:=Node.Add(TMathNode.Create(mkOptional)); Option.Text:=Error;
-                Option.OptionalDefault:=Info.ArgumentKind(I,Error)='O';
-                if Copy(Source,Q,1)='[' then begin
-                  Opening:=Q+1; Error:=ReadTeXGroup(Source,Q,'[',']',PackageLiteralArgument(Info.PreviewAdapter,Info.PreviewName,I));
-                  Option.Prefix:=Copy(Source,P,Opening-P); Option.Suffix:=']';
-                  EndAt:=Q-2;
-                  if PackageLiteralArgument(Info.PreviewAdapter,Info.PreviewName,I) then Option.Add(TMathNode.Create(mkProse,Error))
-                  else Option.Add(Part(Opening,EndAt,False)); P:=Q;
-                end else Option.Add(TMathNode.Create(mkProse));
-                if Info.PreviewName<>'' then Option.Hidden:=not PackageVisibleArgument(Info.PreviewAdapter,Info.PreviewName,I);
-                Continue;
-              end;
-              if Q>Limit then Break;
-              if Source[Q]='{' then begin
-                Opening:=Q+1; Option:=Node.Add(TMathNode.Create(mkGroup)); Option.Prefix:=Copy(Source,P,Opening-P);
-                if (Info<>nil) and PackageLiteralArgument(Info.PreviewAdapter,Info.PreviewName,I) then begin
-                  P:=Q; Error:=ReadTeXGroup(Source,P,'{','}',True); Option.Add(TMathNode.Create(mkProse,Error));
-                  if (P>1) and (Source[P-1]='}') then Option.Suffix:='}';
-                end else begin
-                  P:=Opening; Option.Add(Part(P,Limit,True));
-                  if Copy(Source,P,1)='}' then begin Option.Suffix:='}'; Inc(P); end;
-                end;
-              end else begin
-                Opening:=Q;
-                if Source[Q]='\' then begin ReadTeXCommand(Source,Q); Option:=TMathNode.Create(mkTextCommand,Copy(Source,Opening,Q-Opening)); end
-                else begin NextUTF8CodePoint(Source,Q); Option:=TMathNode.Create(mkProse,Copy(Source,Opening,Q-Opening)); end;
-                Node.Add(Option); Option.Prefix:=Copy(Source,P,Opening-P); P:=Q;
-              end;
-              if (Info<>nil) and (Info.PreviewName<>'') then Option.Hidden:=not PackageVisibleArgument(Info.PreviewAdapter,Info.PreviewName,I);
-            end;
-            Count:=Node.Children.Count;
-            for I:=0 to Node.Children.Count-1 do if TMathNode(Node.Children[I]).Kind=mkRaw then Dec(Count);
-            if (Info<>nil) and ((Node.NativePackage and (Count<Info.ArgCount)) or
-               not PackagePreviewSupported(Info.PreviewAdapter,Info.PreviewName,Node.TeX)) then begin
-              LiteralCommand(Node);
-            end;
-            if (Node.Kind=mkCommand) and (Info<>nil) and (Info.PreviewAdapter='space') then begin
-              Error:=Node.TeX; Node.Children.Clear; Node.Text:=Error;
-            end;
+            ReadArguments(Count);
+            FinishPreviewCommand(Node,Info,Scope,Source,P,Limit);
             if Node.Kind=mkCommand then ControlWordSpace(Node);
-            if (Info<>nil) and (Info.PreviewAdapter='metadata') then Scope.ApplyDefinitions(Node.TeX);
-            if (Info<>nil) and ((Info.PreviewAdapter='metadata') or (Info.PreviewAdapter='directive')) then LiteralCommand(Node);
-            if (Info<>nil) and (Info.PreviewAdapter='savedbox') then AtomicCommand(Node);
             Continue;
           end;
-          if (Cmd='item') and ((StopEnv='itemize') or (StopEnv='enumerate') or (StopEnv='description')) then begin
+          if Cmd='item' then Env:=ItemEnvironment(StopEnv);
+          if (Cmd='item') and (Env<>'') then begin
             if Scope.Presentation then ReadBeamerOverlay(Source,P);
             Q:=P; SkipTeXSpace(Source,Q);
-            if (StopEnv='description') and (Q<=Limit) and (Source[Q]='[') then begin
+            if (Env='description') and (Q<=Limit) and (Source[Q]='[') then begin
               Node:=Result.Add(TMathNode.Create(mkGroup)); Node.Prefix:=Copy(Source,A,P-A);
               Option:=Node.Add(TMathNode.Create(mkOptional)); Option.Prefix:=Copy(Source,P,Q-P)+'[';
               Opening:=Q+1; P:=Q; ReadTeXGroup(Source,P,'[',']');
@@ -643,7 +696,7 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
                 if Table.Load(Copy(Source,A,Min(Limit+1,EndAt+Length(Env)+6)-A)) then begin
                   if (Result.Children.Count=0) or (TMathNode(Result.Children.Last).Kind<>mkProse) then
                     Result.Add(TMathNode.Create(mkProse));
-                  Node:=Result.Add(TMathNode.Create(mkTable,Env)); Node.Prefix:=Table.Prefix;
+                  Node:=Result.Add(TParsedTable.Create(mkTable,Env)); Node.Prefix:=Table.Prefix;
                   RowOrder:=Table.VisualRows;
                   VisibleRows:=nil; SetLength(VisibleRows,Table.Rows.Count);
                   for K:=0 to High(RowOrder) do VisibleRows[RowOrder[K]]:=True;
@@ -654,11 +707,11 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
                       if TableRow.Cells[K]=CoveredTableCell then begin
                         CellNode:=RowNode.Add(TMathNode.Create(mkTableCell)); CellNode.Hidden:=True; Continue;
                       end;
-                      P:=A+TableRow.Starts[K]; CellEnd:=P+TableRow.Lengths[K];
+                      P:=A+TableRow.Starts[K]; CellEnd:=P+Length(TableRow.Cells[K]);
                       CellNode:=RowNode.Add(TMathNode.Create(mkTableCell));
                       if (Pos('$',Table.ColumnBefore(K,J))>0) and (Pos('$',Table.ColumnAfter(K,J))>0) then begin
                         Option:=CellNode.Add(TMathNode.Create(mkFormula));
-                        if not ParseMath(Copy(Source,P,CellEnd-P),MathRoot,Error,Scope,True,@ParagraphModel.ParseParagraph) then
+                        if not ParseMath(Copy(Source,P,CellEnd-P),MathRoot,Error,Scope,True,@ParagraphModel.ParseParagraph,Scopes) then
                           MathRoot:=TMathNode.Create(mkText,Copy(Source,P,CellEnd-P));
                         Option.Add(MathRoot); P:=CellEnd;
                       end else CellNode.Add(Part(P,CellEnd-1,False));
@@ -672,11 +725,16 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
                 end;
               finally Table.Free; end;
             end;
+            Definition:=Scope.FindEnvironment(Env);
+            if Definition<>nil then begin
+              P:=Q; Node:=Result.Add(TMathNode.Create(mkEnvironment,Env)); Node.Prefix:=Copy(Source,A,P-A);
+              Info:=Definition; ReadArguments(Definition.HeaderCount); ReadBody;
+              RefreshArgumentDefaults(Node,Definition); Continue;
+            end;
             if (Env<>'') and not RenderedEnvironment(Env) then begin
               EndAt:=EnvironmentEnd(Source,A,Env); P:=EndAt;
               if P<=Limit then begin ReadTeXCommand(Source,P); ReadTeXGroup(Source,P,'{','}'); end;
-              P:=Min(P,Limit+1); Node:=TMathNode.Create(mkUnknownCommand);
-              Node.Add(TMathNode.Create(mkProse,Copy(Source,A,P-A))); Result.Add(Node); Continue;
+              P:=Min(P,Limit+1); Result.Add(SourceCommand(Copy(Source,A,P-A))); Continue;
             end;
             if Env<>'' then
             begin
@@ -695,9 +753,8 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
                 end;
                 Node.Prefix:=Copy(Source,A,P-A);
                 if (Env='block') or (Env='alertblock') or (Env='exampleblock') then BeamerArgument(Node,'@beamer:blocktitle');
-                Node.Add(Part(P,Limit,False,Env));
-                if Copy(Source,P,Length(Env)+6)='\end{'+Env+'}' then begin Node.Suffix:='\end{'+Env+'}'; Inc(P,Length(Node.Suffix)); end;
-                Continue;
+                ReadBody;
+              Continue;
               end;
               if Scope.Presentation and Scope.IsTheorem(Env) then begin
                 ReadBeamerOverlay(Source,P); Node.Prefix:=Copy(Source,A,P-A); Q:=P;
@@ -730,7 +787,8 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
                 end;
                 if TitleNode=nil then begin Option.Prefix:=Copy(Source,P,EndAt-P); Option.Hidden:=True; end;
                 P:=After;
-              end else if (Q<=Limit) and (Source[Q]='[') then begin
+              end else if (Q<=Limit) and (Source[Q]='[') and
+                (Env<>'quote') and (Env<>'quotation') and (Env<>'verse') then begin
                 Option:=Node.Add(TMathNode.Create(mkOptional)); Option.Prefix:=Copy(Source,P,Q-P)+'[';
                 Option.LiteralArguments:=(Env<>'proof') and not Scope.IsTheorem(Env);
                 Opening:=Q+1; P:=Q; Error:=ReadTeXGroup(Source,P,'[',']');
@@ -747,18 +805,10 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
             end;
           end;
           Structural:=(Cmd='begin') or (Cmd='end') or (Cmd='item') or
-            (Cmd='def') or (Cmd='gdef') or (Cmd='edef') or (Cmd='xdef') or
-            (Cmd='newcommand') or (Cmd='renewcommand') or (Cmd='providecommand') or
-            (Cmd='DeclareMathOperator') or (Cmd='DeclareRobustCommand') or
-            (Cmd='NewDocumentCommand') or (Cmd='RenewDocumentCommand') or (Cmd='DeclareDocumentCommand') or
-            (Cmd='ProvideDocumentCommand') or (Cmd='label') or (Cmd='verb') or
-            (Cmd='input') or (Cmd='include') or (Cmd='usepackage');
-          Editable:=(Cmd='textbf') or (Cmd='textit') or (Cmd='emph') or
-            (Cmd='textrm') or (Cmd='textsf') or (Cmd='texttt') or (Cmd='textcolor') or
-            (Cmd='textsc') or (Cmd='textsl') or (Cmd='textup') or (Cmd='textmd') or (Cmd='textnormal') or
-            (Cmd='underline') or (Cmd='section') or (Cmd='subsection') or
-            (Cmd='subsubsection') or (Cmd='paragraph') or (Cmd='subparagraph') or
-            (Cmd='chapter') or (Cmd='part') or (Cmd='title') or (Cmd='caption') or (Cmd='footnote') or (Cmd='footnotetext') or (Cmd='marginpar');
+            IsCommandDeclaration(Cmd) or (Cmd='label') or
+            IsTeXInputCommand(Cmd) or (Cmd='usepackage');
+          Editable:=IsTextFormat(Cmd) or (Cmd='textcolor') or (Cmd='title') or (Cmd='caption') or
+            (Cmd='footnote') or (Cmd='footnotetext') or (Cmd='marginpar');
           if (P<=Limit) and (Source[P]='*') then Inc(P);
           if (Cmd='multicolumn') or (Cmd='multirow') then begin
             Q:=P;
@@ -784,22 +834,7 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
               Node.Add(Option); Result.Add(Node); Continue;
             end;
           end;
-          if (Cmd='verb') or (Cmd='lstinline') then
-          begin
-            if Cmd='lstinline' then ReadTeXGroup(Source,P,'[',']');
-            if P<=Limit then begin
-              Env:=Source[P]; Inc(P); Q:=P;
-              if (Cmd='lstinline') and (Env='{') then begin
-                P:=Q-1; ReadTeXGroup(Source,P,'{','}'); Env:='}';
-                if Copy(Source,P-1,1)='}' then Dec(P);
-              end else while (P<=Limit) and (Source[P]<>Env) and not (Source[P] in [#10,#13]) do Inc(P);
-              Node:=TMathNode.Create(mkGroup); Node.Prefix:=Copy(Source,A,Q-A);
-              Node.Add(TMathNode.Create(mkProse,Copy(Source,Q,P-Q)));
-              if (P<=Limit) and (Source[P]=Env) then begin Node.Suffix:=Env; Inc(P); end;
-              Result.Add(Node); Continue;
-            end;
-          end
-          else if (Cmd='def') or (Cmd='gdef') or (Cmd='edef') or (Cmd='xdef') then
+          if (Cmd='def') or (Cmd='gdef') or (Cmd='edef') or (Cmd='xdef') then
           begin
             while (P<=Limit) and (Source[P]<>'{') do Inc(P);
             ReadTeXGroup(Source,P,'{','}');
@@ -826,13 +861,13 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
               begin ReadTeXGroup(Source,Q,'[',']'); P:=Q; SkipTeXSpace(Source,Q); end;
             end;
           end;
-          if Structural and not ((Cmd='input') or (Cmd='include') or (Cmd='usepackage')) then
+          if Structural and not (IsTeXInputCommand(Cmd) or (Cmd='usepackage')) then
             Result.Add(TMathNode.Create(mkRaw,Copy(Source,A,P-A)))
           else if KnownTextCommand(Cmd) and ((Info=nil) or (Info.PackageSource<>'') or not Info.Undefined) then begin
             Node:=Result.Add(TMathNode.Create(mkTextCommand,Copy(Source,A,P-A))); ControlWordSpace(Node);
           end
           else begin
-            Node:=TMathNode.Create(mkUnknownCommand); Node.Add(TMathNode.Create(mkProse,Copy(Source,A,P-A))); Result.Add(Node);
+            Result.Add(SourceCommand(Copy(Source,A,P-A)));
           end;
           Continue;
         end;
@@ -866,7 +901,7 @@ var Spans:TMathSpans; Serial,Nesting,NextSpan,FrameDepth:Integer; Scope:TMacroRe
   end;
 var P:Integer;
 begin
-  HasDefinitions:=ContainsTeXDefinitions(Source); OwnScope:=(Macros=nil) or HasDefinitions;
+  HasDefinitions:=ContainsTeXDefinitions(Source,Macros,True); OwnScope:=(Macros=nil) or HasDefinitions;
   if not OwnScope then Scope:=Macros
   else if Macros<>nil then Scope:=Macros.Clone else begin Scope:=TMacroRegistry.Create; Scope.Load('',GetCurrentDir); end;
   Scopes:=TList.Create; Scopes.Add(Scope);
@@ -891,14 +926,19 @@ begin
       not gain leavevmode/save-position nodes on either side of a forced break. }
     if (Command='\') or (Command='newline') or (Command='par') or
       (Command='linebreak') or (Command='nolinebreak') or (Command='pagebreak') or
-      (Command='nopagebreak') or (Command='newpage') or (Command='clearpage') then Exit(Node.TeX);
+      (Command='nopagebreak') or (Command='newpage') or (Command='clearpage') or
+      (Command='nointerlineskip') then Exit(Node.TeX);
   end;
   { A save-position whatsit on its own between displays can start an empty
     TeX paragraph. Whitespace has no printed field; retain it literally. }
   if (Node.Kind=mkProse) and (Trim(Node.Text)='') then Exit(Node.Text);
   if (Node.Kind=mkOptional) and (Node.TeX='') then Exit('');
-  if Node.Kind=mkFormula then
-    Exit(Node.Prefix+InstrumentMath(TMathNode(Node.Children[0]))+Node.Suffix);
+  if Node.Kind=mkFormula then begin
+    WordText:=InstrumentMath(TMathNode(Node.Children[0]));
+    if (Node.Suffix='') and (Copy(Node.Prefix,1,11)='\ensuremath') then
+      WordText:='{'+WordText+'}';
+    Exit(Node.Prefix+WordText+Node.Suffix);
+  end;
   if Node.Kind in [mkProse,mkTextCommand] then
   begin
     WordText:=TrimRight(Node.Text);

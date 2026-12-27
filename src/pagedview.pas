@@ -2,7 +2,7 @@ unit PagedView;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Graphics, Types,
+uses Classes, SysUtils, Forms, Controls, ExtCtrls, Graphics, Types,
   MathEditor, TeXDocument, TeXContext, PreviewImage, NativePagination, NativeFloats, SourceRanges,
   DraftLayout, MathModel, TeXMacros, NativePageStyle, PageExpansion;
 type
@@ -38,6 +38,7 @@ type
   private
     FDocument:TTeXDocument;
     FContext:TTeXContext;
+    FDeclarationRevision:QWord;
     FFurnitureRegistry:TMacroRegistry;
     FDirectory,FEngine,FCaptionKey:string;
     FSourceFont:TFont;
@@ -67,11 +68,15 @@ type
       Panel:TPreviewPanel;
       Editor:TPageText;
       Base,Flow:TPageBlock;
-      Measured,Folded,FullPages:Boolean;
-      Before:string;
+      Measured,Folded,FullPages,PDFBlock,FrameBlock:Boolean;
+      Alignment:QWord;
+      DeclarationOffset:Integer;
+      ContextSource:string;
       PageStyle,ThisPageStyle:string;
     end;
-    FUndo,FRedo:TStringList;
+    FHistory:TDocumentHistory;
+    FUndoBlock,FUndoCaret:Integer;
+    procedure RememberEdit(Typing:Boolean=False);
     procedure Poll(Sender:TObject);
     procedure ViewportChanged(Sender:TObject);
     procedure RefreshViewport(Data:PtrInt);
@@ -114,7 +119,7 @@ type
   public
     constructor Create(AOwner:TComponent); override;
     destructor Destroy; override;
-    procedure Load(const Value,Directory,Engine:string);
+    procedure Load(const Value,Directory,Engine:string; SharedHistory:TDocumentHistory=nil);
     procedure SetSourceBoundaries(const Boundaries:TSourceBoundaries; const Folded:TSourceRanges);
     procedure ConfigureSourceFont(SourceFont:TFont);
     procedure UpdatePreamble(const Value,Engine:string);
@@ -135,10 +140,11 @@ type
     function CurrentPage:Integer;
     procedure Undo;
     procedure RedoEdit;
+    procedure RestoreHistory(Undoing:Boolean; Steps:Integer);
+    procedure CopyChangesTo(Document:TTeXDocument);
     procedure Recompile(const Engine:string='');
     property VisualEditor:TMathEditor read GetEditor;
     property EditingBlock:Integer read FBlock;
-    property ChangedBlock:Integer read FChangedBlock;
     property PageCount:Integer read GetPageCount;
     property ScrollBox:TScrollBox read FScroll;
     property ReadOnly:Boolean read FReadOnly write FReadOnly;
@@ -176,7 +182,7 @@ constructor TPagedEditor.Create(AOwner:TComponent);
 begin
   inherited Create(AOwner); BevelOuter:=bvNone; Caption:=''; FFitWidth:=True; FZoomPercent:=100; FBlock:=-1;
   FSelectionAnchor:=-1; FSelectionFocus:=-1; FChangedBlock:=-1;
-  FDocument:=TTeXDocument.Create; FContext:=TTeXContext.Create; FUndo:=TStringList.Create; FRedo:=TStringList.Create;
+  FDocument:=TTeXDocument.Create; FContext:=TTeXContext.Create; FHistory:=FDocument.History;
   FFurnitureRegistry:=TMacroRegistry.Create;
   FContext.NativePageLayout:=True;
   FSourceFont:=TFont.Create;
@@ -194,7 +200,7 @@ begin
   FLoading:=True; FTimer.Enabled:=False; FOnChange:=nil; FOnSelectionChange:=nil;
   Application.RemoveAsyncCalls(Self); TPageViewport(FScroll).OnViewportChange:=nil;
   FScroll.OnResize:=nil; ClearBlocks;
-  FContext.Free; FDocument.Free; FSourceFont.Free; FUndo.Free; FRedo.Free; FFurnitureRegistry.Free;
+  FContext.Free; FDocument.Free; FSourceFont.Free; FFurnitureRegistry.Free;
   inherited;
 end;
 procedure DetachPageEditor(Editor:TPageText);
@@ -256,11 +262,13 @@ begin
   end;
   if MetricsChanged and not FLoading then LayoutPages(nil);
 end;
-procedure TPagedEditor.Load(const Value,Directory,Engine:string);
+procedure TPagedEditor.Load(const Value,Directory,Engine:string; SharedHistory:TDocumentHistory);
 var Index,Caret,Position:Integer;
 begin
   Index:=FBlock; Caret:=VisualEditor.SourceCaret; Position:=FScroll.VertScrollBar.Position;
-  FDirectory:=Directory; FEngine:=Engine; FDocument.ParseFile(Value); FUndo.Clear; FRedo.Clear;
+  FDirectory:=Directory; FEngine:=Engine; FDocument.ParseFile(Value);
+  if SharedHistory=nil then begin FHistory:=FDocument.History; FHistory.Clear; end
+  else FHistory:=SharedHistory;
   FContextDue:=0; FReblockDue:=0;
   if (Index>=0) and (Index<FDocument.Blocks.Count) then ResetBlocks(FDocument.SourceOffset(Index,Caret)) else ResetBlocks(0);
   SetPreviewScroll(FScroll,0,Position);
@@ -287,23 +295,32 @@ begin
   if Assigned(FOnSelectionChange) then FOnSelectionChange(Self);
 end;
 procedure TPagedEditor.UpdateContext;
-var I:Integer; Declarations,FileName,Pages,Options:string; Revision:QWord; ContextChanged,Presentation:Boolean;
+var I,DeclarationOffset:Integer; Block,FileName,Pages,Options:string; Revision,AlignmentKey:QWord; ContextChanged,Presentation:Boolean;
 begin
-  Revision:=FContext.LayoutRevision; FContext.Load(Source,FDirectory,FEngine);
-  ContextChanged:=Revision<>FContext.LayoutRevision; Declarations:='';
+  Revision:=FContext.LayoutRevision; FContext.Load(FDocument,FDirectory,FEngine);
+  ContextChanged:=Revision<>FContext.LayoutRevision;
+  Revision:=FDocument.DeclarationRevision;
+  ContextChanged:=ContextChanged or (FDeclarationRevision<>Revision); FDeclarationRevision:=Revision;
   FFurnitureRegistry.Load(FDocument.Preamble,FDirectory,FEngine);
   Presentation:=FFurnitureRegistry.Presentation;
   for I:=0 to High(FBlocks) do begin
     { Retain hidden measurements on text-only edits. Recreating every visited
       editor here defeats cache eviction and makes typing slower after scrolling. }
-    if ContextChanged or (FBlocks[I].Before<>Declarations) then FBlocks[I].Measured:=False;
-    FBlocks[I].Before:=Declarations;
-    FBlocks[I].FullPages:=ReadPDFInclusion(FDocument.Blocks[I],FileName,Pages,Options);
-    if Presentation and BeamerFrameBlock(FDocument.Blocks[I]) then FBlocks[I].FullPages:=True;
+    AlignmentKey:=FContext.ParagraphAlignmentKeyAt(BlockOffset(I));
+    DeclarationOffset:=FDocument.DeclarationOffset(I);
+    if ContextChanged or (FBlocks[I].DeclarationOffset<>DeclarationOffset) or (FBlocks[I].Alignment<>AlignmentKey) then FBlocks[I].Measured:=False;
+    FBlocks[I].Alignment:=AlignmentKey;
+    FBlocks[I].DeclarationOffset:=DeclarationOffset;
+    Block:=FDocument.Blocks[I];
+    if FBlocks[I].ContextSource<>Block then begin
+      FBlocks[I].ContextSource:=Block; FBlocks[I].Measured:=False;
+      FBlocks[I].PDFBlock:=ReadPDFInclusion(Block,FileName,Pages,Options);
+      FBlocks[I].FrameBlock:=BeamerFrameBlock(Block);
+      FBlocks[I].PageStyle:=PageStyleCommands(Block,False);
+      FBlocks[I].ThisPageStyle:=PageStyleCommands(Block,True);
+    end;
+    FBlocks[I].FullPages:=FBlocks[I].PDFBlock or (Presentation and FBlocks[I].FrameBlock);
     FBlocks[I].Base.FullPages:=FBlocks[I].FullPages and not FBlocks[I].Folded;
-    Declarations:=Declarations+TeXContextDeclarations(FDocument.Blocks[I]);
-    FBlocks[I].PageStyle:=PageStyleCommands(FDocument.Blocks[I],False);
-    FBlocks[I].ThisPageStyle:=PageStyleCommands(FDocument.Blocks[I],True);
     if EditorNeeded(I) then begin Configure(FBlocks[I].Editor,I); if FBlocks[I].Editor.LayoutPending then FBlocks[I].Measured:=False; end;
   end;
 end;
@@ -314,7 +331,7 @@ begin
   try
     ClearBlocks; FSelectionAnchor:=-1; FSelectionFocus:=-1; FSelecting:=False;
     FCaptionKey:=''; FLastCaretBlock:=-1; FLastCaret:=-1;
-    FChangedBlock:=-1; SetLength(FBlocks,FDocument.Blocks.Count);
+    FChangedBlock:=-1; FLastUndo:=0; SetLength(FBlocks,FDocument.Blocks.Count);
     for I:=0 to High(FBlocks) do begin
       FBlocks[I].Panel:=TPreviewPanel.Create(Self); FBlocks[I].Panel.Parent:=FScroll;
       FBlocks[I].Panel.BevelOuter:=bvNone; FBlocks[I].Panel.Color:=PaperColor; FBlocks[I].Panel.Visible:=False;
@@ -334,8 +351,7 @@ procedure TPagedEditor.Configure(Editor:TMathEditor; Index:Integer);
 begin
   Editor.PagedEditing:=True; Editor.SetContext(FDocument.Preamble,FDirectory,FEngine,'',False);
   Editor.TextAreaWidth:=BlockWidth(Index);
-  Editor.SetDocumentContext(FDocument.Blocks,Index,FContext,FBlocks[Index].Before,BlockOffset(Index)-Length(FDocument.Preamble));
-  Editor.SetFoldedRanges(FFoldedSources,BlockOffset(Index),Length(FDocument.Blocks[Index]));
+  Editor.SetParagraphContext(FDocument,Index,FContext,FFoldedSources);
   Editor.PreviewZoom:=FScale;
 end;
 function TPagedEditor.BlockWidth(Index:Integer):Integer;
@@ -357,10 +373,13 @@ begin
     Editor:=FMeasure; Configure(Editor,Index); Editor.Width:=BlockWidth(Index);
     Editor.LoadParagraph(FDocument.Blocks[Index],nil);
   end;
-  FBlocks[Index].Base.NativeHeight:=Editor.NativeHeight; FBlocks[Index].Base.Lines:=Copy(Editor.PageLines);
+  Editor.MeasurePageBlock(FBlocks[Index].Base);
   FBlocks[Index].Folded:=Editor.SourceFolded;
   if FBlocks[Index].Folded then begin
     FBlocks[Index].Base.NativeHeight:=0; FBlocks[Index].Base.Lines:=nil;
+    FBlocks[Index].Base.Spaces:=nil;
+    FBlocks[Index].Base.Contributions:=nil;
+    FBlocks[Index].Base.TrailingSpace:=Default(TPageSpace);
     FBlocks[Index].Base.FullPages:=False;
   end;
   if FFurnitureRegistry.Presentation and (Length(FBlocks[Index].Base.Lines)=0) then FBlocks[Index].Base.NativeHeight:=0;
@@ -386,7 +405,7 @@ begin
     Editor.PopupMenu:=PopupMenu;
     ApplySelection(Editor,Index);
   end else Configure(Editor,Index);
-  Editor.ConfigurePageLayout(FBlocks[Index].Flow.Shifts,Max(0,FBlocks[Index].Flow.Height),FBodyHeight);
+  Editor.ConfigurePageLayout(FBlocks[Index].Flow.Shifts,Max(0,FBlocks[Index].Flow.Height));
   { Visible cards may retain their height after evicting drawing data. Restore
     the layout before sizing margin notes and other content outside the body. }
   Editor.NativeHeight;
@@ -501,38 +520,45 @@ var I,J,PageWidth,Anchor,AnchorTop,ScrollY,ScrollX,OldWidth,Count,Extra:Integer;
     Pages,SourcePages:TSourcePages; Flow:TPageBlocks; Expanded:TExpandedPageLines; PageExtra:TPageShifts; Revision:QWord; Reflow:Boolean;
     PageSetup,PageHere,LeftMarks,RightMarks:array of string;
     Outline:TOutlineEntries; Entry:TOutlineEntry; Mark:TContextMark; Heading,Settings:string;
-    Paper,PaperHeight,MarginLeft,MarginTop,TextWidth,TextHeight,AnchorFraction:Double;
+    Paper,PaperHeight,AnchorFraction,OldScale:Double; Dimensions:TDocumentMeasurements;
+    Remeasure:Boolean;
+    TopSkip:TPageTopSkipLookup;
 begin
   if FPlacing or FUpdatingViewport or (Length(FBlocks)=0) then Exit; FPlacing:=True;
   ScrollY:=FScroll.VertScrollBar.Position; ScrollX:=FScroll.HorzScrollBar.Position; Anchor:=-1; AnchorFraction:=0;
-  { Floats can precede their source paragraph on a page. Anchor by geometry. }
-  for I:=0 to High(FBlocks) do if FBlocks[I].Flow.Top<=ScrollY then
-    if (Anchor<0) or (FBlocks[I].Flow.Top>FBlocks[Anchor].Flow.Top) then Anchor:=I;
+  { Keep the requested scroll position when a source control appears or
+    disappears. During document reflow, anchor by geometry to account for floats. }
+  if not (Sender is TPageText) then
+    for I:=0 to High(FBlocks) do if FBlocks[I].Flow.Top<=ScrollY then
+      if (Anchor<0) or (FBlocks[I].Flow.Top>FBlocks[Anchor].Flow.Top) then Anchor:=I;
   if Anchor>=0 then AnchorFraction:=(ScrollY-FBlocks[Anchor].Flow.Top)/Max(1,FBlocks[Anchor].Flow.Height);
   AnchorTop:=0; if Anchor>=0 then AnchorTop:=FBlocks[Anchor].Flow.Top;
   Reflow:=False;
   try
-    DocumentPaperSize(FDocument.Preamble,Paper,PaperHeight); DocumentPageArea(FDocument.Preamble,MarginLeft,MarginTop,TextWidth,TextHeight);
+    Dimensions:=DocumentMeasurements(FDocument.Preamble,FEngine);
+    Paper:=Dimensions.PaperWidth; PaperHeight:=Dimensions.PaperHeight;
     if FFitWidth or FFitPage then PageWidth:=Max(160,PreviewLayoutWidth(FScroll)-48) else PageWidth:=Max(160,Round(Paper*96/72.27*FZoomPercent/100));
     if FFitPage then PageWidth:=Max(80,Min(PageWidth,Floor(Max(80,FScroll.ClientHeight-36)*Paper/PaperHeight)));
+    OldScale:=FScale;
     FScale:=PageWidth/(Paper*120/72.27); FPaperWidth:=PageWidth; FPaperHeight:=Round(PageWidth*PaperHeight/Paper); FPitch:=FPaperHeight+24;
-    OldWidth:=FTextWidth; FTextWidth:=Max(80,Round(TextWidth*120/72.27*FScale)+20);
-    FTextLeft:=Max(16,(FScroll.ClientWidth-PageWidth) div 2)+Round(MarginLeft*PageWidth/Paper)-10;
-    FTextTop:=Round(MarginTop*PageWidth/Paper); FBodyHeight:=Max(40,Round(TextHeight*PageWidth/Paper));
-    SetLength(Flow,Length(FBlocks)); SetLength(Expanded,Length(FBlocks));
+    OldWidth:=FTextWidth; FTextWidth:=Max(80,Round(Dimensions.Width*120/72.27*FScale)+20);
+    Remeasure:=(OldWidth<>FTextWidth) or (OldScale<>FScale);
+    FTextLeft:=Max(16,(FScroll.ClientWidth-PageWidth) div 2)+Round(Dimensions.Left*PageWidth/Paper)-10;
+    FTextTop:=Round(Dimensions.Top*PageWidth/Paper); FBodyHeight:=Max(40,Round(Dimensions.Height*PageWidth/Paper));
+    SetLength(Flow,Length(FBlocks)); SetLength(Expanded,Length(FBlocks)); SetLength(Pages,Length(FBlocks));
     for I:=0 to High(FBlocks) do begin
-      if (OldWidth<>FTextWidth) or not FBlocks[I].Measured then MeasureBlock(I);
+      Pages[I].Offset:=BlockOffset(I);
+      if Remeasure or not FBlocks[I].Measured then MeasureBlock(I);
       Flow[I]:=FBlocks[I].Base;
       Expanded[I]:=FBlocks[I].Base.Lines;
       if not FBlocks[I].Folded and (FBlocks[I].Editor<>nil) and
         (FBlocks[I].Editor.PageSourcesExpanded or FBlocks[I].Editor.PageHovering or (I=FBlock)) then
         Expanded[I]:=FBlocks[I].Editor.PageEditingLines;
     end;
-    Count:=LayoutPageBlocks(Flow,FloatPageSettings(FDocument.Preamble,FBodyHeight,FPitch,PageWidth/Paper));
-    SetLength(Pages,Length(FBlocks));
+    TopSkip:=nil; if FContext.TopSkipEventCount>0 then TopSkip:=@FContext.PageTopSkipAt;
+    Count:=LayoutPageBlocks(Flow,FloatPageSettings(FDocument.Preamble,FBodyHeight,FPitch,PageWidth/Paper),Pages,TopSkip);
     for I:=0 to High(FBlocks) do begin
       FBlocks[I].Base:=Flow[I];
-      Pages[I].Offset:=BlockOffset(I);
       Pages[I].Page:=PageBlockFirstPage(Flow[I],FPitch);
     end;
     SourcePages:=PageSourceMap(Flow,Pages,FPitch);
@@ -543,11 +569,11 @@ begin
       if Flow[I].FullPages then Dec(FBlocks[I].Flow.Top,FTextTop);
       FBlocks[I].Panel.SetDocumentBounds(FTextLeft,FBlocks[I].Flow.Top,FTextWidth,Flow[I].Height);
       if FBlocks[I].Editor<>nil then begin
-        FBlocks[I].Editor.ConfigurePageLayout(Flow[I].Shifts,Max(0,Flow[I].Height),FBodyHeight);
+        FBlocks[I].Editor.ConfigurePageLayout(Flow[I].Shifts,Max(0,Flow[I].Height));
         if EditorNeeded(I) then FitEditor(I);
       end;
     end;
-    Revision:=FContext.PageRevision; FContext.SetNativePages(SourcePages);
+    Revision:=FContext.PageRevision; FContext.SetNativePages(SourcePages,Count);
     if Revision<>FContext.PageRevision then for I:=0 to High(FBlocks) do
       if IsGeneratedTeXBlock(FDocument.Blocks[I]) or HasPageReferences(FDocument.Blocks[I]) or
         (Pos('\marginpar',FDocument.Blocks[I])>0) then begin
@@ -567,7 +593,7 @@ begin
         for Extra:=J to Min(Count-1,J+Length(FBlocks[I].Base.Lines)-1) do PageHere[Extra]:='\thispagestyle{empty}';
       if Pos('\maketitle',FDocument.Blocks[I])>0 then PageHere[J]:=PageHere[J]+'\thispagestyle{plain}';
     end;
-    Outline:=DocumentOutlineEntries(FDocument.Blocks);
+    Outline:=DocumentOutlineEntries(FDocument.Blocks,FDocument.Preamble,FContext.ActiveSource);
     for Entry in Outline do if (Entry.Group=0) and (Entry.BlockIndex>=0) and
       ((Entry.Command='chapter') or (Entry.Command='section') or (Entry.Command='subsection')) then begin
       J:=EnsureRange(Pages[Entry.BlockIndex].Page-1,0,Count-1); Heading:=Entry.Target;
@@ -595,7 +621,7 @@ begin
     FScroll.Color:=UIBackground; FScroll.VertScrollBar.Range:=18+Count*FPitch+Extra; FScroll.HorzScrollBar.Range:=Max(FScroll.ClientWidth,PageWidth+48);
     FScroll.VertScrollBar.Page:=Max(1,FScroll.ClientHeight); FScroll.HorzScrollBar.Page:=Max(1,FScroll.ClientWidth);
     if (Anchor>=0) and (OldWidth<>0) then begin
-      if OldWidth<>FTextWidth then ScrollY:=FBlocks[Anchor].Flow.Top+Round(AnchorFraction*FBlocks[Anchor].Flow.Height)
+      if Remeasure then ScrollY:=FBlocks[Anchor].Flow.Top+Round(AnchorFraction*FBlocks[Anchor].Flow.Height)
       else Inc(ScrollY,FBlocks[Anchor].Flow.Top-AnchorTop);
     end;
   finally SetPreviewScroll(FScroll,ScrollX,ScrollY); FPlacing:=False; FViewportDirty:=True; end;
@@ -613,12 +639,13 @@ begin
   if not FLoading then UpdateVisible;
 end;
 procedure TPagedEditor.UpdateVisible;
-var I,ViewTop,ViewBottom:Integer; InView,WasVisible:Boolean; Editor:TMathEditor; View:TRect;
+var I,ViewTop,ViewBottom:Integer; InView,WasVisible,Restack:Boolean; Editor:TMathEditor; View:TRect;
 begin
   if FPlacing or FUpdatingViewport then Exit;
   View:=Rect(FScroll.HorzScrollBar.Position,FScroll.VertScrollBar.Position,
     FScroll.HorzScrollBar.Position+FScroll.ClientWidth,FScroll.VertScrollBar.Position+FScroll.ClientHeight);
   if not FViewportDirty and (View=FViewport) then Exit;
+  Restack:=FViewportDirty;
   FUpdatingViewport:=True; FScroll.DisableAlign;
   try
   ViewTop:=FScroll.VertScrollBar.Position-Max(600,FScroll.ClientHeight); ViewBottom:=ViewTop+3*Max(600,FScroll.ClientHeight);
@@ -626,14 +653,16 @@ begin
     FPages[I].SyncScrollPosition;
     InView:=(FPages[I].DocumentOrigin.Y+FPages[I].Height>=ViewTop) and (FPages[I].DocumentOrigin.Y<=ViewBottom);
     WasVisible:=FPages[I].Visible; FPages[I].Visible:=InView;
-    if InView and not WasVisible then FPages[I].SendToBack;
+    if InView and not WasVisible then begin FPages[I].SendToBack; Restack:=True; end;
     { Keep the paper window's stacking order; discard its text caches. }
     if not InView then FPages[I].ReleaseRenderCache;
   end;
   for I:=0 to High(FBoundaryPanels) do begin
     FBoundaryPanels[I].SyncScrollPosition;
-    FBoundaryPanels[I].Visible:=(FBoundaryPanels[I].DocumentOrigin.Y+FBoundaryPanels[I].Height>=ViewTop) and
+    InView:=(FBoundaryPanels[I].DocumentOrigin.Y+FBoundaryPanels[I].Height>=ViewTop) and
       (FBoundaryPanels[I].DocumentOrigin.Y<=ViewBottom);
+    if InView and not FBoundaryPanels[I].Visible then Restack:=True;
+    FBoundaryPanels[I].Visible:=InView;
   end;
   for I:=0 to High(FBlocks) do begin
     FBlocks[I].Panel.SyncScrollPosition;
@@ -643,7 +672,7 @@ begin
     FBlocks[I].Panel.Visible:=InView or ((I=FBlock) and not FBlocks[I].Folded);
     if InView then begin
       Editor:=ParagraphEditor(I);
-      if not WasVisible then Editor.Invalidate;
+      if not WasVisible then begin Editor.Invalidate; Restack:=True; end;
     end
     else if (I<>FBlock) and (FBlocks[I].Editor<>nil) then begin
       FBlocks[I].Editor.ReleaseRenderCache;
@@ -654,6 +683,7 @@ begin
   end;
   FViewport:=View; FViewportDirty:=False;
   finally FScroll.EnableAlign; FUpdatingViewport:=False; end;
+  if not Restack then Exit;
   { Restore native stacking after the newly visible widgets are allocated.
     Long text controls also span the space reserved for floats. }
   for I:=0 to High(FBlocks) do if FBlocks[I].Panel.Visible then FBlocks[I].Panel.BringToFront;
@@ -661,6 +691,10 @@ begin
     FBlocks[I].Panel.BringToFront;
   for I:=0 to High(FBoundaryPanels) do if FBoundaryPanels[I].Visible then
     FBoundaryPanels[I].BringToFront;
+  {$IFDEF LCLgtk3}
+  { GTK can reset sibling allocations while restoring the page order. }
+  for I:=0 to High(FPages) do if FPages[I].Visible then FPages[I].SyncScrollPosition;
+  {$ENDIF}
 end;
 procedure TPagedEditor.EvictEditors(Data:PtrInt);
 var I:Integer; Editor:TPageText;
@@ -701,16 +735,42 @@ begin
     FPages[I].PaintFurniture(Editor.Canvas,FPages[I].DocumentOrigin-FBlocks[Index].Panel.DocumentOrigin);
   end;
 end;
+procedure TPagedEditor.CopyChangesTo(Document:TTeXDocument);
+begin
+  if (FChangedBlock>=0) and (Document.Blocks.Count=BlockCount) then
+    Document.Blocks[FChangedBlock]:=FDocument.Blocks[FChangedBlock]
+  else Document.Assign(FDocument);
+end;
+procedure TPagedEditor.RememberEdit(Typing:Boolean);
+var NowTick:QWord; Caret:Integer;
+begin
+  NowTick:=GetTickCount64;
+  if Typing then Caret:=VisualEditor.EditCaretBefore else Caret:=VisualEditor.SourceCaret;
+  if not Typing or (FLastUndo=0) or (FUndoBlock<>FBlock) or (FUndoCaret<>Caret) or (NowTick-FLastUndo>700) then
+    FHistory.Remember(FDocument,FBlock,Caret);
+  FUndoBlock:=FBlock; FUndoCaret:=VisualEditor.SourceCaret;
+  if Typing then FLastUndo:=NowTick else FLastUndo:=0;
+end;
 procedure TPagedEditor.EditorChanged(Sender:TObject);
-var Index:Integer;
+var Index,I,Anchor,Caret:Integer; Editor:TMathEditor;
 begin
   if FLoading then Exit; Index:=EditorIndex(Sender); if Index<0 then Exit; FBlock:=Index;
-  if not VisualEditor.FormattingSource and ((FLastUndo=0) or (GetTickCount64-FLastUndo>700)) then begin
-    FUndo.Add(Source); if FUndo.Count>20 then FUndo.Delete(0);
-  end;
-  FLastUndo:=GetTickCount64; FRedo.Clear;
-  FDocument.Blocks[FBlock]:=VisualEditor.Formula;
-  FChangedBlock:=FBlock;
+  if FDocument.Blocks[Index]=VisualEditor.Formula then Exit;
+  if not VisualEditor.FormattingSource then RememberEdit(True);
+  VisualEditor.GetSourceSelection(Anchor,Caret);
+  if FDocument.EditParagraph(Index,VisualEditor.Formula,Anchor,Caret) then begin
+    FChangedBlock:=-1; FLoading:=True;
+    try
+      for I:=0 to High(FBlocks) do begin
+        Editor:=FBlocks[I].Editor;
+        if (Editor=nil) or (Editor.Formula=FDocument.Blocks[I]) then Continue;
+        FBlocks[I].Measured:=False;
+        if I=Index then begin
+          Editor.ReplaceSource(FDocument.Blocks[I],Caret); Editor.SetSourceSelection(Anchor,Caret);
+        end else Editor.LoadParagraph(FDocument.Blocks[I],nil);
+      end;
+    finally FLoading:=False; end;
+  end else FChangedBlock:=Index;
   FBlocks[FBlock].Measured:=False; FContextDue:=GetTickCount64+150; LayoutPages(nil);
   SelectionChanged(VisualEditor);
   if Assigned(FOnChange) then FOnChange(Self);
@@ -723,7 +783,7 @@ begin
   if TMathEditor(Sender).Formula<>FDocument.Blocks[Index] then Exit;
   if not TMathEditor(Sender).PageSourcesExpanded and (FBlocks[Index].Base.NativeHeight<>TMathEditor(Sender).NativeHeight) then
     FBlocks[Index].Measured:=False;
-  LayoutPages(nil);
+  LayoutPages(Sender);
 end;
 procedure TPagedEditor.Poll(Sender:TObject);
 var Value:string; Offset:Integer;
@@ -741,14 +801,18 @@ procedure TPagedEditor.SelectionChanged(Sender:TObject);
 var P:TPoint; Y,Caret,A,B:Integer; Moved:Boolean; Key:string;
 begin
   if FLoading or FPlacing or FUpdatingViewport or FApplyingSelection or FSelecting or (FBlock<0) or (Sender<>VisualEditor) then Exit;
-  VisualEditor.GetSourceSelection(A,B);
-  FSelectionAnchor:=BlockOffset(FBlock)+A; FSelectionFocus:=BlockOffset(FBlock)+B;
+  { A Shift movement notifies the new caret before DocumentGesture sets
+    the selection. Keep the original document anchor until then. }
+  if not VisualEditor.SelectionGesture then begin
+    VisualEditor.GetSourceSelection(A,B);
+    FSelectionAnchor:=BlockOffset(FBlock)+A; FSelectionFocus:=BlockOffset(FBlock)+B;
+  end;
   Caret:=VisualEditor.SourceCaret; Moved:=(FLastCaretBlock<>FBlock) or (FLastCaret<>Caret);
   FLastCaretBlock:=FBlock; FLastCaret:=Caret;
   Key:=VisualEditor.PageCaptionKey; if Key<>'' then Key:=IntToStr(FBlock)+Key;
   if Key<>FCaptionKey then begin FCaptionKey:=Key; LayoutPages(nil); end;
   { Layout/cache refreshes also notify selection. Only a caret move follows it. }
-  if Moved and not VisualEditor.MouseSelecting and VisualEditor.Focused then begin
+  if Moved and not VisualEditor.SelectionGesture and VisualEditor.Focused then begin
     P:=VisualEditor.CaretPoint; Y:=FBlocks[FBlock].Flow.Top+P.Y;
     if Y<FScroll.VertScrollBar.Position+12 then SetPreviewScroll(FScroll,FScroll.HorzScrollBar.Position,Max(0,Y-24))
     else if Y>FScroll.VertScrollBar.Position+FScroll.ClientHeight-18 then SetPreviewScroll(FScroll,FScroll.HorzScrollBar.Position,Y-FScroll.ClientHeight+36);
@@ -769,52 +833,75 @@ begin
   FReblockOffset:=SourceOffset; FReblockDue:=GetTickCount64+1;
 end;
 procedure TPagedEditor.Boundary(Sender:TObject; Direction:Integer; Merge:Boolean);
-var Index,Offset:Integer;
+var Index,Offset,Anchor,Focus:Integer;
 begin
   Index:=FBlock+Direction; if (Index<0) or (Index>=Length(FBlocks)) then Exit;
   if not Merge then begin
     if Direction<0 then Offset:=Length(TrimRight(FDocument.Blocks[Index])) else Offset:=0;
-    ActivateBlock(Index,Offset); Exit;
+    if VisualEditor.SelectionGesture then begin
+      GetSourceSelection(Anchor,Focus);
+      SetSourceSelection(Anchor,BlockOffset(Index)+Offset);
+      if VisualEditor.CanFocus then VisualEditor.SetFocus;
+    end else ActivateBlock(Index,Offset);
+    Exit;
   end;
   if Direction<0 then begin Index:=FBlock-1; Offset:=Length(TrimRight(FDocument.Blocks[Index])); end
   else begin Index:=FBlock; Offset:=Length(TrimRight(FDocument.Blocks[Index])); end;
-  FUndo.Add(Source); FRedo.Clear;
+  RememberEdit;
   FDocument.Blocks[Index]:=TrimRight(FDocument.Blocks[Index])+' '+TrimLeft(FDocument.Blocks[Index+1]); FDocument.Blocks.Delete(Index+1);
   FReblockOffset:=BlockOffset(Index)+Offset; FReblockDue:=GetTickCount64+1;
 end;
-procedure TPagedEditor.History(Sender:TObject);
-var FromList,ToList:TStringList; Value:string; Offset:Integer; HandlingInput:Boolean;
+procedure TPagedEditor.RestoreHistory(Undoing:Boolean; Steps:Integer);
+var Index,Caret,Offset:Integer; HandlingInput:Boolean;
 begin
-  FromList:=FUndo; ToList:=FRedo; if Sender=FRedo then begin FromList:=FRedo; ToList:=FUndo; end;
-  if FromList.Count=0 then Exit;
-  Offset:=SourceOffset; Value:=FromList[FromList.Count-1]; FromList.Delete(FromList.Count-1); ToList.Add(Source);
+  if FReadOnly then Exit;
+  Index:=FBlock; Caret:=VisualEditor.SourceCaret;
+  if not FHistory.Restore(FDocument,Undoing,Steps,Index,Caret) then Exit;
+  FContextDue:=0; FReblockDue:=0;
+  Offset:=FDocument.SourceOffset(Index,Caret);
   HandlingInput:=FHandlingInput; FHandlingInput:=True;
   try
-    FDocument.ParseFile(Value); FLastUndo:=0; ResetBlocks(Offset); if Assigned(FOnChange) then FOnChange(Self);
+    ResetBlocks(Offset);
+    if Assigned(FOnChange) then FOnChange(Self);
   finally FHandlingInput:=HandlingInput; end;
 end;
+procedure TPagedEditor.History(Sender:TObject);
+begin Undo; end;
 procedure TPagedEditor.Redo(Sender:TObject);
-begin History(FRedo); end;
+begin RedoEdit; end;
 procedure TPagedEditor.SetZoom(Percent:Integer; FitWidth:Boolean; FitPage:Boolean);
 begin FZoomPercent:=EnsureRange(Percent,10,800); FFitWidth:=FitWidth; FFitPage:=FitPage; LayoutPages(nil); end;
 function TPagedEditor.ScalePercent:Integer;
 begin Result:=Max(1,Round(FScale*125)); end;
 function TPagedEditor.CurrentPage:Integer;
-var I,Y:Integer;
+var First,Last,I,Y,Caret,TopY:Integer;
 begin
-  Result:=1; Y:=FScroll.VertScrollBar.Position;
-  if (FBlock>=0) and (FBlocks[FBlock].Editor<>nil) then Y:=FBlocks[FBlock].Flow.Top+VisualEditor.CaretPoint.Y;
-  for I:=0 to High(FPages) do if Y>=FPages[I].DocumentOrigin.Y then Result:=I+1;
+  TopY:=FScroll.VertScrollBar.Position; Y:=TopY+FScroll.ClientHeight div 3;
+  if (FBlock>=0) and (FBlock<Length(FBlocks)) and (FBlocks[FBlock].Editor<>nil) then begin
+    Caret:=FBlocks[FBlock].Flow.Top+VisualEditor.CaretPoint.Y;
+    if (Caret>=TopY) and (Caret<TopY+FScroll.ClientHeight) then Y:=Caret;
+  end;
+  First:=0; Last:=Length(FPages);
+  while First<Last do begin
+    I:=First+(Last-First) div 2;
+    if Y>=FPages[I].DocumentOrigin.Y then First:=I+1 else Last:=I;
+  end;
+  Result:=Max(1,First);
 end;
 procedure TPagedEditor.Undo;
-begin History(nil); end;
+begin RestoreHistory(True,1); end;
 procedure TPagedEditor.RedoEdit;
-begin History(FRedo); end;
+begin RestoreHistory(False,1); end;
 procedure TPagedEditor.Recompile(const Engine:string);
 var I:Integer;
 begin
   VisualEditor.FinishCommand; if Engine<>'' then FEngine:=Engine;
-  UpdateContext; for I:=0 to High(FBlocks) do begin FBlocks[I].Measured:=False; if FBlocks[I].Editor<>nil then FBlocks[I].Editor.InvalidateContext; end;
+  FContext.Invalidate;
+  for I:=0 to High(FBlocks) do begin
+    FBlocks[I].Measured:=False;
+    if FBlocks[I].Editor<>nil then FBlocks[I].Editor.InvalidateContext;
+  end;
+  UpdateContext;
   LayoutPages(nil);
 end;
 end.

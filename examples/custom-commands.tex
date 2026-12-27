@@ -1,16 +1,23 @@
 \documentclass{article}
-\usepackage{amsmath,amssymb,package-commands}
+\usepackage{mathtools,amssymb,ifthen,etoolbox}
+\usepackage[compact]{package-commands}
 
-% Definitions stay in the source. The visual editor expands their math bodies.
 \def\myparen#1{\left(#1\right)}
-\newcommand{\R}{\mathbb{R}}
+\def\coordpair(#1,#2){\langle #1,#2\rangle}
+\newcommand{\R}{\ensuremath{\mathbb{R}}}
 \newcommand{\norm}[1]{\left\lVert #1\right\rVert}
 \newcommand{\pair}[2][x]{\langle #1,#2\rangle}
+\NewDocumentCommand{\matrixsize}{O{#2} m}{#1\times #2}
+\NewDocumentCommand{\indexed}{m E{^_}{{n}{1}}}{#1_{#3}^{#2}}
 \newcommand{\diff}{\mathrm{d}}
 \DeclareMathOperator{\rank}{rank}
+\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+\DeclarePairedDelimiterX{\inner}[2]{\langle}{\rangle}{#1\delimsize\vert #2}
 
-\usepackage{wasysym,xcolor}
+\usepackage{wasysym}
+\usepackage[svgnames]{xcolor}
 \definecolor{exampleblue}{RGB}{25,70,150}
+\colorlet{accent}{exampleblue!70!SeaGreen}
 \begin{document}
 \section{Custom commands}
 
@@ -18,12 +25,30 @@ A plain TeX definition, \verb|\def\myparen#1{\left(#1\right)}|,
 works with ordinary expressions and nested arguments:
 $\myparen{x+1}$ and $\myparen{\frac{1}{\myparen{x}}}$.
 
-The commands \verb|\R| and \verb|\norm{...}| combine standard math fonts
-and paired delimiters: $x\in\R$, $\norm{x}$, and
-$\norm{\frac{x}{y}}$.
+The comma in \verb|\coordpair(2,3)| separates two arguments.
+Compare $\coordpair(2,3)$ with $\coordpair({f(x,y)},z)$.
+Braces keep the comma in $f(x,y)$ inside the first argument.
+
+For a square matrix, \verb|\matrixsize{3}| uses the column count for both
+dimensions, giving $\matrixsize{3}$. Specify the row count separately with
+\verb|\matrixsize[2]{3}| for a $\matrixsize[2]{3}$ matrix.
+
+The default scripts in \verb|\indexed{x}| give $\indexed{x}$.
+Either order is valid. Compare $\indexed{x}_i^k$ with $\indexed{x}^k_i$.
+
+The command \verb|\R| uses \verb|\ensuremath| to denote the real line
+\R{} in prose and in formulas such as $x\in\R$. The norm command scales
+its delimiters to the argument, as in $\norm{x}$ and $\norm{\frac{x}{y}}$.
 
 The command \verb|\pair| has an optional first argument.
-Its default is $\pair{y}$; an explicit argument gives $\pair[u]{v}$.
+Its default is $\pair{y}$. An explicit argument gives $\pair[u]{v}$.
+
+The \texttt{mathtools} package provides fixed, automatic and explicit
+delimiter sizes. The middle bar in the inner product scales with the brackets.
+\[
+  \abs{x},\qquad \abs*{\frac{x}{y}},\qquad \abs[\Big]{x},
+  \qquad \inner*{\frac{x}{y}}{z}.
+\]
 
 An operator declared with \verb|\DeclareMathOperator| has upright letters
 and operator spacing: $\rank A=2$.
@@ -39,42 +64,71 @@ and operator spacing: $\rank A=2$.
 \end{align*}
 
 \section{Editable definitions in the body}
-Insert, Commands, Define command inserts an orange definition box.
-Its initial name is selected. Rename it, then click its rendered body to edit.
-These definitions are deliberately in the body so their fields can be tried:
+Choose \textbf{Insert}, then \textbf{Define command}. Enter a name in the
+left field and a replacement in the right field. Each use of the new
+command expands the replacement with the supplied arguments.
 
 \newcommand{\welcome}[2][Hello]{#1, \textbf{#2}!}
 
-The default gives \welcome{reader}; an override gives \welcome[Welcome]{friend}.
-Click the default field and leave it unchanged: the source uses the implicit
-default. Change Welcome to Hello: its brackets should also disappear.
-The source keeps an explicit argument only when it differs from the default.
+With the default greeting, \verb|\welcome{reader}| gives \welcome{reader}
+
+Use \verb|\welcome[Welcome]{friend}| to write \welcome[Welcome]{friend}
+Restoring the default greeting removes the optional argument.
 
 \NewDocumentCommand{\orderedpair}{m O{y}}{\left(#1,#2\right)}
 
-A required argument can precede an optional one: $\orderedpair{x}$ and
-$\orderedpair{a}[b]$. Use Command definition, Configure definition arguments, or right-click an
-indicator to change its type. Edit the default in its brackets or in the dialog.
-Adding \verb|#3| to the body shows an inferred argument; remove it before
-leaving to discard that provisional argument. Existing arguments require explicit deletion in the dialog.
+The signature \verb|m O{y}| puts a required argument before an optional
+one. Compare $\orderedpair{x}$ with $\orderedpair{a}[b]$.
+Right-click an argument to change its type, or edit its default in brackets.
+
+\NewDocumentCommand{\basisvector}{s o m}{\IfBooleanTF{#1}{\vec{#3}}{\mathbf{#3}}\IfValueT{#2}{_{#2}}}
+
+In \verb|\basisvector|, a star selects an arrow and brackets supply an index.
+Compare $\basisvector{e}$, $\basisvector*{e}$ and $\basisvector*[i]{e}$.
+
+\NewDocumentCommand{\namedpoint}{D<>{O} r()}{#1\left(#2\right)}
+
+In $\namedpoint(0,0)$ and $\namedpoint<P>(2,3)$, parentheses enclose
+the coordinates. Angle brackets override the default name $O$.
 
 \newcommand{\measure}[1]{The value is $\frac{#1}{2}$.}
 
-Mixed text and mathematics stay editable in the definition: \measure{x+1}
-Use the source toggle for literal changes and return to instant mode afterward.
-For a command invocation anywhere in body text, Home, Editing, Edit command
-and arguments opens its name and ordered argument rows.
-\section{Commands discovered from packages}
-\LaTeX{} loads the definitions in the adjacent package file.
-PasTeX also reads these definitions for the instant preview:
-$\packageparen{x+1}$, $\packagealias{y-1}$, and $\packagehalf{a+b}$.
+The command \verb|\measure| combines prose and mathematics.
+With the argument \verb|x+1|, it produces the following sentence.
+\measure{x+1}
 
-Installed packages provide font declarations as well as macros:
+\section{Custom environments}
+\newenvironment{observation}[1][Observation]
+  {\begin{quote}\textbf{#1.} \itshape}
+  {\end{quote}}
+
+\begin{observation}
+The default heading comes from the environment declaration.
+\end{observation}
+
+\begin{observation}[Consequence]
+For $a,b>0$, the inequality $(a-b)^2\geq 0$ gives
+$\sqrt{ab}\leq (a+b)/2$.
+\end{observation}
+
+\NewDocumentEnvironment{summaryline}{O{Summary} +b}
+  {\begin{quote}\textsf{#1}\quad #2\end{quote}}{}
+
+\begin{summaryline}
+The arithmetic mean bounds the geometric mean from above.
+\end{summaryline}
+
+\section{Commands discovered from packages}
+\LaTeX{} and PasTeX read the definitions in \texttt{package-commands.sty}.
+Compare $\packageparen{x+1}$, $\packagealias{y-1}$, and $\packagehalf{a+b}$.
+
+Compare the symbols from \texttt{stmaryrd} and \texttt{amssymb} with
+the operator from the local package.
 \[
 a\shortleftarrow b,\qquad x\boxdot y,\qquad \packageop(A,B).
 \]
-The arrow and boxed operator use the font declared by the installed
-\texttt{stmaryrd} package.
+Change \texttt{compact} to \texttt{full} in the package options.
+The operator name changes from \texttt{dist} to \texttt{distance}.
 
 \renewcommand{\packagehalf}[1]{\frac{#1}{3}}
 This body definition overrides the package definition for the formulas below:
@@ -88,12 +142,30 @@ Plain \TeX{} definitions can also be edited here: $\bodyparen{x+1}$.
 An abstract is editable native text, including formulas such as $E=mc^2$.
 \end{abstract}
 \begingroup\color{exampleblue}This color is local to the explicit group.\endgroup
-This text uses the surrounding color. The \verb|\Square| symbol is \Square.
+This sentence uses the surrounding color.
+\textcolor{accent}{The accent combines blue with sea green.}
+\textcolor{accent!80!black}{Adding black gives a darker shade.}
+\IfPackageLoadedTF{wasysym}{The square symbol is \Square.}{The symbol requires the wasysym package.}
+
+\newboolean{showunits}
+\setboolean{showunits}{true}
+The length is $12\ifthenelse{\boolean{showunits}}{\,\mathrm{cm}}{}$.
+\newtoggle{showconversion}
+\toggletrue{showconversion}
+\iftoggle{showconversion}{This equals $120\,\mathrm{mm}$.}{}
 
 \ifcsname myparen\endcsname
 The earlier command is defined.
 \else
-The command is undefined.
+The fallback applies.
 \fi
 \if aa The character tokens match.\else They differ.\fi
+
+\section{Captured counter values}
+\newcounter{revision}
+\setcounter{revision}{3}
+\edef\firstrevision{\therevision}
+\stepcounter{revision}
+\verb|\edef| saves the value of a counter when the command is defined.
+The first revision is \firstrevision{}, and the current revision is \therevision{}.
 \end{document}

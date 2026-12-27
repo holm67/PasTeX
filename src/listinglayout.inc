@@ -1,17 +1,18 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 function TParagraphDraft.VerbatimBox(Node:TMathNode; Size:Integer):TDraftBox;
-var Field,Symbol:TMathNode; Saved,CodeStyle:TTeXTextStyle; FontName,StyleCode,C,Columns,ColumnAlign,Frame:string;
+var Field,Symbol:TMathNode; Saved,CodeStyle:TTeXTextStyle; FontName,NumberStyle,C,Columns,ColumnAlign,Frame:string;
     FontStyle:TFontStyles; Options:TStringList; Tokens:TListingTokens;
+    TokenStyles:array[TListingKind] of string; Kind,LastKind:TListingKind;
     OldHeight,P,First,X,Y,LineHeight,LineBaseline,Count,TokenIndex,LineNumber,LeftPadding,TabSize,Step,NumberSep,NumberWidth,ContentWidth,I,LineCount:Integer;
-    Piece,Cell:TDraftBox; BaseColor,OldColor:TColor; NumberPending,Listing,FixedColumns:Boolean;
-    Em,Points,CellWidth:Double; CustomFrame:Boolean;
+    Piece,Cell:TDraftBox; BaseColor,OldColor:TColor; NumberPending,Listing,FixedColumns,BreakLines,ShowNumbers,NeedStyle:Boolean;
+    Em,Points:Double; CellWidth,RunLimit:Integer; CustomFrame:Boolean;
   procedure TokenStyle(const Source:string);
   var Q:Integer; Cmd:string;
   begin
     ApplyTextStyle(FTextStyle,Source,Directory); Q:=1;
     while Q<=Length(Source) do begin
       if Source[Q]<>'\' then begin Inc(Q); Continue; end;
-      Cmd:=ReadTeXCommand(Source,Q); if Cmd='color' then FDefaultColor:=NamedColor(ReadTeXGroup(Source,Q,'{','}'));
+      Cmd:=ReadTeXCommand(Source,Q); if Cmd='color' then FDefaultColor:=DocumentColor(ReadTeXGroup(Source,Q,'{','}'),'',HeadingContext);
     end;
     FDefaultFont:='Latin Modern Roman';
     if FTextStyle.Family=FTextStyle.Mono then FDefaultFont:='Latin Modern Mono'
@@ -37,6 +38,46 @@ var Field,Symbol:TMathNode; Saved,CodeStyle:TTeXTextStyle; FontName,StyleCode,C,
     try Symbol.ID:=Field.ID; Result:=TextSymbolBox(Symbol,Size); finally Symbol.Free; end;
     Result.FirstChar:=First; Result.CharCount:=1; SetLength(Result.Stops,2); Result.Stops[1]:=Result.W;
   end;
+  function ColumnOffset(Width:Integer):Integer;
+  begin
+    if ColumnAlign='r' then Result:=CellWidth-Width
+    else if ColumnAlign='l' then Result:=0 else Result:=(CellWidth-Width) div 2;
+  end;
+  function TextPiece:TDraftBox;
+  const Letters=['A'..'Z','a'..'z','0'..'9'];
+  var Limit,J,Delta:Integer;
+  begin
+    { One shaped run can serve the whole identifier, including all caret stops.
+      Keep special characters and ligatures on the literal character path. }
+    Count:=1;
+    if (P>=RunLimit) and ((Field.Text[P] in Letters) or (FixedColumns and (Field.Text[P]=' '))) and
+      (FixedColumns or (not BreakLines and (FTextStyle.Family=FTextStyle.Mono))) then begin
+      Limit:=Min(Length(Field.Text)+1,P+256);
+      if TokenIndex<Length(Tokens) then Limit:=Min(Limit,Tokens[TokenIndex].Finish);
+      if BreakLines then Limit:=Min(Limit,P+Max(1,(FMathWidth-4-X) div CellWidth));
+      if Field.Text[P]=' ' then
+        while (P+Count<Limit) and (Field.Text[P+Count]=' ') do Inc(Count)
+      else while (P+Count<Limit) and (Field.Text[P+Count] in Letters) do Inc(Count);
+      if Count>1 then begin
+        C:=Copy(Field.Text,P,Count); Result:=Leaf(C,Field.ID,Size,First);
+        if Result.TextRun.Valid and (Length(Result.TextRun.Glyphs)=Count) and
+          (Length(Result.Stops)=Count+1) and (Result.TextEm>0) then begin
+          if FixedColumns then begin
+            for J:=0 to Count-1 do begin
+              Delta:=ColumnOffset(Round(Result.TextRun.Glyphs[J].Advance*Result.TextEm));
+              Result.TextRun.Glyphs[J].X:=(J*CellWidth+Delta)/Result.TextEm;
+              Result.Stops[J+1]:=(J+1)*CellWidth;
+            end;
+            Result.W:=Count*CellWidth; Result.TextRun.Width:=Result.W/Result.TextEm;
+          end;
+          Exit;
+        end;
+        Result.Free; RunLimit:=P+Count; Count:=1;
+      end;
+    end;
+    C:=Copy(Field.Text,P,Max(1,UTF8CodepointSize(PChar(Field.Text)+P-1)));
+    Result:=CharacterBox;
+  end;
   procedure Line(X1,Y1,X2,Y2:Integer);
   var N:Integer;
   begin
@@ -57,67 +98,75 @@ begin
     end else begin
       FTextStyle.Family:=FTextStyle.Mono; FTextStyle.Series:='m'; FTextStyle.Shape:='n'; TokenStyle('');
     end;
-    BaseColor:=FDefaultColor; CodeStyle:=FTextStyle; Em:=MeasureEm(FMathBaseSize)*CodeStyle.Points/MathFontPoints(0);
-    Points:=MeasureEm(FMathBaseSize)/MathFontPoints(0); Step:=Max(1,StrToIntDef(Options.Values['stepnumber'],1));
+    BaseColor:=FDefaultColor; CodeStyle:=FTextStyle; Em:=FPointPixels*CodeStyle.Points;
+    Points:=FPointPixels; Step:=Max(1,StrToIntDef(Options.Values['stepnumber'],1));
     Columns:=Options.Values['columns']; P:=1; ColumnAlign:=ReadTeXGroup(Columns,P,'[',']'); Columns:=Copy(Columns,P,MaxInt);
     FixedColumns:=Listing and (Columns='fixed'); C:=Options.Values['basewidth']; P:=Pos(',',C); if P>0 then C:=Copy(C,1,P-1);
     CellWidth:=Max(1,DraftDimension(C,Em,FMathWidth,Round(Em*0.6),Points));
-    NumberSep:=Dimension('numbersep','10pt'); NumberWidth:=0;
-    if (Options.Values['numbers']='left') or (Options.Values['numbers']='right') then begin
-      TokenStyle(Options.Values['numberstyle']);
-      LineCount:=1; for I:=1 to Length(Field.Text) do if Field.Text[I]=#10 then Inc(LineCount);
-      Piece:=Leaf(IntToStr(LineNumber+LineCount),-1,Size,0); NumberWidth:=Piece.W; Piece.Free;
+    TabSize:=EnsureRange(StrToIntDef(Options.Values['tabsize'],8),1,32);
+    BreakLines:=Options.Values['breaklines']='true';
+    TokenStyles[lkPlain]:=Options.Values['identifierstyle']; TokenStyles[lkKeyword]:=Options.Values['keywordstyle'];
+    TokenStyles[lkComment]:=Options.Values['commentstyle']; TokenStyles[lkString]:=Options.Values['stringstyle'];
+    NumberSep:=Dimension('numbersep','10pt'); NumberWidth:=0; NumberStyle:=Options.Values['numberstyle'];
+    ShowNumbers:=(Options.Values['numbers']='left') or (Options.Values['numbers']='right');
+    if ShowNumbers then begin
+      TokenStyle(NumberStyle); LineCount:=0;
+      for I:=2 to Length(Field.Text)-1 do if (Field.Text[I]=#10) and ((I<>2) or (Field.Text[1]<>#13)) then Inc(LineCount);
+      Piece:=Leaf(IntToStr(Int64(LineNumber)+LineCount),-1,Size,0); NumberWidth:=Piece.W; Piece.Free;
       if Options.Values['numbers']='left' then LeftPadding:=NumberWidth+NumberSep;
-      FTextStyle:=CodeStyle; FDefaultColor:=BaseColor;
+      FTextStyle:=CodeStyle; FDefaultColor:=BaseColor; TokenStyle('');
     end;
     LineHeight:=Max(1,Round(CodeStyle.Baseline*CodeStyle.Spread*Points)); if LineHeight<2 then LineHeight:=Max(1,Round(Em*1.2));
     Piece:=Leaf('M',-1,Size,0); LineBaseline:=Piece.Baseline; Piece.Free;
-    P:=1; First:=0; X:=LeftPadding; Y:=0; ContentWidth:=0;
+    P:=1; First:=0; X:=LeftPadding; Y:=0; ContentWidth:=0; NeedStyle:=True; LastKind:=lkPlain; RunLimit:=1;
     while P<=Length(Field.Text) do begin
-      FTextStyle:=CodeStyle; FDefaultColor:=BaseColor;
-      while (TokenIndex<High(Tokens)) and (P>=Tokens[TokenIndex].Finish) do Inc(TokenIndex);
-      StyleCode:=Options.Values['identifierstyle'];
-      if TokenIndex<Length(Tokens) then case Tokens[TokenIndex].Kind of
-        lkKeyword:StyleCode:=Options.Values['keywordstyle'];
-        lkComment:StyleCode:=Options.Values['commentstyle'];
-        lkString:StyleCode:=Options.Values['stringstyle'];
-      end;
-      TokenStyle(StyleCode); C:=UTF8Copy(Copy(Field.Text,P,4),1,1); Count:=1;
-      if (C=#13) and (Copy(Field.Text,P+1,1)=#10) then begin C:=#13#10; Count:=2; end;
-      if (C=#10) or (Copy(C,1,1)=#13) then begin
+      if Field.Text[P] in [#10,#13] then begin
+        Count:=1;
+        if (Field.Text[P]=#13) and (P<Length(Field.Text)) and (Field.Text[P+1]=#10) then Inc(Count);
         Piece:=Leaf('',Field.ID,Size,First); Piece.CharCount:=Count; SetLength(Piece.Stops,Count+1);
         Piece.X:=X; Piece.Y:=Y; Result.Children.Add(Piece);
-        if (P>1) and (P+Length(C)<=Length(Field.Text)) then begin Inc(Y,LineHeight); X:=LeftPadding; Inc(LineNumber); NumberPending:=True; end;
+        if (P>1) and (P+Count<=Length(Field.Text)) then begin Inc(Y,LineHeight); X:=LeftPadding; Inc(LineNumber); NumberPending:=True; end;
+        Inc(P,Count);
       end else begin
         if NumberPending then begin
-          if ((Options.Values['numbers']='left') or (Options.Values['numbers']='right')) and ((LineNumber mod Step)=0) then begin
-            FTextStyle:=CodeStyle; FDefaultColor:=BaseColor; TokenStyle(Options.Values['numberstyle']);
+          if ShowNumbers and ((LineNumber mod Step)=0) then begin
+            FTextStyle:=CodeStyle; FDefaultColor:=BaseColor; TokenStyle(NumberStyle);
             Piece:=Leaf(IntToStr(LineNumber),-1,Size,0); Piece.Y:=Y+LineBaseline-Piece.Baseline;
             if LeftPadding>0 then Piece.X:=LeftPadding-NumberSep-Piece.W else Piece.X:=Max(40,FMathWidth)+NumberSep;
-            Result.Children.Add(Piece); FTextStyle:=CodeStyle; FDefaultColor:=BaseColor; TokenStyle(StyleCode);
+            Result.Children.Add(Piece); NeedStyle:=True;
           end;
           NumberPending:=False;
         end;
-        Piece:=CharacterBox;
-        if FixedColumns and (C<>#9) then begin
+        while (TokenIndex<High(Tokens)) and (P>=Tokens[TokenIndex].Finish) do Inc(TokenIndex);
+        Kind:=lkPlain; if TokenIndex<Length(Tokens) then Kind:=Tokens[TokenIndex].Kind;
+        if NeedStyle or (Kind<>LastKind) then begin
+          FTextStyle:=CodeStyle; FDefaultColor:=BaseColor; TokenStyle(TokenStyles[Kind]);
+          LastKind:=Kind; NeedStyle:=False;
+        end;
+        Piece:=TextPiece;
+        if FixedColumns and (C=' ') then begin
+          Piece.W:=CellWidth; SetLength(Piece.Stops,2); Piece.Stops[1]:=CellWidth;
+        end else if FixedColumns and (Count=1) and (C<>#9) then begin
           Cell:=TDraftBox.Create; Cell.ID:=Field.ID; Cell.FirstChar:=First; Cell.CharCount:=1;
-          Cell.W:=Round((First+1)*CellWidth)-Round(First*CellWidth); Cell.H:=Piece.H; Cell.Baseline:=Piece.Baseline;
+          Cell.W:=CellWidth; Cell.H:=Piece.H; Cell.Baseline:=Piece.Baseline;
           SetLength(Cell.Stops,2); Cell.Stops[1]:=Cell.W; Piece.ID:=-1;
-          if ColumnAlign='r' then Piece.X:=Cell.W-Piece.W
-          else if ColumnAlign<>'l' then Piece.X:=(Cell.W-Piece.W) div 2;
+          Piece.X:=ColumnOffset(Piece.W);
           Cell.Children.Add(Piece); Piece:=Cell;
         end;
         if C=#9 then begin
-          TabSize:=EnsureRange(StrToIntDef(Options.Values['tabsize'],8),1,32); Piece.Text:='';
-          Piece.W:=(TabSize-((X-LeftPadding) div Max(1,Round(CellWidth))) mod TabSize)*Round(CellWidth);
+          Piece.Text:=''; Piece.W:=(TabSize-((X-LeftPadding) div CellWidth) mod TabSize)*CellWidth;
           Piece.CharCount:=1; SetLength(Piece.Stops,2); Piece.Stops[1]:=Piece.W;
         end;
-        if (Options.Values['breaklines']='true') and (X+Piece.W>FMathWidth-4) and (X>LeftPadding) then begin Inc(Y,LineHeight); X:=LeftPadding; end;
+        if BreakLines and (X+Piece.W>FMathWidth-4) and (X>LeftPadding) then begin
+          Inc(Y,LineHeight); X:=LeftPadding;
+          if C=#9 then begin Piece.W:=TabSize*CellWidth; Piece.Stops[1]:=Piece.W; end;
+        end;
         Piece.X:=X; Piece.Y:=Y+LineBaseline-Piece.Baseline;
         if (C=' ') and (Node.Text='verbatim*') then Piece.Shape:=18;
         Result.Children.Add(Piece); Inc(X,Piece.W); ContentWidth:=Max(ContentWidth,X);
+        Inc(P,Length(C));
       end;
-      Inc(First,Count); Inc(P,Length(C));
+      Inc(First,Count);
     end;
     Piece:=Leaf('',Field.ID,Size,First); Piece.X:=X; Piece.Y:=Y; Result.Children.Add(Piece);
     Result.W:=Max(12,ContentWidth); Result.H:=Y+Max(LineHeight,LineBaseline); Result.Baseline:=LineBaseline;

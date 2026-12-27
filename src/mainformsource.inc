@@ -2,7 +2,7 @@
 procedure TMainForm.SplitViewClick(Sender:TObject);
 var RestoreSubfiles:Boolean;
 begin
-  if DeferInput(@SplitViewClick,Sender) then Exit;
+  FinishInput;
   if PluginSourceActive then begin StatusText:='Split PDF view is available for TeX documents'; Exit; end;
   if FSplitView<>nil then begin FFullSource.SourceEditor.SetFocus; Exit; end;
   if FPagedView<>nil then RestoreContinuousWorkspace;
@@ -56,7 +56,7 @@ begin
   end;
   P.Y:=EnsureRange(FSplitLocateLine,1,Max(1,FFullSource.SourceEditor.Lines.Count));
   P.X:=EnsureRange(FSplitLocateColumn,1,Length(FFullSource.SourceEditor.Lines[P.Y-1])+1);
-  Offset:=Length(FFullSource.SourceEditor.TextBetweenPoints[Point(1,1),P]);
+  Offset:=FFullSource.SourceOffset(EditorPointOffset(FFullSource.SourceEditor,P));
   FFullSource.SetSelection(Offset,Offset); FFullSource.RevealOffset(Offset); FFullSource.SourceEditor.SetFocus;
   UpdateStatusBar;
 end;
@@ -70,60 +70,61 @@ begin
   Prefix:=Document.Preamble;
   if (Source=Editor) and (ActiveBlock>=0) then Prefix:=Copy(Document.Source,1,Document.SourceOffset(ActiveBlock,0));
 end;
+procedure TMainForm.ReadDocumentSelection(out Anchor,Focus:Integer; Ranges:PSourceRanges);
+var A,AO,B,BO,I:Integer;
+begin
+  if Ranges<>nil then Ranges^:=nil;
+  if FPagedView<>nil then begin
+    FPagedView.GetSourceSelection(Anchor,Focus);
+    if Ranges<>nil then Ranges^:=FPagedView.SelectedSourceRanges;
+  end else if FPreambleEditing and (PreambleEditor<>nil) then begin
+    PreambleEditor.GetSourceSelection(Anchor,Focus);
+    Anchor:=FPreambleFields.SourceOffset(Anchor); Focus:=FPreambleFields.SourceOffset(Focus);
+  end else if ActiveBlock<0 then begin Anchor:=0; Focus:=0; end
+  else if DocumentSelectionBounds(A,AO,B,BO) and (A<>B) then begin
+    Anchor:=Document.SourceOffset(A,AO); Focus:=Document.SourceOffset(B,BO);
+    if FSelectionStartBlock>FSelectionEndBlock then begin A:=Anchor; Anchor:=Focus; Focus:=A; end;
+  end else begin
+    if Editor.Visible then ReadEditorSelection(Editor,Anchor,Focus)
+    else FormulaEditor.GetSourceSelection(Anchor,Focus);
+    Anchor:=Document.SourceOffset(ActiveBlock,Anchor); Focus:=Document.SourceOffset(ActiveBlock,Focus);
+    if (Ranges<>nil) and FormulaBox.Visible and FormulaEditor.SelectingTableCells then begin
+      Ranges^:=FormulaEditor.SelectedSourceRanges;
+      for I:=0 to High(Ranges^) do with Ranges^[I] do begin
+        Start:=Document.SourceOffset(ActiveBlock,Start); Finish:=Document.SourceOffset(ActiveBlock,Finish);
+      end;
+    end;
+  end;
+end;
 procedure TMainForm.SyncFullSource(Force:Boolean);
-var Anchor,Focus,A,AO,B,BO,I:Integer; Ranges:TSourceRanges;
+var Anchor,Focus:Integer; Ranges:TSourceRanges;
 begin
   if (FFullSource=nil) or FSyncingFullSource or FLoading then Exit;
   if FSplitView<>nil then Exit;
   if PluginSourceActive then begin FFullSource.Hide; Exit; end;
   if not Force and not FFullSource.Visible then Exit;
-  A:=ActiveBlock; B:=ActiveBlock;
   if not Force and FFullSource.SourceEditor.Focused and not FPreambleEditing then begin
     FFullSource.Selection(Anchor,Focus);
     if (Min(Anchor,Focus)<Length(Document.Preamble)) or
-       (Max(Anchor,Focus)>Length(Document.Source)-Length(Document.Ending)) then Exit;
+       (Max(Anchor,Focus)>Document.BodyEnd) then Exit;
   end;
   FSyncingFullSource:=True;
   try
-    if FPagedView<>nil then begin
-      FPagedView.GetSourceSelection(Anchor,Focus); FFullSource.LoadSource(Document.Source,Anchor,Focus);
-      Ranges:=FPagedView.SelectedSourceRanges;
-      if Length(Ranges)>0 then FFullSource.SetSelectedRanges(Ranges,Anchor,Focus);
-      Exit;
-    end;
-    if FPreambleEditing and (PreambleEditor<>nil) then begin
-      PreambleEditor.GetSourceSelection(Anchor,Focus);
-      FFullSource.LoadSource(Document.Source,FPreambleFields.SourceOffset(Anchor),FPreambleFields.SourceOffset(Focus)); Exit;
-    end;
-    if ActiveBlock<0 then begin FFullSource.LoadSource(Document.Source,0,0); Exit; end;
-    if DocumentSelectionBounds(A,AO,B,BO) and (A<>B) then begin
-      Anchor:=Document.SourceOffset(A,AO); Focus:=Document.SourceOffset(B,BO);
-      if FSelectionStartBlock>FSelectionEndBlock then begin A:=Anchor; Anchor:=Focus; Focus:=A; end;
-    end else begin
-      if Editor.Visible then begin
-        Focus:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.LogicalCaretXY]);
-        Anchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockBegin]);
-        if Anchor=Focus then Anchor:=Length(Editor.TextBetweenPoints[Point(1,1),Editor.BlockEnd]);
-      end else FormulaEditor.GetSourceSelection(Anchor,Focus);
-      Anchor:=Document.SourceOffset(ActiveBlock,Anchor); Focus:=Document.SourceOffset(ActiveBlock,Focus);
-    end;
+    ReadDocumentSelection(Anchor,Focus,@Ranges);
     FFullSource.LoadSource(Document.Source,Anchor,Focus);
-    if FormulaBox.Visible and FormulaEditor.SelectingTableCells and not ((A<>B) and (FSelectionStartBlock>=0)) then begin
-      Ranges:=FormulaEditor.SelectedSourceRanges;
-      for I:=0 to High(Ranges) do begin Ranges[I].Start:=Document.SourceOffset(ActiveBlock,Ranges[I].Start); Ranges[I].Finish:=Document.SourceOffset(ActiveBlock,Ranges[I].Finish); end;
-      FFullSource.SetSelectedRanges(Ranges,Anchor,Focus);
-    end;
+    if Length(Ranges)>0 then FFullSource.SetSelectedRanges(Ranges,Anchor,Focus);
   finally FSyncingFullSource:=False; end;
 end;
 procedure TMainForm.FullSourceClick(Sender:TObject);
 begin
-  if DeferInput(@FullSourceClick,Sender) then Exit;
+  FinishInput;
   if FSplitView<>nil then begin FFullSource.SourceEditor.SetFocus; Exit; end;
   if CurrentVisualEditor<>nil then CurrentVisualEditor.FinishVisualSource;
   if PluginSourceActive then begin if Editor.CanFocus then Editor.SetFocus; Exit; end;
   WindowDeactivated(nil);
   if FFullSource=nil then begin
     FFullSource:=TFullSourceForm.Create(Self); FFullSource.OnSourceChange:=@FullSourceChanged;
+    FFullSource.OnReadSearch:=@ReadSearch;
     FFullSource.OnSelectionChange:=@FullSourceSelection; FFullSource.OnSaveRequest:=@SaveClick;
     FFullSource.OnLocateSource:=@LocateSourceFromPreview; FFullSource.OnLocatePreview:=@LocatePreviewFromSource;
     FFullSource.SourceEditor.OnMouseDown:=@SourceMouseDown;
@@ -146,7 +147,7 @@ begin
   else begin
     Y:=Scroll.VertScrollBar.Position+16;
     for I:=0 to High(Cards) do if Cards[I].DocumentTop+Cards[I].MeasuredHeight>Y then begin
-      Offset:=SelectionModelFor(I).HitOffset(0,Max(0,Y-Cards[I].DocumentTop-Cards[I].Image.Top));
+      Offset:=SelectionModelFor(I).HitOffset(0,Max(0,Y-Cards[I].DocumentTop));
       Offset:=Document.SourceOffset(I,Offset); Break;
     end;
   end;
@@ -163,7 +164,7 @@ begin
     FPreviewOnly:=False; SetPreambleExpanded(True); LayoutCards(nil); Y:=0;
   end else begin
     Document.LocateOffset(Offset,Index,LocalOffset); if Index<0 then Exit;
-    Y:=Cards[Index].DocumentTop+Cards[Index].Image.Top;
+    Y:=Cards[Index].DocumentTop;
     if (Index=ActiveBlock) and FormulaBox.Visible and (FormulaEditor.SourceCaret=LocalOffset) then
       Y:=Cards[Index].DocumentTop+FormulaBox.Top+FormulaEditor.Top+FormulaEditor.CaretPoint.Y
     else begin
@@ -174,64 +175,91 @@ begin
   end;
   SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,Y); BringToFront;
 end;
-procedure TMainForm.FullSourceChanged(Sender:TObject);
-var S,Header:string; Anchor,Focus,Index,Offset,SavedScroll,PrefixSize,Delta:Integer;
+procedure TMainForm.FullSourceChanged(Sender:TObject; const Edited:string);
+var Anchor,Focus:Integer;
 begin
-  if FSyncingFullSource or FLoading then Exit; S:=FFullSource.SourceEditor.Text;
-  if S=Document.Source then Exit;
+  if FSyncingFullSource or FLoading then Exit;
+  FFullSource.Selection(Anchor,Focus);
+  ApplyDocumentSource(Edited,Anchor,Focus);
+  FullSourceSelection(Sender);
+end;
+procedure TMainForm.ApplyDocumentSource(const Edited:string; var Anchor,Focus:Integer);
+var S,Before,Header:string; Index,Offset,SavedScroll,PrefixSize,Delta,ChangedIndex:Integer;
+    LocalEdit:Boolean;
+begin
+  Before:=Document.Source;
+  if Edited=Before then Exit;
   if FSplitView<>nil then begin
-    Document.ParseFile(S); Modified:=True; Inc(Revision); UpdateTitle;
+    Document.ParseFile(Edited); Modified:=True; Inc(Revision); UpdateTitle;
     FSplitView.Changed; UpdateStatusBar; Exit;
   end;
-  if FPagedView<>nil then begin
-    FSyncingFullSource:=True;
-    try
-      FFullSource.Selection(Anchor,Focus);
-      { Page view owns its edit history. Keep a separate snapshot only when
-        leaving it for a source fragment, so Undo restores the current body. }
-      if FPageHistoryStarted and not CompilableTeXDocument(S) then RecordVisualEdit;
+  FSyncingFullSource:=True; SavedScroll:=Scroll.VertScrollBar.Position;
+  try
+    if FPagedView<>nil then begin
+      S:=SynchronizeReferences(Before,Edited,Anchor,Focus);
+      if (FFullSource<>nil) and (S<>Edited) then FFullSource.LoadSource(S,Anchor,Focus);
       FPagedView.ReplaceSource(S,Anchor,Focus);
       if Document.PreambleOnly then begin
         ContinuousViewClick(nil); PreambleEditor.SetSourceSelection(Anchor,Focus);
       end;
-      Modified:=True; UpdateTitle;
-    finally FSyncingFullSource:=False; end;
-    Exit;
-  end;
-  FSyncingFullSource:=True; SavedScroll:=Scroll.VertScrollBar.Position;
-  try
-    FFullSource.Selection(Anchor,Focus); RecordVisualEdit; FReblockQueued:=False;
-    S:=SynchronizeReferences(Document.Source,S,Anchor,Focus);
-    FFullSource.LoadSource(S,Anchor,Focus);
-    Document.ParseFile(S); PrefixSize:=Length(Document.Preamble);
-    Header:=SyncDocumentPackages(S);
-    Delta:=Length(Header)-PrefixSize; Document.Preamble:=Header;
-    if Anchor>=PrefixSize then Inc(Anchor,Delta); if Focus>=PrefixSize then Inc(Focus,Delta);
-    FFullSource.LoadSource(Document.Source,Anchor,Focus); Document.LocateOffset(Focus,Index,Offset);
-    BuildCards;
+      Modified:=True; UpdateTitle; Exit;
+    end;
+    RecordVisualEdit; FReblockQueued:=False;
+    if Document.EditWord(ActiveBlock,Before,Edited) then begin
+      S:=Edited; ChangedIndex:=ActiveBlock;
+    end else begin
+      S:=SynchronizeReferences(Before,Edited,Anchor,Focus);
+      ChangedIndex:=Document.ParseFile(S);
+    end;
+    PrefixSize:=Length(Document.Preamble);
+    Header:=SyncDocumentPackages;
+    if Header<>Document.Preamble then begin
+      Delta:=Length(Header)-PrefixSize; Document.Preamble:=Header;
+      if Anchor>=PrefixSize then Inc(Anchor,Delta); if Focus>=PrefixSize then Inc(Focus,Delta);
+      S:=Document.Source; ChangedIndex:=-1;
+    end;
+    if (FFullSource<>nil) and (S<>Edited) then FFullSource.LoadSource(S,Anchor,Focus);
+    Document.LocateOffset(Focus,Index,Offset);
+    LocalEdit:=(ChangedIndex>=0) and (ChangedIndex=ActiveBlock) and (ChangedIndex=Index)
+      and not FPreambleEditing and (Editor.Visible or FormulaBox.Visible);
+    if LocalEdit then begin
+      FLoading:=True;
+      try
+        FreeAndNil(FSourceParagraph);
+        if Editor.Visible then LoadEditorText(Editor,Document.Blocks[Index])
+        else FormulaEditor.LoadParagraph(Document.Blocks[Index],nil);
+      finally FLoading:=False; end;
+    end else BuildCards;
     if Document.PreambleOnly then begin
       FPreambleEditing:=True; PreambleEditor.SetSourceSelection(Anchor,Focus);
-    end else begin
-      EditBlock(Index); FormulaEditor.SetSourceCaret(Offset);
-      if Editor.Visible then Editor.LogicalCaretXY:=BytePoint(Document.Blocks[Index],Offset);
+    end else if not LocalEdit then begin
+      EditBlock(Index);
+      if Editor.Visible then Editor.LogicalCaretXY:=SourceBytePoint(Document.Blocks[Index],Offset)
+      else FormulaEditor.SetSourceCaret(Offset);
     end;
-    Modified:=True; UpdateTitle; QueuePreview;
+    Modified:=True; UpdateTitle; QueuePreview(LocalEdit);
     SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedScroll);
   finally FSyncingFullSource:=False; end;
-  FullSourceSelection(Sender);
 end;
 procedure TMainForm.FullSourceSelection(Sender:TObject);
-var Anchor,Focus,A,AO,B,BO,I,SavedScroll:Integer; Ranges:TSourceRanges;
+var Anchor,Focus:Integer;
 begin
   if FSyncingFullSource or FLoading or (FFullSource=nil) then Exit;
   if FSplitView<>nil then begin UpdateStatusBar; Exit; end;
+  FFullSource.Selection(Anchor,Focus);
+  SelectDocumentRange(Anchor,Focus,True);
+end;
+procedure TMainForm.SelectDocumentRange(Anchor,Focus:Integer; FromSource:Boolean);
+var A,AO,B,BO,I,SavedScroll:Integer; Ranges:TSourceRanges;
+begin
   FSyncingFullSource:=True; SavedScroll:=Scroll.VertScrollBar.Position;
   try
-    FFullSource.Selection(Anchor,Focus);
     if FPagedView<>nil then begin
       if (Min(Anchor,Focus)>=Length(Document.Preamble)) and
-         (Max(Anchor,Focus)<=Length(Document.Source)-Length(Document.Ending)) then begin
+         (Max(Anchor,Focus)<=Document.BodyEnd) then begin
+        if not FromSource then FPagedView.RevealOffset(Focus);
         FPagedView.SetSourceSelection(Anchor,Focus);
+        if not FromSource then Exit;
         FPagedView.GetSourceSelection(Anchor,Focus); Ranges:=FPagedView.SelectedSourceRanges;
         if Length(Ranges)>0 then FFullSource.SetSelectedRanges(Ranges,Anchor,Focus)
         else FFullSource.SetSelection(Anchor,Focus);
@@ -247,28 +275,38 @@ begin
       ClearDocumentSelection; Exit;
     end;
     if (Min(Anchor,Focus)<Length(Document.Preamble)) or
-       (Max(Anchor,Focus)>Length(Document.Source)-Length(Document.Ending)) then begin
+       (Max(Anchor,Focus)>Document.BodyEnd) then begin
       ClearDocumentSelection;
       Exit;
     end;
+    FPreambleEditing:=False;
     Document.LocateOffset(Anchor,A,AO); Document.LocateOffset(Focus,B,BO);
-    if ActiveBlock<>B then EditBlock(B);
+    if ActiveBlock<>B then begin
+      EditBlock(B);
+      { Leaving a temporary empty paragraph can change the block numbers. }
+      Document.LocateOffset(Anchor,A,AO); Document.LocateOffset(Focus,B,BO);
+    end;
+    if (A<0) or (B<0) or (B<>ActiveBlock) then Exit;
     FSelectionStartBlock:=A; FSelectionStartOffset:=AO; FSelectionEndBlock:=B; FSelectionEndOffset:=BO;
     if A=B then begin
-      for I:=0 to High(Cards) do Cards[I].Image.SetSelection(nil);
-      FormulaEditor.SetSourceSelection(AO,BO);
-      FormulaEditor.GetSourceSelection(AO,BO);
-      FSelectionStartOffset:=AO; FSelectionEndOffset:=BO;
-      if FormulaBox.Visible then begin
+      ResetSelectionMarks;
+      if Editor.Visible then SetEditorSelection(Editor,Document.Blocks[B],AO,BO)
+      else if FormulaBox.Visible then begin
+        FormulaEditor.SetSourceSelection(AO,BO);
+        FormulaEditor.GetSourceSelection(AO,BO);
+        FSelectionStartOffset:=AO; FSelectionEndOffset:=BO;
+        if not FromSource then Exit;
         if FormulaEditor.SelectingTableCells then begin
           Ranges:=FormulaEditor.SelectedSourceRanges;
           for I:=0 to High(Ranges) do begin Ranges[I].Start:=Document.SourceOffset(A,Ranges[I].Start); Ranges[I].Finish:=Document.SourceOffset(B,Ranges[I].Finish); end;
           FFullSource.SetSelectedRanges(Ranges,Document.SourceOffset(A,AO),Document.SourceOffset(B,BO));
-        end else FFullSource.SetSelection(Document.SourceOffset(A,AO),Document.SourceOffset(B,BO));
+        end else begin
+          AO:=Document.SourceOffset(A,AO); BO:=Document.SourceOffset(B,BO);
+          if (AO<>Anchor) or (BO<>Focus) then FFullSource.SetSelection(AO,BO);
+        end;
       end;
-      if Editor.Visible then begin Editor.BlockBegin:=BytePoint(Document.Blocks[B],AO); Editor.BlockEnd:=BytePoint(Document.Blocks[B],BO); Editor.LogicalCaretXY:=BytePoint(Document.Blocks[B],BO); end;
     end else UpdateDocumentSelection;
-    SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedScroll);
+    if FromSource then SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedScroll);
   finally FSyncingFullSource:=False; end;
 end;
 procedure TMainForm.StatusZoomClick(Sender:TObject);

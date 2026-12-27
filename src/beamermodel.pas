@@ -32,7 +32,7 @@ function BeamerArgumentCount(const Name:string):Integer;
 function BeamerEnvironment(const Name:string):Boolean;
 function BeamerTheoremStyle(const Name:string):string;
 implementation
-uses Classes, SysUtils, Math, TeXMacros;
+uses TeXDimensions, Classes, SysUtils, Math, TeXMacros;
 function BeamerArgumentCount(const Name:string):Integer;
 begin
   Result:=-1;
@@ -68,7 +68,7 @@ begin
   else if Name='proof' then Result:='proof';
 end;
 function BeamerSettings(const Source:string):TBeamerSettings;
-var P,Q,I,N,D:Integer; Cmd,Name,Options,Item,Value:string; Items:TStringList; V:Double;
+var P,I,N,D:Integer; Cmd,Name,Options,Item,Value:string; Items:TStringList; V:Double;
   procedure Aspect(const Value:string);
   begin
     case Value of
@@ -90,18 +90,9 @@ var P,Q,I,N,D:Integer; Cmd,Name,Options,Item,Value:string; Items:TStringList; V:
     Result.PaperWidth:=V*72.27/2.54; Result.PaperHeight:=Result.PaperHeight*72.27/2.54;
   end;
   function LengthValue(const Text:string; Default,Em:Double):Double;
-  var P:Integer; F:TFormatSettings; Number:Double; UnitName:string;
   begin
-    Result:=Default; P:=1;
-    while (P<=Length(Text)) and (Text[P] in ['0'..'9','.','+','-']) do Inc(P);
-    F:=DefaultFormatSettings; F.DecimalSeparator:='.';
-    if not TryStrToFloat(Copy(Text,1,P-1),Number,F) then Exit;
-    UnitName:=Trim(Copy(Text,P,MaxInt));
-    case UnitName of
-      'pt':Result:=Number; 'mm':Result:=Number*72.27/25.4; 'cm':Result:=Number*72.27/2.54;
-      'in':Result:=Number*72.27; 'em':Result:=Number*Em; 'bp':Result:=Number*72.27/72;
-    end;
-    if IsNan(Result) or IsInfinite(Result) or (Result<0) then Result:=Default;
+    Result:=TeXLength(Text,FontLengths(Em),Default);
+    if Result<0 then Result:=Default;
   end;
 begin
   Result:=Default(TBeamerSettings); Result.FontPoints:=11; Result.Mode:='beamer'; Result.Theme:='default';
@@ -112,11 +103,7 @@ begin
   P:=1; Items:=TStringList.Create;
   try
     Items.StrictDelimiter:=True; Items.Delimiter:=',';
-    while P<=Length(Source) do begin
-      SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-      Cmd:=ReadTeXCommand(Source,P);
+    while NextTeXCommand(Source,P,Cmd) do begin
       if Cmd='documentclass' then begin
         Options:=ReadTeXGroup(Source,P,'[',']'); Name:=ReadTeXGroup(Source,P,'{','}');
         Result.Enabled:=(Name='beamer') or (Name='ctexbeamer');
@@ -254,11 +241,7 @@ begin
   end else begin
     HeaderArgument(Frame.TitleFirst,Frame.TitleAfter); HeaderArgument(Frame.SubtitleFirst,Frame.SubtitleAfter);
     Frame.BodyFirst:=P; Depth:=1;
-    while P<=Length(Source) do begin
-      SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-      Start:=P; Cmd:=ReadTeXCommand(Source,P);
+    while NextTeXCommand(Source,P,Cmd,@Start) do begin
       if (Cmd<>'begin') and (Cmd<>'end') then Continue;
       Name:=ReadTeXGroup(Source,P,'{','}'); if Name<>'frame' then Continue;
       if Cmd='begin' then Inc(Depth) else Dec(Depth);
@@ -272,12 +255,8 @@ function BeamerFrameBlock(const Source:string):Boolean;
 var P,Q:Integer; Frame:TBeamerFrame; Command:string;
 begin
   P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-    if ReadBeamerFrame(Source,P,Frame) then Exit(True);
-    Command:=ReadTeXCommand(Source,P); if Command='maketitle' then Exit(True);
+  while NextTeXCommand(Source,P,Command,@Q) do begin
+    if (Command='maketitle') or (((Command='frame') or (Command='begin')) and ReadBeamerFrame(Source,Q,Frame)) then Exit(True);
   end;
   Result:=False;
 end;

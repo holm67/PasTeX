@@ -4,6 +4,13 @@ unit TeXBibliography;
 interface
 uses Classes;
 type
+  TBibSettings=record
+    Backend,Style,Citation,Sorting:string;
+  end;
+  TBibDirective=record
+    Name,Value:string;
+    First,After:Integer;
+  end;
   TCitationSource=record
     Command,Keys,PreNote,PostNote:string;
     Starred:Boolean;
@@ -16,6 +23,11 @@ function HasPageReferences(const Source:string):Boolean;
 function ReferenceTitle(const Source:string):string;
 function ReadCitation(const Source:string; out Citation:TCitationSource):Boolean;
 function CitationSource(const Citation:TCitationSource):string;
+function NextBibEntry(const Source:string; var P:Integer; out Kind,Key,Body:string):Boolean;
+function BibSettings(const Options:string):TBibSettings;
+function NextBibDirective(const Source:string; var P:Integer; out Item:TBibDirective):Boolean;
+procedure AddBibFiles(const Resource:TBibDirective; Files:TStrings);
+function ReadBibResources(const Source,Command,Directory:string; var P:Integer; Files:TStrings):Boolean;
 procedure BibliographyKeys(const Source,Directory:string; Dest:TStrings);
 implementation
 uses SysUtils, TeXMacros;
@@ -38,14 +50,11 @@ end;
 function IsPageReference(const Command:string):Boolean;
 begin Result:=(Command='pageref') or (Command='cpageref') or (Command='Cpageref'); end;
 function HasPageReferences(const Source:string):Boolean;
-var P,Q:Integer;
+var P:Integer; Command:string;
 begin
   Result:=False; if Pos('pageref',Source)=0 then Exit; P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    Q:=P; if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-    if IsPageReference(ReadTeXCommand(Source,P)) then Exit(True);
+  while NextTeXCommand(Source,P,Command) do begin
+    if IsPageReference(Command) then Exit(True);
   end;
 end;
 function ReferenceTitle(const Source:string):string;
@@ -86,70 +95,134 @@ begin
   else if (Citation.OptionalCount=1) or (Citation.PostNote<>'') then Result:=Result+'['+Citation.PostNote+']';
   Result:=Result+'{'+Citation.Keys+'}';
 end;
-procedure BibliographyKeys(const Source,Directory:string; Dest:TStrings);
-var P:Integer; Cmd,Names,Path,Name:string; Files,Text:TStringList; Seen:TStringList;
-  procedure AddKey(const Key:string);
-  var I:Integer; Value:string;
-  begin
-    Value:=Trim(Key); if Value='' then Exit;
-    for I:=0 to Dest.Count-1 do if Dest[I]=Value then Exit;
-    Dest.Add(Value);
-  end;
-  procedure ReadDatabase(const Text:string);
-  var I,A,Depth:Integer; Kind,Key:string; Closing:Char; Quoted:Boolean;
-  begin
-    I:=1;
-    while I<=Length(Text) do begin
-      if Text[I]='%' then begin while (I<=Length(Text)) and (Text[I]<>#10) do Inc(I); Continue; end;
-      if Text[I]<>'@' then begin Inc(I); Continue; end;
-      Inc(I); A:=I; while (I<=Length(Text)) and (Text[I] in ['a'..'z','A'..'Z']) do Inc(I);
-      Kind:=LowerCase(Copy(Text,A,I-A)); SkipTeXSpace(Text,I);
-      if (I>Length(Text)) or not (Text[I] in ['{','(']) then Continue;
-      Closing:='}'; if Text[I]='(' then Closing:=')'; Inc(I); A:=I;
-      while (I<=Length(Text)) and not (Text[I] in [',',Closing,#10,#13]) do Inc(I);
-      Key:=Copy(Text,A,I-A);
-      if (I<=Length(Text)) and (Text[I]=',') and (Kind<>'comment') and (Kind<>'string') and (Kind<>'preamble') then AddKey(Key);
-      { Skip the complete entry, so an @ in a title cannot become a key. }
-      Depth:=0; Quoted:=False;
-      while I<=Length(Text) do begin
-        if Text[I]='\' then begin Inc(I,2); Continue; end;
-        if Text[I]='"' then Quoted:=not Quoted;
-        if not Quoted then begin
-          if (Text[I]=Closing) and (Depth=0) then begin Inc(I); Break; end;
-          if Text[I]='{' then Inc(Depth) else if Text[I]='}' then Dec(Depth);
-        end;
-        Inc(I);
+function NextBibEntry(const Source:string; var P:Integer; out Kind,Key,Body:string):Boolean;
+var A,Depth:Integer; Closing:Char; Quoted:Boolean;
+begin
+  Result:=False; Key:='';
+  while P<=Length(Source) do begin
+    if Source[P]='%' then begin while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
+    if Source[P]<>'@' then begin Inc(P); Continue; end;
+    Inc(P); A:=P; while (P<=Length(Source)) and (Source[P] in ['a'..'z','A'..'Z']) do Inc(P);
+    Kind:=LowerCase(Copy(Source,A,P-A)); SkipTeXSpace(Source,P);
+    if (Kind='') or (P>Length(Source)) or not (Source[P] in ['{','(']) then Continue;
+    if Source[P]='{' then Closing:='}' else Closing:=')';
+    Inc(P); A:=P; Depth:=0; Quoted:=False;
+    while P<=Length(Source) do begin
+      if (Depth=0) and not Quoted and (Source[P]=Closing) then Break;
+      case Source[P] of
+        '\':if P<Length(Source) then Inc(P);
+        '"':if Depth=0 then Quoted:=not Quoted;
+        '{':Inc(Depth);
+        '}':if Depth>0 then Dec(Depth);
       end;
+      Inc(P);
     end;
+    Body:=Copy(Source,A,P-A); if P<=Length(Source) then Inc(P);
+    if (Kind='comment') or (Kind='preamble') then Continue;
+    if Kind='string' then Exit(True);
+    A:=Pos(',',Body); if A=0 then Continue;
+    Key:=Trim(Copy(Body,1,A-1)); if Key<>'' then Exit(True);
+  end;
+end;
+function BibSettings(const Options:string):TBibSettings;
+var P:Integer; Key,Value,BibStyle:string;
+begin
+  Result:=Default(TBibSettings); Result.Style:='numeric'; Result.Backend:='biber'; P:=1; BibStyle:='';
+  while P<=Length(Options) do if SplitTeXOption(NextTeXListItem(Options,P),Key,Value) then
+    case Key of
+      'backend':Result.Backend:=Value;
+      'style':Result.Style:=Value;
+      'bibstyle':BibStyle:=Value;
+      'citestyle':Result.Citation:=Value;
+      'sorting':Result.Sorting:=Value;
+    end;
+  if BibStyle<>'' then begin
+    if Result.Citation='' then Result.Citation:=Result.Style;
+    Result.Style:=BibStyle;
+  end;
+end;
+function ResourceNames(const Source,Command:string; var P:Integer; out Names:string):Boolean;
+var Closed:Boolean;
+begin
+  case Command of
+    'addbibresource','addglobalbib','addsectionbib':ReadTeXGroup(Source,P,'[',']');
+    'bibliography':;
+    else Exit(False);
+  end;
+  Names:=ReadTeXGroup(Source,P,'{','}',Command<>'bibliography',@Closed); Result:=Closed;
+end;
+function NextBibDirective(const Source:string; var P:Integer; out Item:TBibDirective):Boolean;
+var Q:Integer; Closed:Boolean;
+begin
+  while NextTeXCommand(Source,P,Item.Name,@Item.First) do begin
+    case Item.Name of
+      'printbibliography','printbibliogrphy':begin
+        Q:=P; SkipTeXSpace(Source,Q); Item.Value:='';
+        if Copy(Source,Q,1)='[' then begin
+          P:=Q; Item.Value:=ReadTeXGroup(Source,P,'[',']',False,@Closed);
+          if not Closed then Exit(False);
+        end;
+      end;
+      'bibliographystyle':begin
+        Item.Value:=ReadTeXGroup(Source,P,'{','}',False,@Closed); if not Closed then Continue;
+      end;
+      else if not ResourceNames(Source,Item.Name,P,Item.Value) then Continue;
+    end;
+    Item.After:=P; Exit(True);
+  end;
+  Result:=False;
+end;
+procedure AddResourceFiles(const Names,Directory:string; Classic,Resolve:Boolean; Files:TStrings);
+var Path:string; Q:Integer;
+begin
+  Q:=1;
+  while Q<=Length(Names) do begin
+    if Classic then Path:=NextTeXListItem(Names,Q) else begin Path:=Trim(Names); Q:=Length(Names)+1; end;
+    if Path='' then Continue;
+    if (ExtractFileExt(Path)='') or (Classic and not SameText(ExtractFileExt(Path),'.bib')) then
+      Path:=Path+'.bib';
+    if Resolve then begin
+      if (ExtractFileDrive(Path)='') and not (Path[1] in ['/','\']) then Path:=IncludeTrailingPathDelimiter(Directory)+Path;
+      Path:=ExpandFileName(Path); if Files.IndexOf(Path)>=0 then Continue;
+    end;
+    Files.Add(Path);
+  end;
+end;
+procedure AddBibFiles(const Resource:TBibDirective; Files:TStrings);
+begin
+  case Resource.Name of
+    'bibliography','addbibresource','addglobalbib','addsectionbib':
+      AddResourceFiles(Resource.Value,'',Resource.Name='bibliography',False,Files);
+  end;
+end;
+function ReadBibResources(const Source,Command,Directory:string; var P:Integer; Files:TStrings):Boolean;
+var Value:string;
+begin
+  Result:=ResourceNames(Source,Command,P,Value);
+  if Result then AddResourceFiles(Value,Directory,Command='bibliography',True,Files);
+end;
+procedure BibliographyKeys(const Source,Directory:string; Dest:TStrings);
+var P:Integer; Cmd,Key,Path,Kind,Body,Database:string; Files,Text,Seen:TStringList;
+  procedure AddKey(const Value:string);
+  begin
+    if (Value='') or (Seen.IndexOf(Value)>=0) then Exit;
+    Seen.Add(Value); Dest.Add(Value);
   end;
 begin
   Dest.Clear; Files:=TStringList.Create; Text:=TStringList.Create; Seen:=TStringList.Create;
   try
-    Files.Delimiter:=','; Files.StrictDelimiter:=True; P:=1;
-    while P<=Length(Source) do begin
-      if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
-      if Source[P]<>'\' then begin Inc(P); Continue; end;
-      Cmd:=ReadTeXCommand(Source,P);
-      if Cmd='verb' then begin
-        if Copy(Source,P,1)='*' then Inc(P);
-        if P<=Length(Source) then begin Name:=Source[P]; Inc(P); while (P<=Length(Source)) and (Source[P]<>Name[1]) do Inc(P); Inc(P); end;
-        Continue;
-      end;
-      if (Cmd='bibitem') or (Cmd='addbibresource') then begin
-        SkipTeXSpace(Source,P); if Copy(Source,P,1)='[' then ReadTeXGroup(Source,P,'[',']');
-      end;
-      if Cmd='bibitem' then AddKey(ReadTeXGroup(Source,P,'{','}'))
-      else if (Cmd='bibliography') or (Cmd='addbibresource') then begin
-        Names:=ReadTeXGroup(Source,P,'{','}'); Files.DelimitedText:=Names;
-        for Name in Files do begin
-          Path:=Trim(Name); if Path='' then Continue;
-          if ExtractFileExt(Path)='' then Path:=Path+'.bib';
-          if (ExtractFileDrive(Path)='') and not (Path[1] in ['/','\']) then Path:=IncludeTrailingPathDelimiter(Directory)+Path;
-          Path:=ExpandFileName(Path); if Seen.IndexOf(Path)>=0 then Continue; Seen.Add(Path);
-          if not FileExists(Path) then Continue;
-          try Text.LoadFromFile(Path); ReadDatabase(Text.Text); except on E:EFOpenError do Continue; on E:EReadError do Continue; end;
-        end;
-      end;
+    Seen.CaseSensitive:=True; Seen.Sorted:=True;
+    {$IFDEF UNIX}Files.CaseSensitive:=True;{$ENDIF}
+    P:=1;
+    while NextTeXCommand(Source,P,Cmd) do begin
+      if Cmd='bibitem' then begin
+        ReadTeXGroup(Source,P,'[',']'); AddKey(Trim(ReadTeXGroup(Source,P,'{','}')));
+      end else ReadBibResources(Source,Cmd,Directory,P,Files);
+    end;
+    for Path in Files do if FileExists(Path) then begin
+      try Text.LoadFromFile(Path); except on E:EFOpenError do Continue; on E:EReadError do Continue; end;
+      Database:=Text.Text; P:=1;
+      while NextBibEntry(Database,P,Kind,Key,Body) do AddKey(Key);
     end;
   finally Seen.Free; Text.Free; Files.Free; end;
 end;

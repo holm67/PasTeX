@@ -2,7 +2,7 @@ unit SourcePDFView;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, Types, Forms, Controls, StdCtrls, ExtCtrls, Graphics,
+uses Classes, SysUtils, Types, Forms, Controls, ExtCtrls, Graphics,
   FullSourceForm, PreviewImage, VectorPreview, TeXRenderer, ToolJobs, RibbonIcons;
 type
   TPDFLocationEvent=procedure(Sender:TObject; Page:Integer; X,Y:Double) of object;
@@ -202,7 +202,7 @@ end;
 destructor TSourcePDFView.Destroy;
 begin
   FTimer.Enabled:=False; Detach;
-  if FWorker<>nil then begin FWorker.Terminate; FWorker.WaitFor; FreeAndNil(FWorker); end;
+  FreeAndNil(FWorker);
   FreeAndNil(FQuery); FPreview.Clear; FreeAndNil(FSnapshot); inherited;
 end;
 procedure TSourcePDFView.Attach(Source:TFullSourceForm);
@@ -282,7 +282,7 @@ begin
   end;
   if (FDue<>0) and (GetTickCount64>=FDue) and (FWorker=nil) then begin
     FDue:=0;
-    SourceText:=FSource.SourceEditor.Text;
+    SourceText:=FSource.SourceText;
     if not CompilableTeXDocument(SourceText) then begin Message('Open the master document to compile a PDF'); Exit; end;
     FWorker:=TRenderThread.Create(SourceText,FDirectory,FEngine,FRevision);
     FWorker.PDFOnly:=True; FWorker.SyncTeX:=True; FWorker.Start; Message('Compiling split-view PDF…');
@@ -301,7 +301,7 @@ procedure TSourcePDFView.ForwardSearch(Sender:TObject);
 var Position:TPoint; Input:string;
 begin
   if FSource=nil then Exit;
-  if (FSnapshot=nil) or (FSnapshot.SourceText<>FSource.SourceEditor.Text) then begin
+  if (FSnapshot=nil) or (FSnapshot.SourceText<>FSource.SourceText) then begin
     FForwardPending:=True; if FWorker=nil then CompileClick(nil); Exit;
   end;
   Position:=FSource.SourceEditor.LogicalCaretXY;
@@ -312,7 +312,7 @@ procedure TSourcePDFView.Inverse(Sender:TObject; Page:Integer; X,Y:Double);
 var Format:TFormatSettings;
 begin
   if (FSnapshot=nil) or (Page<1) then Exit;
-  if FSnapshot.SourceText<>FSource.SourceEditor.Text then begin Message('The PDF is out of date; compile before locating source'); Exit; end;
+  if FSnapshot.SourceText<>FSource.SourceText then begin Message('The PDF is out of date; compile before locating source'); Exit; end;
   Format:=DefaultFormatSettings; Format.DecimalSeparator:='.';
   Query('edit',['edit','-o',IntToStr(Page)+':'+FloatToStr(X,Format)+':'+FloatToStr(Y,Format)+':'+PDFPath]);
 end;

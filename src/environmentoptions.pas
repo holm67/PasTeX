@@ -17,7 +17,7 @@ function ColumnEnvironment(const Name:string):Boolean;
 procedure EnvironmentOptionNames(const Name:string; Dest:TStrings);
 function EnvironmentOptionGroup(const Name,Key:string):string;
 implementation
-uses SysUtils, TeXMacros, TikZModel;
+uses SysUtils, TeXMacros, TikZModel, SourceRanges;
 function ColumnEnvironment(const Name:string):Boolean;
 begin Result:=(Name='longtable') or (Name='tabular') or (Name='tabular*') or (Name='tabularx') or (Name='array'); end;
 function ReadEnvironmentHeader(const Source:string; out Header:TEnvironmentHeader):Boolean;
@@ -48,7 +48,7 @@ begin
   Result:=Source; if not ReadEnvironmentHeader(Source,H) then Exit;
   Value:=''; if Trim(Options)<>'' then Value:='['+Options+']';
   A:=H.OptionsFirst; B:=H.OptionsLast; if A<0 then begin A:=H.BeginEnd; B:=A; end;
-  Result:=Copy(Source,1,A)+Value+Copy(Source,B+1,MaxInt);
+  Result:=ReplaceSourceRange(Source,A,B,Value);
 end;
 function SetEnvironmentColumns(const Source,Columns:string):string;
 var H:TEnvironmentHeader;

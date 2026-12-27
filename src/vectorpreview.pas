@@ -52,8 +52,9 @@ var
   rsvg_handle_new_from_data:function(Data:PChar; Size:PtrUInt; Error:PPointer):Pointer; cdecl;
   rsvg_handle_get_dimensions:procedure(Handle:Pointer; var Dimensions:TRsvgDimensions); cdecl;
   rsvg_handle_render_cairo:function(Handle,Context:Pointer):LongBool; cdecl;
-  g_bytes_new:function(Data:Pointer; Size:PtrUInt):Pointer; cdecl;
-g_bytes_unref:procedure(Bytes:Pointer); cdecl;
+  g_try_malloc:function(Size:PtrUInt):Pointer; cdecl;
+  g_bytes_new_take:function(Data:Pointer; Size:PtrUInt):Pointer; cdecl;
+  g_bytes_unref:procedure(Bytes:Pointer); cdecl;
 g_object_unref:procedure(Obj:Pointer); cdecl;
 g_error_free:procedure(Error:Pointer); cdecl;
 poppler_document_new_from_bytes:function(Bytes:Pointer; Password:PChar; Error:PPointer):Pointer; cdecl;
@@ -304,24 +305,50 @@ function VectorPDFSupported:Boolean;
 begin
   EnsureVectorLibraries(False);
   Result:=Assigned(poppler_document_new_from_bytes) and Assigned(cairo_create) and
-    Assigned(g_bytes_new) and Assigned(g_object_unref);
+    Assigned(g_try_malloc) and Assigned(g_free) and Assigned(g_bytes_new_take) and
+    Assigned(g_bytes_unref) and Assigned(g_error_free) and Assigned(g_object_unref);
+end;
+function ReadPDFBytes(const FileName:string):Pointer;
+var Stream:TFileStream; Buffer:PByte; Size,Offset:Int64; Count:LongInt;
+begin
+  Result:=nil;
+  Stream:=TFileStream.Create(FileName,fmOpenRead or fmShareDenyNone);
+  try
+    Size:=Stream.Size;
+    if (Size<=0) or (QWord(Size)>High(PtrInt)) then Exit;
+    { Poppler may keep the bytes throughout the life of the preview. Read
+      directly into GLib storage so replacing the PDF on disk remains safe. }
+    Buffer:=g_try_malloc(Size);
+    if Buffer=nil then Exit;
+    try
+      Offset:=0;
+      while Offset<Size do begin
+        Count:=Min(Size-Offset,High(LongInt));
+        Stream.ReadBuffer(Buffer[Offset],Count); Inc(Offset,Count);
+      end;
+      Result:=g_bytes_new_take(Buffer,Size);
+      Buffer:=nil;
+    finally g_free(Buffer); end;
+  finally Stream.Free; end;
 end;
 function OpenVectorDocument(const FileName:string):IVectorDocument;
-var Stream:TMemoryStream; Bytes,Error:Pointer; Doc:TVectorDocument;
+var Bytes,Error:Pointer; Doc:TVectorDocument;
 begin
-  Result:=nil; EnsureVectorLibraries(False);
-  if not Assigned(poppler_document_new_from_bytes) or not Assigned(cairo_create) or
-     not Assigned(g_bytes_new) or not Assigned(g_object_unref) then Exit;
-  Stream:=TMemoryStream.Create; Doc:=TVectorDocument.Create;
+  Result:=nil;
+  if not VectorPDFSupported then Exit;
+  try Bytes:=ReadPDFBytes(FileName); except on E:EStreamError do Exit; end;
+  if Bytes=nil then Exit;
+  Error:=nil;
   try
+    Doc:=TVectorDocument.Create;
     try
-    Stream.LoadFromFile(FileName); Bytes:=g_bytes_new(Stream.Memory,Stream.Size); Error:=nil;
-    try Doc.Document:=poppler_document_new_from_bytes(Bytes,nil,@Error);
-    finally g_bytes_unref(Bytes); end;
+      Doc.Document:=poppler_document_new_from_bytes(Bytes,nil,@Error);
+      if Doc.Document<>nil then begin Result:=Doc; Doc:=nil; end;
+    finally Doc.Free; end;
+  finally
     if Error<>nil then g_error_free(Error);
-    if Doc.Document<>nil then begin Result:=Doc; Doc:=nil; end;
-    except Result:=nil; end;
-  finally Doc.Free; Stream.Free; end;
+    g_bytes_unref(Bytes);
+  end;
 end;
 function RenderSVG(const Source:string; Width,Height:Integer; Picture:TPicture):Boolean;
 var Handle,Error,Surface,Context:Pointer; D:TRsvgDimensions; Viewport:TRsvgRectangle;
@@ -379,7 +406,8 @@ begin
   Pointer(rsvg_handle_new_from_data):=GetProcedureAddress(SVGHandle,'rsvg_handle_new_from_data');
   Pointer(rsvg_handle_get_dimensions):=GetProcedureAddress(SVGHandle,'rsvg_handle_get_dimensions');
   Pointer(rsvg_handle_render_cairo):=GetProcedureAddress(SVGHandle,'rsvg_handle_render_cairo');
-  Pointer(g_bytes_new):=GetProcedureAddress(GLibHandle,'g_bytes_new');
+  Pointer(g_try_malloc):=GetProcedureAddress(GLibHandle,'g_try_malloc');
+  Pointer(g_bytes_new_take):=GetProcedureAddress(GLibHandle,'g_bytes_new_take');
   Pointer(g_bytes_unref):=GetProcedureAddress(GLibHandle,'g_bytes_unref');
   Pointer(g_object_unref):=GetProcedureAddress(GObjectHandle,'g_object_unref');
   Pointer(g_error_free):=GetProcedureAddress(GLibHandle,'g_error_free');

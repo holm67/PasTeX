@@ -34,15 +34,10 @@ begin
   end;
 end;
 function PageStyleCommands(const Source:string; Transient:Boolean):string;
-var P,A,Q:Integer; Command,Name:string;
+var P,A:Integer; Command:string;
 begin
   Result:=''; P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
-    if Source[P]<>'\' then begin Inc(P); Continue; end;
-    A:=P; Q:=P;
-    if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-    Command:=ReadTeXCommand(Source,P);
+  while NextTeXCommand(Source,P,Command,@A) do begin
     if (Command='pagestyle') or (Transient and (Command='thispagestyle')) then begin
       ReadTeXGroup(Source,P,'{','}'); Result:=Result+Copy(Source,A,P-A)+#10;
     end else if (Command='fancyhead') or (Command='fancyfoot') or (Command='fancyhf') or
@@ -52,12 +47,6 @@ begin
     end else if (Command='markboth') or (Command='markright') then begin
       ReadTeXGroup(Source,P,'{','}'); if Command='markboth' then ReadTeXGroup(Source,P,'{','}');
       Result:=Result+Copy(Source,A,P-A)+#10;
-    end else if (Command='begin') or (Command='end') then begin
-      Name:=ReadTeXGroup(Source,P,'{','}');
-      if (Command='begin') and IsTeXVerbatimEnvironment(Name) then begin
-        Q:=Pos('\end{'+Name+'}',Copy(Source,P,MaxInt));
-        if Q=0 then Break else Inc(P,Q+Length(Name)+5);
-      end;
     end;
   end;
 end;

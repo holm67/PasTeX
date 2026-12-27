@@ -148,54 +148,61 @@ begin
   Visual:=CurrentVisualEditor; if Visual<>nil then UpdateFontControls(Visual.SelectionTextState);
 end;
 procedure TMainForm.UpdateFontControls(const Selection:TTeXTextSelection);
-var Style:TTeXTextStyle; HasStyle:Boolean; I:Integer; Button:TSpeedButton; Item:TMenuItem; C:TComboBox;
-begin
-  HasStyle:=Selection.Valid; Style:=Selection.Style;
-  HomeTextBoldButton.Enabled:=HasStyle; HomeTextItalicButton.Enabled:=HasStyle;
-  HomeTextBoldButton.Down:=TextSelectionStyleActive(Selection,'\textbf'); HomeTextItalicButton.Down:=TextSelectionStyleActive(Selection,'\textit');
-  for I:=0 to ComponentCount-1 do if Components[I] is TSpeedButton then begin
-    Button:=TSpeedButton(Components[I]);
-    if (Button.GroupIndex>=31) and (Button.GroupIndex<=35) then begin
-      Button.Enabled:=HasStyle; Item:=TMenuItem(Pointer(Button.Tag)); Button.Down:=TextSelectionStyleActive(Selection,Copy(Item.Hint,12,MaxInt));
-    end;
+var Style:TTeXTextStyle; HasStyle,WasUpdating:Boolean; I,Family,Size:Integer;
+    Button:TSpeedButton; Item:TMenuItem; Group:TWinControl; StyleName:string;
+  procedure SyncStyle(B:TSpeedButton; Menu:TMenuItem; const Command:string);
+  begin
+    B.Enabled:=HasStyle; Menu.Enabled:=HasStyle;
+    B.Down:=TextSelectionStyleActive(Selection,Command);
+    SetMenuChecked(Menu,B.Down);
   end;
-  SetMenuChecked(BoldMenuItem,HomeTextBoldButton.Down); SetMenuChecked(ItalicMenuItem,HomeTextItalicButton.Down);
-  FUpdatingRibbon:=True;
-  try
-    C:=TComboBox(FindComponent('TextFamilyChoice'));
-    if C<>nil then begin
-      C.Enabled:=HasStyle; C.ItemIndex:=-1;
-      if HasStyle then begin
-        if Style.Family=Style.Roman then C.ItemIndex:=0
-        else if Style.Family=Style.Sans then C.ItemIndex:=1 else if Style.Family=Style.Mono then C.ItemIndex:=2;
-      end;
-    end;
-    C:=TComboBox(FindComponent('TextSizeChoice'));
-    if C<>nil then begin
-      C.Enabled:=HasStyle; C.ItemIndex:=-1;
-      if HasStyle then begin
-        if Style.SizeName='normalsize' then C.ItemIndex:=4 else C.ItemIndex:=C.Items.IndexOf(Style.SizeName);
-        if (C.ItemIndex<0) and (Style.Points>0) then C.ItemIndex:=C.Items.Count-1;
-      end;
-    end;
-  finally FUpdatingRibbon:=False; end;
-end;
-procedure TMainForm.UpdateParagraphControl(const Style:string);
-var C:TComboBox; I:Integer; WasUpdating:Boolean;
 begin
-  C:=TComboBox(FindComponent('ParagraphStyles')); if C=nil then Exit;
+  if (FFamilyChoice=nil) or (FSizeChoice=nil) then Exit;
+  HasStyle:=Selection.Valid; Style:=Selection.Style;
+  SyncStyle(HomeTextBoldButton,BoldMenuItem,'\textbf');
+  SyncStyle(HomeTextItalicButton,ItalicMenuItem,'\textit');
+  Group:=HomeTextBoldButton.Parent;
+  for I:=0 to Group.ControlCount-1 do if Group.Controls[I] is TCommandRibbonButton then begin
+    Button:=TSpeedButton(Group.Controls[I]);
+    Item:=TCommandRibbonButton(Button).MenuCommand;
+    StyleName:=MenuTextStyle(Item);
+    if StyleName<>'' then SyncStyle(Button,Item,StyleName);
+  end;
+  Family:=-1; Size:=-1;
+  if HasStyle then begin
+    if Style.Family=Style.Roman then Family:=0
+    else if Style.Family=Style.Sans then Family:=1 else if Style.Family=Style.Mono then Family:=2;
+    { LaTeX size names such as large, Large and LARGE are case-sensitive. }
+    if Style.SizeName='normalsize' then Size:=4
+    else for I:=0 to FSizeChoice.Items.Count-2 do
+      if FSizeChoice.Items[I]=Style.SizeName then begin Size:=I; Break; end;
+    if (Size<0) and (Style.Points>0) then Size:=FSizeChoice.Items.Count-1;
+  end;
   WasUpdating:=FUpdatingRibbon; FUpdatingRibbon:=True;
   try
-    C.ItemIndex:=-1;
-    for I:=0 to C.Items.Count-1 do
-      if (C.Items.Objects[I] is TMenuItem) and (TMenuItem(C.Items.Objects[I]).Hint=Style) then begin C.ItemIndex:=I; Break; end;
+    FFamilyChoice.Enabled:=HasStyle; FSizeChoice.Enabled:=HasStyle;
+    if FFamilyChoice.ItemIndex<>Family then FFamilyChoice.ItemIndex:=Family;
+    if FSizeChoice.ItemIndex<>Size then FSizeChoice.ItemIndex:=Size;
   finally FUpdatingRibbon:=WasUpdating; end;
+end;
+procedure TMainForm.UpdateParagraphControl(const Style:string);
+var I,Index:Integer; WasUpdating:Boolean; Entry:TObject;
+begin
+  if FParagraphChoice=nil then Exit;
+  Index:=-1;
+  for I:=0 to FParagraphChoice.Items.Count-1 do begin
+    Entry:=FParagraphChoice.Items.Objects[I];
+    if (Entry is TMenuItem) and (TMenuItem(Entry).Hint=Style) then begin Index:=I; Break; end;
+  end;
+  if FParagraphChoice.ItemIndex=Index then Exit;
+  WasUpdating:=FUpdatingRibbon; FUpdatingRibbon:=True;
+  try FParagraphChoice.ItemIndex:=Index; finally FUpdatingRibbon:=WasUpdating; end;
 end;
 procedure TMainForm.FormattingAction(Sender:TObject);
 var Commenting:Boolean; Visual:TMathEditor; A,B,AO,BO,I,L,R,NewA,NewB:Integer;
-    Root:TMathNode; S,Value,Command:string; FirstPoint,LastPoint:TPoint;
+    Root:TMathNode; S,Value,Command:string;
 begin
-  if DeferInput(@FormattingAction,Sender) then Exit;
+  FinishInput;
   Commenting:=(Sender is TMenuItem) and (TMenuItem(Sender).Hint='@comment');
   Command:='@all';
   if FPreambleEditing then begin if Commenting then PreambleEditor.ToggleComment; Exit; end;
@@ -217,13 +224,11 @@ begin
     Modified:=True; UpdateTitle; QueuePreview; Exit;
   end;
   if Editor.Visible then begin
-    FirstPoint:=Editor.BlockBegin; LastPoint:=Editor.BlockEnd;
-    A:=Length(Editor.TextBetweenPoints[Point(1,1),FirstPoint]); B:=Length(Editor.TextBetweenPoints[Point(1,1),LastPoint]);
+    EditorSelectionRange(Editor,A,B);
     S:=Editor.Text;
     if A=B then begin
       if not Commenting then Exit;
-      FirstPoint:=Point(1,Editor.CaretY); LastPoint:=Point(Length(Editor.Lines[Editor.CaretY-1])+1,Editor.CaretY);
-      A:=Length(Editor.TextBetweenPoints[Point(1,1),FirstPoint]); B:=A+Length(Editor.Lines[Editor.CaretY-1]);
+      A:=EditorPointOffset(Editor,Point(1,Editor.CaretY)); B:=A+Length(Editor.Lines[Editor.CaretY-1]);
     end;
     Root:=ParseParagraph(S,FSelectionRegistry);
     try
@@ -235,9 +240,7 @@ begin
       NewB:=Length(Value); Value:=Value+ProseFragment(Root,S,B,Length(S));
       CompactProseFormatting(Value,NewA,NewB);
     finally Root.Free; end;
-    Editor.BeginUndoBlock;
-    try Editor.SelectAll; Editor.SelText:=Value; Editor.BlockBegin:=BytePoint(Value,NewA); Editor.BlockEnd:=BytePoint(Value,NewB);
-    finally Editor.EndUndoBlock; end;
+    ReplaceEditorText(Editor,S,Value,NewA,NewB);
     if Editor.CanFocus then Editor.SetFocus; Exit;
   end;
   if not BodyEditing then EquationModeClick(nil);

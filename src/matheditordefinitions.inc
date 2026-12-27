@@ -14,7 +14,7 @@ begin
   FinishDefinitionEdit; N:=DefinitionNodeAtCaret; if N=nil then Exit; Position:=SourceCaret;
   if FDefinitionSourceStart>=0 then FDefinitionSourceStart:=-1
   else FDefinitionSourceStart:=MathSourceOffset(N)-Length(N.Prefix);
-  ParseSource; SetSourceCaret(Position); Schedule; if Assigned(FLayout) then FLayout(Self);
+  ParseSource; SetSourceCaret(Position); if Assigned(FLayout) then FLayout(Self);
 end;
 function TMathEditor.CurrentDefinitionSource:string;
 var N:TMathNode;
@@ -75,24 +75,19 @@ var Code:string; D:TCommandDefinition;
 begin
   FinishDefinitionEdit; Code:=CurrentDefinitionSource;
   if not ReadCommandDefinition(Code,D) or (Index<0) or (Index>=Length(D.Arguments)) then Exit;
-  if Optional then begin
-    if D.Arguments[Index].Kind in ['o','O'] then Exit;
-    D.Arguments[Index].Kind:='O';
-  end else begin
-    if D.Arguments[Index].Kind='m' then Exit;
-    D.Arguments[Index].Kind:='m'; D.Arguments[Index].DefaultValue:='';
-  end;
-  D.Arguments[Index].Spec:=''; ReplaceDefinition(DefinitionArgumentsSource(Code,D.Arguments));
+  if (D.Arguments[Index].Kind in OptionalParameters)=Optional then Exit;
+  SetArgumentType(D.Arguments[Index],Optional,'');
+  ReplaceDefinition(DefinitionArgumentsSource(Code,D.Arguments));
 end;
 procedure TMathEditor.SetDefinitionArgumentDefault(Index:Integer; const Value:string; Caret:Integer);
 var Code,Replacement:string; D:TCommandDefinition; N:TMathNode; Start,Position:Integer;
 begin
   FinishDefinitionEdit; N:=DefinitionNodeAtCaret; if N=nil then Exit; Code:=N.TeX;
   if not ReadCommandDefinition(Code,D) or (Index<0) or (Index>=Length(D.Arguments)) then Exit;
-  D.Arguments[Index].Kind:='O'; D.Arguments[Index].DefaultValue:=Value; D.Arguments[Index].Spec:='';
+  SetArgumentType(D.Arguments[Index],True,Value);
   Replacement:=DefinitionArgumentsSource(Code,D.Arguments); if not ReadCommandDefinition(Replacement,D) then Exit;
   Start:=MathSourceOffset(N)-Length(N.Prefix);
-  Position:=Start+D.Arguments[Index].DefaultStart+Length(UTF8Copy(Value,1,Caret));
+  Position:=Start+D.Arguments[Index].DefaultStart+FieldByteOffset(Value,Caret);
   FDefinitionStart:=-1; FFinishingDefinition:=True;
   try Commit(Copy(FSource,1,Start)+Replacement+Copy(FSource,Start+Length(Code)+1,MaxInt),Position);
   finally FFinishingDefinition:=False; end;
@@ -103,9 +98,9 @@ var Code:string; D:TCommandDefinition;
 begin
   FinishDefinitionEdit; Code:=CurrentDefinitionSource;
   if not ReadCommandDefinition(Code,D) or (Index<0) or (Index>=Length(D.Arguments)) or
-    not (D.Arguments[Index].Kind in ['o','O']) then Exit;
-  if (D.Arguments[Index].Kind='O') and (D.Arguments[Index].DefaultValue=Value) then Exit;
-  D.Arguments[Index].Kind:='O'; D.Arguments[Index].DefaultValue:=Value; D.Arguments[Index].Spec:='';
+    not (D.Arguments[Index].Kind in OptionalParameters) then Exit;
+  if (D.Arguments[Index].Kind in ['O','D']) and (D.Arguments[Index].DefaultValue=Value) then Exit;
+  SetArgumentType(D.Arguments[Index],True,Value);
   ReplaceDefinition(DefinitionArgumentsSource(Code,D.Arguments));
 end;
 function TMathEditor.PrepareDefinitionArgumentMenu(X,Y:Integer):TPopupMenu;
@@ -127,7 +122,7 @@ begin
         Item.OnClick:=@DefinitionArgumentMenuClick; FDefinitionArgumentMenu.Items.Add(Item);
       end;
     end;
-    FDefinitionArgumentMenu.Items[0].Checked:=not (D.Arguments[FDefinitionMenuArgument].Kind in ['o','O']);
+    FDefinitionArgumentMenu.Items[0].Checked:=not (D.Arguments[FDefinitionMenuArgument].Kind in OptionalParameters);
     FDefinitionArgumentMenu.Items[1].Checked:=not FDefinitionArgumentMenu.Items[0].Checked;
     Exit(FDefinitionArgumentMenu);
   end;

@@ -64,22 +64,17 @@ begin
   Offset:=EnsureRange(SourceCaret-A+Length(Value)-OldLength,0,Length(Value));
   Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+OldLength+1,MaxInt),A+Offset);
 end;
-function TMathEditor.FormatTableSelection(const Command,HTMLColor:string):Boolean;
-var N,CellRoot:TMathNode; Model:TTeXTable; TopRow,LeftCol,BottomRow,RightCol,Focus,R,C,A,FirstOffset,LastOffset,LastSize:Integer;
-    S,Content,Prefix:string; Styled:Boolean;
+function TMathEditor.FormatTableSelection(const Category,Prefix:string):Boolean;
+var N,CellRoot:TMathNode; Model:TTeXTable; TopRow,LeftCol,BottomRow,RightCol,R,C,A,FirstOffset,LastOffset,LastSize:Integer;
+    S,Content:string;
 begin
-  Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
-  Result:=TableCellSelection(FRoot,FSelectionAnchor,Focus,N,TopRow,LeftCol,BottomRow,RightCol); if not Result then Exit;
-  Styled:=TextStyleActive(Command); Model:=TTeXTable.Create;
+  Result:=SelectedCells(N,TopRow,LeftCol,BottomRow,RightCol); if not Result then Exit;
+  Model:=TTeXTable.Create;
   try
     if not Model.Load(N.TeX) then Exit;
-    Prefix:=''; if Command='@family' then Prefix:=HTMLColor+'{'
-    else if Command='@size' then Prefix:=HTMLColor
-    else if HTMLColor<>'' then Prefix:='\textcolor[HTML]{'+HTMLColor+'}{'
-    else if (Command<>'@all') and (Command<>'\textcolor') and not Styled then Prefix:=Command+'{';
     for R:=TopRow to BottomRow do for C:=LeftCol to Min(RightCol,TTableRow(Model.Rows[R]).Cells.Count-1) do begin
       S:=Model.CellContent(R,C); CellRoot:=ParseParagraph(S,FRegistry);
-      try Content:=ProseFragment(CellRoot,S,0,Length(S),Command);
+      try Content:=ProseFragment(CellRoot,S,0,Length(S),Category);
       finally CellRoot.Free; end;
       if (Prefix<>'') and (Trim(Content)<>'') then Content:=Prefix+Content+'}';
       TTableRow(Model.Rows[R]).Cells[C]:=Content;
@@ -152,28 +147,42 @@ begin
   Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A);
 end;
 procedure TMathEditor.GetSourceSelection(out Anchor,Focus:Integer);
-var A,B:Integer; N:TMathNode; Ranges:TSourceRanges;
+var A,B:Integer; N:TMathNode;
 begin
-  Focus:=SourceCaret; if FSelectionFocus>=0 then Focus:=FSelectionFocus;
+  Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
   Anchor:=FSelectionAnchor; if Anchor<0 then Anchor:=Focus;
   if SelectionRange(A,B) then begin
-    if SelectingTableCells then begin Ranges:=SelectedSourceRanges; A:=Ranges[0].Start; B:=Ranges[High(Ranges)].Finish; end;
     if Focus<Anchor then begin Anchor:=B; Focus:=A; end else begin Anchor:=A; Focus:=B; end;
   end else if FSelected then begin
     N:=CurrentNode; if N<>nil then begin Anchor:=MathSourceOffset(N); Focus:=Anchor+Length(N.Text); end;
   end;
 end;
-function TMathEditor.SelectingTableCells:Boolean;
-var N:TMathNode; TopRow,LeftCol,BottomRow,RightCol,Focus:Integer;
+function TMathEditor.SelectedCells(out Table:TMathNode; out TopRow,LeftCol,BottomRow,RightCol:Integer):Boolean;
+var Focus:Integer;
 begin
+  Table:=nil;
+  if FSelectionAnchor<0 then Exit(False);
   Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
-  Result:=TableCellSelection(FRoot,FSelectionAnchor,Focus,N,TopRow,LeftCol,BottomRow,RightCol);
+  if Focus=FSelectionAnchor then Exit(False);
+  if (FCellRange.Anchor<>FSelectionAnchor) or (FCellRange.Focus<>Focus) then begin
+    with FCellRange.Cells do
+      TableCellSelection(FRoot,FSelectionAnchor,Focus,FCellRange.Table,Top,Left,Bottom,Right);
+    FCellRange.Anchor:=FSelectionAnchor; FCellRange.Focus:=Focus;
+  end;
+  Table:=FCellRange.Table; Result:=Table<>nil;
+  TopRow:=FCellRange.Cells.Top; LeftCol:=FCellRange.Cells.Left;
+  BottomRow:=FCellRange.Cells.Bottom; RightCol:=FCellRange.Cells.Right;
+end;
+function TMathEditor.SelectingTableCells:Boolean;
+var N:TMathNode; TopRow,LeftCol,BottomRow,RightCol:Integer;
+begin
+  Result:=SelectedCells(N,TopRow,LeftCol,BottomRow,RightCol);
 end;
 function TMathEditor.SelectedSourceRanges:TSourceRanges;
-var N:TMathNode; TopRow,LeftCol,BottomRow,RightCol,Focus,A,B:Integer;
+var N:TMathNode; TopRow,LeftCol,BottomRow,RightCol,A,B:Integer;
 begin
-  Result:=nil; Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
-  if TableCellSelection(FRoot,FSelectionAnchor,Focus,N,TopRow,LeftCol,BottomRow,RightCol) then Exit(TableCellSourceRanges(N,TopRow,LeftCol,BottomRow,RightCol));
+  Result:=nil;
+  if SelectedCells(N,TopRow,LeftCol,BottomRow,RightCol) then Exit(TableCellSourceRanges(N,TopRow,LeftCol,BottomRow,RightCol));
   if SelectionRange(A,B) then begin SetLength(Result,1); Result[0].Start:=A; Result[0].Finish:=B; end;
 end;
 function TMathEditor.TableSelectionText:string;
@@ -187,11 +196,16 @@ begin
     Result:=Result+Trim(Copy(FSource,Ranges[I].Start+1,Ranges[I].Finish-Ranges[I].Start));
   end;
 end;
-function TMathEditor.ReplaceTableSelection(const Value:string):Boolean;
-var N:TMathNode; Model:TTeXTable; TopRow,LeftCol,BottomRow,RightCol,Focus,R,C,A,Offset:Integer; S:string; Lines,Cells:TStringList;
+procedure TMathEditor.CommitTable(Node:TMathNode; const Value:string; Start,Offset,SelectionEnd:Integer);
 begin
-  Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
-  Result:=TableCellSelection(FRoot,FSelectionAnchor,Focus,N,TopRow,LeftCol,BottomRow,RightCol); if not Result then Exit;
+  Commit(Copy(FSource,1,Start)+Value+Copy(FSource,Start+MathSourceLength(Node)+1,MaxInt),Start+Offset);
+  if SelectionEnd>=0 then SetSourceSelection(Start+Offset,Start+SelectionEnd)
+  else NotifySelection;
+end;
+function TMathEditor.ReplaceTableSelection(const Value:string):Boolean;
+var N:TMathNode; Model:TTeXTable; TopRow,LeftCol,BottomRow,RightCol,R,C,A,Offset:Integer; S:string; Lines,Cells:TStringList;
+begin
+  Result:=SelectedCells(N,TopRow,LeftCol,BottomRow,RightCol); if not Result then Exit;
   Model:=TTeXTable.Create; Lines:=TStringList.Create; Cells:=TStringList.Create;
   try
     if not Model.Load(N.TeX) then Exit; Lines.Text:=Value; Cells.Delimiter:=#9; Cells.StrictDelimiter:=True;
@@ -203,7 +217,7 @@ begin
       end;
     end;
     A:=MathSourceOffset(N)-Length(N.Prefix); S:=Model.Source(Offset,TopRow,LeftCol);
-   Commit(Copy(FSource,1,A)+S+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Offset);
+    CommitTable(N,S,A,Offset);
   finally Cells.Free; Lines.Free; Model.Free; end;
 end;
 procedure TMathEditor.InsertBody(const Value:string; CaretOffset:Integer);
@@ -215,66 +229,66 @@ begin
   Commit(S,Advance-Length(Value)+EnsureRange(CaretOffset,0,Length(Value)));
 end;
 function TMathEditor.EditTableBorder(Side,Count:Integer):Boolean;
-var N:TMathNode; Model:TTeXTable; A,TopRow,LeftCol,BottomRow,RightCol,Focus,Offset,StartOffset,EndOffset,OwnerRow:Integer; S:string; Selected:Boolean; Span:TTableSpan;
+var N:TMathNode; Model:TTeXTable; A,TopRow,LeftCol,BottomRow,RightCol,Offset,EndOffset,OwnerRow:Integer; S:string; Selected:Boolean; Span:TTableSpan;
 begin
-  Result:=False; Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
-  Selected:=TableCellSelection(FRoot,FSelectionAnchor,Focus,N,TopRow,LeftCol,BottomRow,RightCol);
+  Result:=False;
+  Selected:=SelectedCells(N,TopRow,LeftCol,BottomRow,RightCol);
   if not Selected then N:=TableNode; if N=nil then Exit;
   Model:=TTeXTable.Create;
   try
     if not Model.Load(N.TeX) then Exit; A:=MathSourceOffset(N)-Length(N.Prefix);
-    if not Selected then begin
-      Model.CellAt(SourceCaret-A,TopRow,LeftCol); Model.CellOwner(TopRow,LeftCol); OwnerRow:=TopRow;
+    if Selected then OwnerRow:=TopRow
+    else begin
+      Model.CellAt(SourceCaret-A,TopRow,LeftCol); OwnerRow:=TopRow;
       Span:=Model.CellSpan(TopRow,LeftCol); BottomRow:=TopRow+Span.Rows-1;
       if Span.Rows<0 then begin Inc(TopRow,Span.Rows+1); BottomRow:=OwnerRow; end;
       RightCol:=LeftCol+Span.Columns-1;
     end;
     Model.SetCellBorders(TopRow,LeftCol,BottomRow,RightCol,Side,Count);
-    S:=Model.Source(StartOffset,TopRow,LeftCol); Model.Source(EndOffset,BottomRow,RightCol);
-    Inc(EndOffset,Length(Trim(Model.CellContent(BottomRow,RightCol)))); Offset:=StartOffset;
-    if not Selected then Model.Source(Offset,OwnerRow,LeftCol);
-   Commit(Copy(FSource,1,A)+S+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Offset);
-    if Selected then SetSourceSelection(A+StartOffset,A+EndOffset); Result:=True;
+    S:=Model.Source(Offset,OwnerRow,LeftCol); EndOffset:=-1;
+    if Selected then begin
+      Model.Source(EndOffset,BottomRow,RightCol);
+      Inc(EndOffset,Length(Trim(Model.CellContent(BottomRow,RightCol))));
+    end;
+    CommitTable(N,S,A,Offset,EndOffset); Result:=True;
   finally Model.Free; end;
 end;
 procedure TMathEditor.GetTableActions(out States:TTableActionStates);
-var N,SelectedTable:TMathNode; Model:TTeXTable; A,R,C,Focus,TopRow,LeftCol,BottomRow,RightCol,I,Side,Value:Integer;
-    Selected,EmptyRow,EmptyCol:Boolean; Span:TTableSpan;
+var N,SelectedTable:TMathNode; Model:TTeXTable; A,R,C,TopRow,LeftCol,BottomRow,RightCol,I,Side,Value:Integer;
+    Selected:Boolean; Span:TTableSpan;
 begin
   FillChar(States,SizeOf(States),0); N:=TableNode; if N=nil then Exit;
-  Model:=TTeXTable.Create;
-  try
-    if not Model.Load(N.TeX) then Exit; A:=MathSourceOffset(N)-Length(N.Prefix);
-    Model.CellAt(SourceCaret-A,R,C); Model.CellOwner(R,C);
-    if TTableRow(Model.Rows[R]).Caption then Exit;
-    Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
-    Selected:=TableCellSelection(FRoot,FSelectionAnchor,Focus,SelectedTable,TopRow,LeftCol,BottomRow,RightCol);
-    EmptyRow:=True; EmptyCol:=True;
-    for I:=0 to Model.Columns.Count-1 do EmptyRow:=EmptyRow and (Trim(Model.CellContent(R,I))='');
-    for I:=0 to Model.Rows.Count-1 do EmptyCol:=EmptyCol and (Trim(Model.CellContent(I,C))='');
-    States[0]:=Model.Rows.Count<100; States[1]:=States[0]; States[8]:=States[0];
-    States[3]:=Model.Columns.Count<100; States[4]:=States[3]; States[9]:=States[3];
-    States[2]:=(Model.Rows.Count>1) or not EmptyRow; States[5]:=(Model.Columns.Count>1) or not EmptyCol;
-    States[6]:=(R>0) and not TTableRow(Model.Rows[R-1]).Caption and (TTableRow(Model.Rows[R-1]).Section=TTableRow(Model.Rows[R]).Section);
-    States[7]:=(R<Model.Rows.Count-1) and not TTableRow(Model.Rows[R+1]).Caption and (TTableRow(Model.Rows[R+1]).Section=TTableRow(Model.Rows[R]).Section);
-    States[10]:=C>0; States[11]:=C<Model.Columns.Count-1;
-    Span:=Model.CellSpan(R,C); States[13]:=(Model.Rows.Count<100) or (Model.Columns.Count<100) or
-      (Span.Columns>1) or (Abs(Span.Rows)>1);
-    if not Selected then begin
-      TopRow:=R; BottomRow:=R+Span.Rows-1; if Span.Rows<0 then begin TopRow:=R+Span.Rows+1; BottomRow:=R; end;
-      LeftCol:=C; RightCol:=C+Span.Columns-1;
+  Model:=ReadOnlyTable(N); if Model=nil then Exit;
+  A:=MathSourceOffset(N)-Length(N.Prefix);
+  Model.CellAt(SourceCaret-A,R,C);
+  if TTableRow(Model.Rows[R]).Caption then Exit;
+  Selected:=SelectedCells(SelectedTable,TopRow,LeftCol,BottomRow,RightCol);
+  States[0]:=Model.Rows.Count<100; States[1]:=States[0]; States[8]:=States[0];
+  States[3]:=Model.Columns.Count<100; States[4]:=States[3]; States[9]:=States[3];
+  States[2]:=Model.Rows.Count>1; States[5]:=Model.Columns.Count>1;
+  if not States[2] then for I:=0 to Model.Columns.Count-1 do
+    if Trim(Model.CellContent(R,I))<>'' then begin States[2]:=True; Break; end;
+  if not States[5] then for I:=0 to Model.Rows.Count-1 do
+    if Trim(Model.CellContent(I,C))<>'' then begin States[5]:=True; Break; end;
+  States[6]:=(R>0) and not TTableRow(Model.Rows[R-1]).Caption and (TTableRow(Model.Rows[R-1]).Section=TTableRow(Model.Rows[R]).Section);
+  States[7]:=(R<Model.Rows.Count-1) and not TTableRow(Model.Rows[R+1]).Caption and (TTableRow(Model.Rows[R+1]).Section=TTableRow(Model.Rows[R]).Section);
+  States[10]:=C>0; States[11]:=C<Model.Columns.Count-1;
+  Span:=Model.CellSpan(R,C); States[13]:=(Model.Rows.Count<100) or (Model.Columns.Count<100) or
+    (Span.Columns>1) or (Abs(Span.Rows)>1);
+  if not Selected then begin
+    TopRow:=R; BottomRow:=R+Span.Rows-1; if Span.Rows<0 then begin TopRow:=R+Span.Rows+1; BottomRow:=R; end;
+    LeftCol:=C; RightCol:=C+Span.Columns-1;
+  end;
+  for Side:=0 to 3 do begin
+    if Side<2 then begin
+      R:=TopRow; if Side=1 then R:=BottomRow+1;
+      for I:=LeftCol to RightCol do begin Value:=Model.HorizontalLine(R,I); States[14+Side]:=States[14+Side] or (Value<>1); States[18+Side]:=States[18+Side] or (Value>0); end;
+    end else begin
+      C:=LeftCol; if Side=3 then C:=RightCol+1;
+      for I:=TopRow to BottomRow do begin Value:=Model.VerticalLine(I,C); States[14+Side]:=States[14+Side] or (Value<>1); States[18+Side]:=States[18+Side] or (Value>0); end;
     end;
-    for Side:=0 to 3 do begin
-      if Side<2 then begin
-        R:=TopRow; if Side=1 then R:=BottomRow+1;
-        for I:=LeftCol to RightCol do begin Value:=Model.HorizontalLine(R,I); States[14+Side]:=States[14+Side] or (Value<>1); States[18+Side]:=States[18+Side] or (Value>0); end;
-      end else begin
-        C:=LeftCol; if Side=3 then C:=RightCol+1;
-        for I:=TopRow to BottomRow do begin Value:=Model.VerticalLine(I,C); States[14+Side]:=States[14+Side] or (Value<>1); States[18+Side]:=States[18+Side] or (Value>0); end;
-      end;
-    end;
-    if Selected then States[12]:=Model.MergeCells(TopRow,LeftCol,BottomRow,RightCol);
-  finally Model.Free; end;
+  end;
+  if Selected and (SelectedTable=N) then States[12]:=Model.CanMerge(TopRow,LeftCol,BottomRow,RightCol);
 end;
 function TMathEditor.SplitTableCell(Rows,Columns:Integer; Borders:Boolean):Boolean;
 var N:TMathNode; Model:TTeXTable; A,R,C,Offset,FirstRow:Integer; Source:string; Span:TTableSpan;
@@ -287,29 +301,26 @@ begin
     if Span.Rows<0 then Inc(FirstRow,Span.Rows+1);
     if not Model.SubdivideCell(R,C,Rows,Columns,Borders) then Exit;
     Source:=Model.Source(Offset,FirstRow,C);
-    Commit(Copy(FSource,1,A)+Source+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Offset);
-    SetSourceCaret(A+Offset); Result:=True;
+    CommitTable(N,Source,A,Offset); Result:=True;
   finally Model.Free; end;
 end;
 function TMathEditor.EditTable(Operation:Integer):Boolean;
-var N,Table:TMathNode; Model:TTeXTable; A,Row,Col,Offset,TopRow,LeftCol,BottomRow,RightCol,Focus,I:Integer; S:string;
+var N,Table:TMathNode; Model:TTeXTable; A,Row,Col,Offset,TopRow,LeftCol,BottomRow,RightCol,I:Integer; S:string;
 begin
   Result:=False; N:=TableNode; if N=nil then Exit; Model:=TTeXTable.Create;
   try
     if not Model.Load(N.TeX) then Exit;
     A:=MathSourceOffset(N)-Length(N.Prefix); Model.CellAt(SourceCaret-A,Row,Col);
-    Focus:=FSelectionFocus; if Focus<0 then Focus:=SourceCaret;
     if Operation=12 then begin
-      if not TableCellSelection(FRoot,FSelectionAnchor,Focus,Table,TopRow,LeftCol,BottomRow,RightCol) then Exit;
+      if not SelectedCells(Table,TopRow,LeftCol,BottomRow,RightCol) then Exit;
       if not Model.MergeCells(TopRow,LeftCol,BottomRow,RightCol) then Exit;
       Row:=TopRow; Col:=LeftCol;
-    end else if (Operation in [2,5]) and TableCellSelection(FRoot,FSelectionAnchor,Focus,Table,TopRow,LeftCol,BottomRow,RightCol) then begin
+    end else if (Operation in [2,5]) and SelectedCells(Table,TopRow,LeftCol,BottomRow,RightCol) then begin
       if Operation=2 then for I:=BottomRow downto TopRow do begin Row:=I; Col:=LeftCol; Model.Edit(2,Row,Col); end
       else for I:=RightCol downto LeftCol do begin Col:=I; Row:=TopRow; Model.Edit(5,Row,Col); end;
     end else if not Model.Edit(Operation,Row,Col) then Exit;
     S:=Model.Source(Offset,Row,Col);
-   Commit(Copy(FSource,1,A)+S+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Offset);
-    SetSourceCaret(A+Offset); Result:=True;
+    CommitTable(N,S,A,Offset); Result:=True;
   finally Model.Free; end;
 end;
 procedure TMathEditor.ReplaceTable(const Value:string; Row,Col:Integer);
@@ -319,17 +330,24 @@ begin
   try
     if (Row<0) or (Col<0) then begin if Model.Load(N.TeX) then Model.CellAt(SourceCaret-A,Row,Col) else begin Row:=0; Col:=0; end; end;
     S:=Value; Offset:=0; if Model.Load(S) then S:=Model.Source(Offset,Row,Col);
-   Commit(Copy(FSource,1,A)+S+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Offset);
+    CommitTable(N,S,A,Offset);
   finally Model.Free; end;
 end;
 function TMathEditor.MoveTable(RowDelta,ColDelta:Integer; AtBoundary:Boolean):Boolean;
-var N,Row,Cell,Field,Ancestor:TMathNode; R,C,I,J,K,A,B,Offset,Relative,Target,Best,BestCaret,Distance,BestDistance,Base,X:Integer;
+var N,Row,Cell,Field:TMathNode; R,C,I,Stop,A,B,Offset,Relative,Target,Best,BestCaret,Distance,BestDistance,Base,X:Integer;
     Regions:TDraftRegions; Point:TPoint;
     Order:TTableRowOrder; Model:TTeXTable; RowCount:Integer;
   function TableRow(Index:Integer):TMathNode;
-  begin Result:=TMathNode(N.Children[Order[Index]]); end;
+  begin
+    if Length(Order)>0 then Index:=Order[Index];
+    Result:=TMathNode(N.Children[Index]);
+  end;
+  procedure CellBounds;
+  begin
+    A:=MathSourceOffset(Cell); B:=A+MathSourceLength(Cell)-Length(Cell.Prefix)-Length(Cell.Suffix);
+  end;
   procedure LeaveTable(Direction:Integer);
-  var K,Index,OldDocumentIndex,OldActive:Integer; Candidate,Ancestor,OldRoot:TMathNode;
+  var K,Index,OldDocumentIndex,OldActive:Integer; Candidate,OldRoot:TMathNode;
   begin
     if RowDelta<>0 then begin
       { A float caption can follow the table in source while appearing above
@@ -346,9 +364,8 @@ var N,Row,Cell,Field,Ancestor:TMathNode; R,C,I,J,K,A,B,Offset,Relative,Target,Be
     end;
     Index:=FActive; K:=Index+Direction;
     while (K>=0) and (K<FFields.Count) do begin
-      Candidate:=TMathNode(FFields[K]); Ancestor:=Candidate;
-      while (Ancestor<>nil) and (Ancestor<>N) do Ancestor:=Ancestor.Parent;
-      if Ancestor=nil then begin
+      Candidate:=TMathNode(FFields[K]);
+      if not InsideNode(Candidate,N) then begin
         FActive:=K; FCaret:=0; if Direction<0 then FCaret:=UTF8Length(Candidate.Text);
         FSelected:=False; FSelectionAnchor:=-1; FSelectionFocus:=-1; FVerticalRun:=RowDelta<>0;
         Invalidate; NotifySelection; Exit;
@@ -361,14 +378,13 @@ begin
   Result:=False; N:=TableNode; if N=nil then Exit;
   Cell:=CurrentNode; while (Cell<>nil) and (Cell.Kind<>mkTableCell) do Cell:=Cell.Parent;
   if Cell=nil then Exit; Row:=Cell.Parent; R:=N.Children.IndexOf(Row); C:=Row.Children.IndexOf(Cell);
-  SetLength(Order,N.Children.Count); for I:=0 to High(Order) do Order[I]:=I;
+  Order:=nil; RowCount:=N.Children.Count;
   if N.Text='longtable' then begin
-    Model:=TTeXTable.Create;
-    try if Model.Load(N.TeX) then Order:=Model.VisualRows; finally Model.Free; end;
+    Model:=ReadOnlyTable(N); if Model=nil then Exit;
+    Order:=Model.VisualRows; RowCount:=Length(Order);
     for I:=0 to High(Order) do if Order[I]=R then begin R:=I; Break; end;
   end;
-  RowCount:=Length(Order);
-  A:=MathSourceOffset(Cell); B:=A+Length(Cell.TeX)-Length(Cell.Suffix); Offset:=SourceCaret;
+  CellBounds; Offset:=SourceCaret;
   if AtBoundary then begin
     if (ColDelta<0) and (Trim(Copy(FSource,A+1,Max(0,Offset-A)))<>'') then Exit;
     if (ColDelta>0) and (Trim(Copy(FSource,Offset+1,Max(0,B-Offset)))<>'') then Exit;
@@ -390,35 +406,28 @@ begin
     if (R<0) or (R>=RowCount) then begin LeaveTable(IfThen((RowDelta<0) or (ColDelta<0),-1,1)); Exit; end;
     Row:=TableRow(R); C:=EnsureRange(C,0,Row.Children.Count-1); Cell:=TMathNode(Row.Children[C]);
   until not Cell.Hidden;
-  A:=MathSourceOffset(Cell); B:=A+Length(Cell.TeX)-Length(Cell.Suffix);
+  CellBounds;
   Target:=A+Min(Relative,B-A); if ColDelta<>0 then begin Target:=A; if AtBoundary and (ColDelta<0) then Target:=B; end;
-  Best:=-1; BestCaret:=0; BestDistance:=MaxInt; Base:=0; Regions:=nil;
+  { A source offset can land on a dollar or macro prefix. Restrict the
+    destination to editable stops in this cell. }
+  Best:=-1; BestCaret:=0; BestDistance:=MaxInt;
   if RowDelta<>0 then begin
-    Regions:=ScreenRegions;
+    Regions:=FDraft.Regions; X:=FVerticalX-ImageLeft; Base:=0;
     for I:=0 to High(Regions) do if Regions[I].ID=Cell.ID then begin Base:=Regions[I].Bounds.Top+Regions[I].Baseline; Break; end;
-  end;
-  { Choose an editable stop within the destination cell. Source offsets can
-    land on a dollar, brace, or macro prefix whose nearest field is another cell. }
-  for I:=0 to FFields.Count-1 do begin
-    Field:=TMathNode(FFields[I]); Ancestor:=Field; while (Ancestor<>nil) and (Ancestor<>Cell) do Ancestor:=Ancestor.Parent;
-    if Ancestor=nil then Continue;
-    if RowDelta<>0 then begin
-      for J:=0 to High(Regions) do if Regions[J].ID=Field.ID then
-        for K:=0 to Regions[J].CharCount do begin
-          if (Field.Kind in [mkCommand,mkTextCommand]) and (K<>0) and (K<>Regions[J].CharCount) then Continue;
-          X:=Regions[J].Bounds.Left;
-          if K<Length(Regions[J].Stops) then Inc(X,Regions[J].Stops[K])
-          else Inc(X,Round((Regions[J].Bounds.Right-Regions[J].Bounds.Left)*K/Max(1,Regions[J].CharCount)));
-          Distance:=Abs(X-FVerticalX)+4*Abs(Regions[J].Bounds.Top+Regions[J].Baseline-Base);
-          if Distance<BestDistance then begin BestDistance:=Distance; Best:=I; BestCaret:=Regions[J].FirstChar+K; end;
-        end;
-    end else begin
+    for I:=0 to High(Regions) do begin
+      Field:=FDraft.FieldLookup.Find(Regions[I].ID);
+      if not InsideNode(Field,Cell) then Continue;
+      Distance:=FieldDistance(Regions[I],Field,X,Stop)+4*Abs(Regions[I].Bounds.Top+Regions[I].Baseline-Base);
+      if Distance<BestDistance then begin BestDistance:=Distance; Best:=FFields.IndexOf(Field); BestCaret:=Stop; end;
+    end;
+  end else
+    for I:=0 to FFields.Count-1 do begin
+      Field:=TMathNode(FFields[I]); if not InsideNode(Field,Cell) then Continue;
       A:=MathSourceOffset(Field); B:=A+Length(Field.Text); Distance:=Max(A-Target,Max(Target-B,0));
       if Distance<BestDistance then begin
-        BestDistance:=Distance; Best:=I; BestCaret:=UTF8Length(Copy(Field.Text,1,EnsureRange(Target-A,0,Length(Field.Text))));
+        BestDistance:=Distance; Best:=I; BestCaret:=FieldCharOffset(Field.Text,Target-A);
       end;
     end;
-  end;
   if Best>=0 then begin FActive:=Best; FCaret:=EnsureRange(BestCaret,0,UTF8Length(CurrentNode.Text)); end;
   FSelected:=False; FSelectionAnchor:=-1; FSelectionFocus:=-1; Invalidate;
   NotifySelection;

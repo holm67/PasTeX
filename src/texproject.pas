@@ -2,43 +2,122 @@ unit TeXProject;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, SourceBuffers;
+uses TeXInputs, Classes, SysUtils, SourceBuffers;
+const MaxProjectBytes=8*1024*1024;
 type
   TTeXInput=record
     First,After:Integer;
     Command,Path:string;
+    Folders:TStringArray;
     Included,ClearPage,Subfile:Boolean;
   end;
   TTeXInputs=array of TTeXInput;
+  { Keep byte ranges until the expanded size is known, then allocate once. }
+  TProjectText=class
+  private
+    FParts:array of record Text:string; First,After:Integer; end;
+    FCount:Integer;
+    FLineBreak,FClearPage:string;
+  public
+    Position:Integer;
+    constructor Create(const Master:string='');
+    procedure Append(const Value:string; First:Integer=0; After:Integer=MaxInt);
+    function BeginInput(PageBreak,LeadingSpace:Boolean):Integer;
+    procedure EndInput(BodyFirst:Integer; PageBreak,FollowingLine:Boolean);
+    function Finish(const Existing:string=''):string;
+  end;
   TTeXProject=class
   private
     FOverrides,FCache:TSourceBuffers;
     FStack:TStringList;
     FIncludeOnly,FEngine:string;
     FBytes:SizeInt;
-    function Expand(const Text,Path:string; Depth:Integer; Links:TStrings):string;
+    procedure Expand(const Text,Path:string; Output:TProjectText; Links:TStrings; FollowingLine:Boolean=False; const Folders:TStringArray=nil);
   public
     Warning:string;
     constructor Create;
     destructor Destroy; override;
     procedure SetSource(const Path,Text:string);
-    function HasSource(const Path:string):Boolean;
+    function HasBuffer(const Path:string):Boolean;
+    function TryReadSource(const Path:string; out Value:string; Original:PAnsiString=nil):Boolean;
     function ReadSource(const Path:string):string;
     function Expanded(const Text,Path:string; const Preamble:string=''):string;
     procedure LinkedFiles(const Text,Path:string; Dest:TStrings);
-    function RootFile(const Text,Path:string):string;
+    class function RootFile(const Text,Path:string):string; static;
     property Engine:string read FEngine write FEngine;
   end;
 function ResolveTeXInput(const Name,ParentPath:string):string;
-function DocumentInputs(const Text,Path,Preamble:string; const Engine:string='pdflatex'):TTeXInputs;
+function TeXDirective(const Text,Key:string):string;
+function MayHaveInputs(const Source:string):Boolean;
+function DocumentInputs(const Text,Path,Preamble:string; const Engine:string='pdflatex';
+  const Folders:TStringArray=nil; Exists:TInputExists=nil):TTeXInputs;
 function InputNeedsSpace(const Text:string; Offset:Integer):Boolean;
+function InputEndsLine(const Text:string; After,Limit:Integer; FollowingLine:Boolean):Boolean;
+function InputBodyEnd(const Text:string; After:Integer; FollowingLine:Boolean):Integer;
 { Offset is a zero-based byte position in the containing file's source. }
 function LinkedTeXInputAt(const Text,ParentPath:string; Offset:Integer):string;
 function LinkedTeXInputRange(const Text:string; Offset:Integer; out First,Last:Integer):Boolean;
 function TeXHyperlinkAt(const Text:string; Offset:Integer; out Target:string; out First,Last:Integer):Boolean;
 function TeXHyperlinkDestination(const Text,Target:string):Integer;
 implementation
-uses TeXMacros, TeXDocument;
+uses Math, StrUtils, TeXMacros, TeXDocument, TeXDocumentMetrics, SourceRanges;
+constructor TProjectText.Create(const Master:string);
+begin
+  inherited Create;
+  { Generated boundaries must occupy the same bytes in the source and page views. }
+  FLineBreak:=SourceLineBreak(Master);
+  FClearPage:='\clearpage'+FLineBreak;
+end;
+procedure TProjectText.Append(const Value:string; First,After:Integer);
+begin
+  After:=Min(After,Length(Value));
+  if After<=First then Exit;
+  if FCount=Length(FParts) then SetLength(FParts,2*FCount+16);
+  FParts[FCount].Text:=Value; FParts[FCount].First:=First; FParts[FCount].After:=After;
+  Inc(FCount); Inc(Position,After-First);
+end;
+function TProjectText.BeginInput(PageBreak,LeadingSpace:Boolean):Integer;
+begin
+  if PageBreak then Append(FClearPage) else if LeadingSpace then Append(' ');
+  Result:=Position;
+end;
+function InputEndsLine(const Text:string; After,Limit:Integer; FollowingLine:Boolean):Boolean;
+begin
+  while (After<Limit) and (Text[After+1] in [' ',#9]) do Inc(After);
+  if After>=Limit then Exit(FollowingLine);
+  Result:=Text[After+1] in [#10,#13];
+end;
+function InputBodyEnd(const Text:string; After:Integer; FollowingLine:Boolean):Integer;
+begin
+  { A single end of line in each file still represents one interword space. }
+  Result:=After;
+  if FollowingLine and (After>0) and (Text[After]=#10) then begin
+    Dec(Result); if (Result>0) and (Text[Result]=#13) then Dec(Result);
+  end;
+end;
+procedure TProjectText.EndInput(BodyFirst:Integer; PageBreak,FollowingLine:Boolean);
+begin
+  if not FollowingLine and (Position>BodyFirst) then with FParts[FCount-1] do
+    if not (Text[After] in [#10,#13]) then Append(FLineBreak);
+  if PageBreak then Append(FClearPage);
+end;
+function TProjectText.Finish(const Existing:string):string;
+var I,P:Integer;
+begin
+  if (FCount=1) and (Length(FParts[0].Text)=Position) then Exit(FParts[0].Text);
+  if Length(Existing)=Position then begin
+    P:=1;
+    for I:=0 to FCount-1 do with FParts[I] do begin
+      if not CompareMem(@Existing[P],@Text[First+1],After-First) then Break;
+      Inc(P,After-First);
+    end;
+    if P>Position then Exit(Existing);
+  end;
+  SetLength(Result,Position); P:=1;
+  for I:=0 to FCount-1 do with FParts[I] do begin
+    Move(Text[First+1],Result[P],After-First); Inc(P,After-First);
+  end;
+end;
 function InputNeedsSpace(const Text:string; Offset:Integer):Boolean;
 var P,A:Integer;
 begin
@@ -53,64 +132,87 @@ begin
   if ReadTeXDefinition(Text,P) or SkipTeXLiteral(Text,P) then Exit;
   Command:=ReadTeXCommand(Text,P); Result:=True;
 end;
-function ReadInputName(const Text,Command:string; var P:Integer):string;
-var A:Integer;
+function MayHaveInputs(const Source:string):Boolean;
+var P,Delta:SizeInt; Q:Integer; Cmd:string;
 begin
-  Result:=''; SkipTeXSpace(Text,P);
-  if Copy(Text,P,1)='{' then Result:=ReadTeXGroup(Text,P,'{','}')
-  else if Command='input' then begin
-    A:=P;
-    while (P<=Length(Text)) and not (Text[P] in [' ',#9,#10,#13,'%']) do Inc(P);
-    Result:=Copy(Text,A,P-A);
+  Result:=False; P:=1;
+  while P<=Length(Source)-5 do begin
+    Delta:=IndexByte(Source[P],Length(Source)-P-4,Ord('\'));
+    if Delta<0 then Exit;
+    Inc(P,Delta+1);
+    { The input families start with inp, inc, imp or sub. }
+    case Source[P] of
+      'i':if not (Source[P+2] in ['p','c']) then Continue;
+      's':if Source[P+2]<>'b' then Continue;
+      else Continue;
+    end;
+    Q:=P-1; Cmd:=ReadTeXCommand(Source,Q);
+    if (Cmd='includeonly') or IsTeXInputCommand(Cmd) then Exit(True);
+    P:=Q;
   end;
 end;
-function ScanInputs(const Source,Path:string; var Only:string; Collect:Boolean; const Engine:string=''):TTeXInputs;
-var P,A,Depth,N:Integer; Command,Name,Text:string;
+function NextInput(const Text:string; var P:Integer; var Only:string; Collect:Boolean;
+  out First:Integer; out Spec:TTeXInputSpec):Boolean;
+var Depth:Integer; Command:string;
 begin
-  Text:=Source; if Engine<>'' then Text:=ActiveTeXSource(Source,Engine);
-  Result:=nil; P:=1; Depth:=0;
+  Result:=False; Depth:=0;
   while P<=Length(Text) do begin
     if Text[P]='%' then begin while (P<=Length(Text)) and (Text[P]<>#10) do Inc(P); Continue; end;
-    if Text[P]='{' then Inc(Depth) else if Text[P]='}' then Dec(Depth);
+    if Text[P]='{' then Inc(Depth) else if Text[P]='}' then Depth:=Max(0,Depth-1);
     if Text[P]<>'\' then begin Inc(P); Continue; end;
-    A:=P; if not ReadDocumentCommand(Text,P,Command) then Continue;
-    if Depth<>0 then Continue;
+    First:=P-1; if not ReadDocumentCommand(Text,P,Command) or (Depth<>0) then Continue;
     if Command='includeonly' then begin
       Only:=','+StringReplace(ReadTeXGroup(Text,P,'{','}'),' ','',[rfReplaceAll])+','; Continue;
     end;
-    if not Collect or not IsTeXInputCommand(Command) then Continue;
-    Name:=ReadInputName(Text,Command,P); N:=Length(Result); SetLength(Result,N+1);
-    Result[N].First:=A-1; Result[N].After:=P-1; Result[N].Command:=Command;
-    Result[N].Path:=ResolveTeXInput(Name,Path);
-    Result[N].ClearPage:=(Command='include') or (Command='subfileinclude');
-    Result[N].Subfile:=(Command='subfile') or (Command='subfileinclude');
-    Result[N].Included:=not Result[N].ClearPage or (Only='') or (Pos(','+Name+',',Only)>0) or
-      (Pos(','+ChangeFileExt(Name,'')+',',Only)>0);
+    if Collect and IsTeXInputCommand(Command) then begin
+      Spec:=ReadTeXInput(Text,Command,P); Exit(True);
+    end;
   end;
 end;
-function DocumentInputs(const Text,Path,Preamble:string; const Engine:string):TTeXInputs;
+function ScanInputs(const Source,Path:string; var Only:string; Collect:Boolean; const Engine:string;
+  const Folders:TStringArray=nil; Exists:TInputExists=nil):TTeXInputs;
+var P,A,N:Integer; Spec:TTeXInputSpec; Name,Text,Parent:string; Search:TStringArray;
+begin
+  if Collect then begin if not MayHaveInputs(Source) then Exit(nil); end
+  else if Pos('\includeonly',Source)=0 then Exit(nil);
+  Text:=Source; if Engine<>'' then Text:=ActiveTeXSource(Source,Engine);
+  Result:=nil; P:=1; N:=0; Parent:=ExtractFileDir(ExpandFileName(Path));
+  Search:=Folders; if Collect and (Search=nil) then Search:=TStringArray.Create(Parent);
+  while NextInput(Text,P,Only,Collect,A,Spec) do begin
+    if N=Length(Result) then SetLength(Result,Max(4,N*2));
+    Result[N].First:=A; Result[N].After:=P-1; Result[N].Command:=Spec.Command;
+    Result[N].Path:=Spec.Resolve(Parent,Search,Result[N].Folders,Exists);
+    Result[N].ClearPage:=(Spec.Command='include') or (Spec.Command='subfileinclude') or
+      (Spec.Command='includefrom') or (Spec.Command='subincludefrom');
+    Result[N].Subfile:=(Spec.Command='subfile') or (Spec.Command='subfileinclude');
+    Result[N].Included:=True;
+    if Result[N].ClearPage and (Only<>'') then begin
+      Name:=Spec.Target;
+      if ((Length(Folders)>1) and (Copy(Spec.Command,1,3)='sub')) and (Result[N].Path<>'') then
+        Name:=RelativeTeXPath(Folders[0],Result[N].Path);
+      Result[N].Included:=(Pos(','+Name+',',Only)>0) or (Pos(','+ChangeFileExt(Name,'')+',',Only)>0);
+    end;
+    Inc(N);
+  end;
+  SetLength(Result,N);
+end;
+function DocumentInputs(const Text,Path,Preamble:string; const Engine:string;
+  const Folders:TStringArray; Exists:TInputExists):TTeXInputs;
 var Only:string;
 begin
-  Only:=''; ScanInputs(Preamble,'',Only,False,Engine); Result:=ScanInputs(Text,Path,Only,True,Engine);
+  Only:=''; ScanInputs(Preamble,'',Only,False,Engine);
+  Result:=ScanInputs(Text,Path,Only,True,Engine,Folders,Exists);
 end;
 function InputLink(const Text:string; Offset:Integer; out Name:string; out First,Last:Integer):Boolean;
-var P,A,Depth,NameStart:Integer; Command:string;
+var P,A:Integer; Only:string; Spec:TTeXInputSpec;
 begin
-  Result:=False; Name:=''; First:=-1; Last:=-1; P:=1; Depth:=0;
+  Result:=False; Name:=''; First:=-1; Last:=-1; P:=1; Only:='';
   if (Offset<0) or (Offset>Length(Text)) then Exit;
-  while P<=Length(Text) do begin
-    if Text[P]='%' then begin while (P<=Length(Text)) and (Text[P]<>#10) do Inc(P); Continue; end;
-    if Text[P]='{' then Inc(Depth) else if Text[P]='}' then Dec(Depth);
-    if Text[P]<>'\' then begin Inc(P); Continue; end;
-    A:=P; if not ReadDocumentCommand(Text,P,Command) then Continue;
-    if (Depth<>0) or not IsTeXInputCommand(Command) then Continue;
-    SkipTeXSpace(Text,P); NameStart:=P; if Copy(Text,P,1)='{' then Inc(NameStart);
-    Name:=ReadInputName(Text,Command,P);
-    if (Offset>=A-1) and (Offset<=P-1) and (ResolveTeXInput(Name,'')<>'') then begin
-      First:=NameStart-1; Last:=First+Length(Name);
-      while (First<Last) and (Text[First+1] in [' ',#9,#10,#13]) do Inc(First);
-      while (Last>First) and (Text[Last] in [' ',#9,#10,#13]) do Dec(Last);
-      Exit(True);
+  while NextInput(Text,P,Only,True,A,Spec) do begin
+    if A>Offset then Exit;
+    if (Offset<=P-1) and (Spec.Name<>'') then begin
+      Name:=Spec.Target; First:=Spec.First; Last:=Spec.After;
+      Exit(ResolveTeXInput(Name,'')<>'');
     end;
   end;
 end;
@@ -161,16 +263,7 @@ begin
   end;
 end;
 function ResolveTeXInput(const Name,ParentPath:string):string;
-var Value:string;
-begin
-  Result:=''; Value:=Trim(Name); if Value='' then Exit;
-  if (Pos('\',Value)>0) or (Pos('#',Value)>0) or (Pos('$',Value)>0) then Exit;
-  if ExtractFileExt(Value)='' then Value:=Value+'.tex';
-  if (ExtractFileDrive(Value)='') and not (Value[1] in ['/','\']) then Value:=IncludeTrailingPathDelimiter(ExtractFileDir(ParentPath))+Value;
-  Result:=ExpandFileName(Value);
-  { TeX appends .tex to chapter names containing dots as well. }
-  if not FileExists(Result) and FileExists(Result+'.tex') then Result:=Result+'.tex';
-end;
+begin Result:=InputPath(Name,ExtractFileDir(ParentPath)); end;
 constructor TTeXProject.Create;
 begin
   inherited Create; FEngine:='pdflatex'; FOverrides:=TSourceBuffers.Create; FCache:=TSourceBuffers.Create; FStack:=TStringList.Create;
@@ -180,98 +273,111 @@ begin
 end;
 destructor TTeXProject.Destroy;
 begin FStack.Free; FCache.Free; FOverrides.Free; inherited Destroy; end;
+function TTeXProject.HasBuffer(const Path:string):Boolean;
+begin Result:=FOverrides.IndexOf(Path)>=0; end;
 procedure TTeXProject.SetSource(const Path,Text:string);
 begin
   if Path<>'' then FOverrides[ExpandFileName(Path)]:=Text;
 end;
-function TTeXProject.HasSource(const Path:string):Boolean;
-begin Result:=(FOverrides.IndexOf(ExpandFileName(Path))>=0) or FileExists(Path); end;
-function TTeXProject.ReadSource(const Path:string):string;
-var I:Integer; Stream:TFileStream; Key:string;
+function TTeXProject.TryReadSource(const Path:string; out Value:string; Original:PAnsiString):Boolean;
+var I,CacheIndex:Integer; Key,Disk:string;
 begin
-  Key:=ExpandFileName(Path); I:=FOverrides.IndexOf(Key); if I>=0 then Exit(FOverrides.ValueFromIndex[I]);
-  I:=FCache.IndexOf(Key); if I>=0 then Exit(FCache.ValueFromIndex[I]); Result:='';
-  if not FileExists(Key) then begin Warning:='Cannot read subfile: '+Key; Exit; end;
-  Stream:=TFileStream.Create(Key,fmOpenRead or fmShareDenyNone);
-  try
-    if Stream.Size>8*1024*1024 then begin Warning:='Subfile exceeds the 8 MiB preview limit: '+Key; Exit; end;
-    SetLength(Result,Stream.Size); if Result<>'' then Stream.ReadBuffer(Result[1],Length(Result));
-  finally Stream.Free; end;
-  FCache[Key]:=Result;
+  Key:=ExpandFileName(Path); I:=FOverrides.IndexOf(Key); Value:='';
+  if (I<0) or (Original<>nil) then begin
+    CacheIndex:=FCache.IndexOf(Key);
+    if CacheIndex>=0 then Disk:=FCache.ValueFromIndex[CacheIndex]
+    else if FileExists(Key) then begin
+      try Disk:=ReadTeXSourceFile(Key,MaxProjectBytes);
+      except on E:EStreamError do begin Warning:=E.Message; Exit(False); end; end;
+      FCache[Key]:=Disk;
+    end else if I<0 then begin Warning:='Cannot read subfile: '+Key; Exit(False); end;
+  end;
+  if I>=0 then Value:=FOverrides.ValueFromIndex[I] else Value:=Disk;
+  if Original<>nil then Original^:=Disk;
+  Result:=True;
 end;
-function TTeXProject.Expand(const Text,Path:string; Depth:Integer; Links:TStrings):string;
-var Start:Integer; Value:string; Document:TTeXDocument; Inputs:TTeXInputs; Link:TTeXInput; Output:TMemoryStream;
-  procedure Append(const S:string);
-  begin if S<>'' then Output.WriteBuffer(S[1],Length(S)); end;
+function TTeXProject.ReadSource(const Path:string):string;
 begin
-  if Depth>32 then begin Warning:='Subfile nesting exceeds 32 levels.'; Exit(Text); end;
-  if Links=nil then Inputs:=ScanInputs(Text,Path,FIncludeOnly,True,FEngine)
-  else Inputs:=ScanInputs(Text,Path,FIncludeOnly,True);
-  if Length(Inputs)=0 then Exit(Text);
-  Output:=TMemoryStream.Create; Start:=0;
-  try
-    for Link in Inputs do begin
-      if Link.Path='' then Continue;
-      if (Links=nil) and not Link.Included then begin
-        Append(Copy(Text,Start+1,Link.First-Start));
-        if Link.ClearPage then Append('\clearpage'+LineEnding);
-        Start:=Link.After; Continue;
-      end;
-      if Links<>nil then if Links.IndexOf(Link.Path)<0 then Links.Add(Link.Path);
-      if FStack.IndexOf(Link.Path)>=0 then begin Warning:='Recursive subfile: '+Link.Path; Continue; end;
-      Value:=ReadSource(Link.Path);
-      if (FOverrides.IndexOf(Link.Path)<0) and (FCache.IndexOf(Link.Path)<0) then Continue;
-      Inc(FBytes,Length(Value)); if FBytes>8*1024*1024 then begin Warning:='Expanded preview exceeds 8 MiB.'; Break; end;
-      if Link.Subfile then begin
-        Document:=TTeXDocument.Create;
-        try
-          Document.Parse(Value);
-          if Document.Preamble<>'' then Value:=Copy(Value,Length(Document.Preamble)+1,
-            Length(Value)-Length(Document.Preamble)-Length(Document.Ending));
-        finally Document.Free; end;
-      end;
-      FStack.Add(Link.Path);
-      try Value:=Expand(Value,Link.Path,Depth+1,Links); finally FStack.Delete(FStack.Count-1); end;
-      Append(Copy(Text,Start+1,Link.First-Start));
-      if Link.ClearPage then Append('\clearpage'+LineEnding);
-      if not Link.ClearPage and InputNeedsSpace(Text,Link.First) then Append(' ');
-      Append(Value);
-      if (Value<>'') and not (Value[Length(Value)] in [#10,#13]) then Append(LineEnding);
-      if Link.ClearPage then Append('\clearpage'+LineEnding);
-      Start:=Link.After;
+  TryReadSource(Path,Result);
+end;
+procedure TTeXProject.Expand(const Text,Path:string; Output:TProjectText; Links:TStrings; FollowingLine:Boolean; const Folders:TStringArray);
+var Start,BodyFirst,Limit:Integer; Value:string; Document:TTeXDocument; Inputs:TTeXInputs; Link:TTeXInput; NextLine:Boolean;
+begin
+  Start:=0; Limit:=InputBodyEnd(Text,Length(Text),FollowingLine);
+  if FStack.Count>33 then Warning:='Subfile nesting exceeds 32 levels.'
+  else if Links=nil then Inputs:=ScanInputs(Text,Path,FIncludeOnly,True,FEngine,Folders,@HasBuffer)
+  else Inputs:=ScanInputs(Text,Path,FIncludeOnly,True,'',Folders,@HasBuffer);
+  for Link in Inputs do begin
+    if Link.Path='' then Continue;
+    if Links<>nil then begin
+      if Links.IndexOf(Link.Path)<0 then Links.Add(Link.Path);
+    end else if not Link.Included then begin
+      Output.Append(Text,Start,Link.First);
+      if Link.ClearPage then Output.Append(Output.FClearPage);
+      Start:=Link.After; Continue;
     end;
-    Append(Copy(Text,Start+1,MaxInt)); SetLength(Result,Output.Size);
-    if Result<>'' then Move(Output.Memory^,Result[1],Length(Result));
-  finally Output.Free; end;
+    if FStack.IndexOf(Link.Path)>=0 then begin Warning:='Recursive subfile: '+Link.Path; Continue; end;
+    if not TryReadSource(Link.Path,Value) then Continue;
+    Inc(FBytes,Length(Value)); if FBytes>MaxProjectBytes then begin Warning:='Expanded preview exceeds 8 MiB.'; Break; end;
+    if Link.Subfile then begin
+      Document:=TTeXDocument.Create;
+      try
+        Document.Parse(Value);
+        if Document.Preamble<>'' then Value:=Document.SourceWith('','');
+      finally Document.Free; end;
+    end;
+    if Output<>nil then begin
+      Output.Append(Text,Start,Link.First);
+      BodyFirst:=Output.BeginInput(Link.ClearPage,InputNeedsSpace(Text,Link.First));
+    end;
+    FStack.Add(Link.Path);
+    NextLine:=not Link.ClearPage and InputEndsLine(Text,Link.After,Limit,FollowingLine);
+    try Expand(Value,Link.Path,Output,Links,NextLine,Link.Folders); finally FStack.Delete(FStack.Count-1); end;
+    if Output<>nil then Output.EndInput(BodyFirst,Link.ClearPage,NextLine);
+    Start:=Link.After;
+  end;
+  if Output<>nil then Output.Append(Text,Start,Limit);
 end;
 function TTeXProject.Expanded(const Text,Path:string; const Preamble:string):string;
+var Output:TProjectText;
 begin
-  Warning:=''; FIncludeOnly:=''; ScanInputs(Preamble,'',FIncludeOnly,False,FEngine); FBytes:=Length(Text); FStack.Clear; FStack.Add(ExpandFileName(Path));
-  Result:=Expand(Text,Path,0,nil);
+  Warning:=''; if not MayHaveInputs(Text) then Exit(Text);
+  FIncludeOnly:=''; ScanInputs(Preamble,'',FIncludeOnly,False,FEngine); FBytes:=Length(Text); FStack.Clear; FStack.Add(ExpandFileName(Path));
+  Output:=TProjectText.Create(Text);
+  try Expand(Text,Path,Output,nil); Result:=Output.Finish; finally Output.Free; end;
 end;
 procedure TTeXProject.LinkedFiles(const Text,Path:string; Dest:TStrings);
 begin
-  Dest.Clear; Warning:=''; FIncludeOnly:=''; FBytes:=Length(Text); FStack.Clear; FStack.Add(ExpandFileName(Path)); Expand(Text,Path,0,Dest);
+  Dest.Clear; Warning:=''; FIncludeOnly:=''; FBytes:=Length(Text); FStack.Clear; FStack.Add(ExpandFileName(Path)); Expand(Text,Path,nil,Dest);
 end;
-function TTeXProject.RootFile(const Text,Path:string):string;
-var Lines:TStringList; I,P:Integer; Line,Command,Options,Name:string;
+function TeXDirective(const Text,Key:string):string;
+var P,A,Q:Integer; Name:string;
 begin
-  Result:=''; Lines:=TStringList.Create;
-  try
-    Lines.Text:=Text;
-    for I:=0 to Lines.Count-1 do begin
-      Line:=Trim(Lines[I]); if Pos('% !tex root',LowerCase(Line))<>1 then Continue;
-      P:=Pos('=',Line); if P>0 then Exit(ResolveTeXInput(Copy(Line,P+1,MaxInt),Path));
-    end;
-  finally Lines.Free; end;
-  P:=1;
+  Result:=''; P:=1; if Pos('%',Text)=0 then Exit;
   while P<=Length(Text) do begin
-    if Text[P]='%' then begin while (P<=Length(Text)) and (Text[P]<>#10) do Inc(P); Continue; end;
-    if Text[P]<>'\' then begin Inc(P); Continue; end;
-    Command:=ReadTeXCommand(Text,P);
-    if Command<>'documentclass' then Continue;
-    SkipTeXSpace(Text,P); Options:=''; if Copy(Text,P,1)='[' then Options:=ReadTeXGroup(Text,P,'[',']');
-    Name:=ReadTeXGroup(Text,P,'{','}'); if Name='subfiles' then Result:=ResolveTeXInput(Options,Path); Exit;
+    P:=PosEx('!',Text,P); if P=0 then Exit;
+    A:=P-1; Inc(P);
+    while (A>0) and (Text[A] in [' ',#9]) do Dec(A);
+    if (A=0) or (Text[A]<>'%') or not SameText(Copy(Text,P,3),'TeX') then Continue;
+    Dec(A); while (A>0) and (Text[A] in [' ',#9]) do Dec(A);
+    if (A>0) and not (Text[A] in [#10,#13]) and
+      not ((A=3) and (Copy(Text,1,3)=#$EF#$BB#$BF)) then Continue;
+    A:=P+3; Q:=A;
+    while (Q<=Length(Text)) and not (Text[Q] in ['=',#10,#13]) do Inc(Q);
+    if (Q>Length(Text)) or (Text[Q]<>'=') then Continue;
+    Name:=LowerCase(Trim(Copy(Text,A,Q-A))); if Name='ts-program' then Name:='program';
+    if Name<>Key then Continue;
+    A:=TeXHeader(Text).BeginAt; if (A>0) and (A<P) then Exit;
+    A:=Q+1; Q:=A; while (Q<=Length(Text)) and not (Text[Q] in [#10,#13]) do Inc(Q);
+    Exit(Trim(Copy(Text,A,Q-A)));
   end;
+end;
+class function TTeXProject.RootFile(const Text,Path:string):string;
+var Options,Name:string;
+begin
+  Result:=ResolveTeXInput(TeXDirective(Text,'root'),Path);
+  if Result<>'' then Exit;
+  DocumentClassOptions(Text,Options,Name);
+  if Name='subfiles' then Result:=ResolveTeXInput(Options,Path);
 end;
 end.

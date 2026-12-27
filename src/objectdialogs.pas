@@ -16,14 +16,18 @@ type
     function Source(out Caret:Integer):string;
   end;
   TTheoremSpec=class
-    Name,Title,Style,Shared,Within,OriginalName,OriginalDeclaration:string;
+    Name,Title,Style,Shared,Within,OriginalDeclaration:string;
+    OriginalStart:Integer;
     Starred:Boolean;
-    function Declaration:string;
+    function Declaration(WithStyle:Boolean=True; const EOL:string=LineEnding):string;
   end;
   TTheoremDialog=class(TForm)
   private
     FSource:string;
     FSpecs:TObjectList;
+    FSlots:array of record Start,After:Integer; Style:string; end;
+    FPackageAt:Integer;
+    FHasPackage:Boolean;
     FUpdating:Boolean;
     procedure SelectTheorem(Sender:TObject);
     procedure Changed(Sender:TObject);
@@ -123,6 +127,7 @@ type
     function Source:string;
   end;
 implementation
+uses SourceRanges, TeXInputs;
 function LabelAt(D:TForm; const Title:string; X,Y:Integer):TLabel;
 begin Result:=TLabel.Create(D); Result.Parent:=D; Result.SetBounds(X,Y,180,22); Result.Caption:=Title; end;
 function EditAt(D:TForm; X,Y,W:Integer):TEdit;
@@ -159,26 +164,26 @@ begin
 end;
 function TPDFDialog.Source:string;
 begin Result:=PDFInclusionSource(Trim(FileName.Text),Trim(Pages.Text),Trim(Options.Text)); end;
-procedure TPDFDialog.Browse(Sender:TObject);
+procedure ChooseGraphic(Edit:TEdit; const Directory,Filter:string);
 var D:TOpenDialog;
 begin
-  D:=TOpenDialog.Create(Self);
+  D:=TOpenDialog.Create(Edit);
   try
-    D.Filter:='PDF files|*.pdf|All files|*'; D.InitialDir:=Directory;
-    if D.Execute then begin
-      if Directory='' then FileName.Text:=D.FileName
-      else FileName.Text:=StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(Directory),D.FileName),'\','/',[rfReplaceAll]);
-    end;
+    D.Filter:=Filter+'|All files|*'; D.InitialDir:=Directory;
+    if D.Execute then Edit.Text:=RelativeTeXPath(Directory,D.FileName);
   finally D.Free; end;
 end;
+procedure TPDFDialog.Browse(Sender:TObject);
+begin ChooseGraphic(FileName,Directory,'PDF files|*.pdf'); end;
 procedure TPDFDialog.Accept(Sender:TObject);
 begin
   if Trim(FileName.Text)='' then begin FileName.SetFocus; Exit; end;
   ModalResult:=mrOK;
 end;
-function TTheoremSpec.Declaration:string;
+function TTheoremSpec.Declaration(WithStyle:Boolean; const EOL:string):string;
 begin
-  Result:='\theoremstyle{'+Style+'}'+LineEnding+'\newtheorem'; if Starred then Result:=Result+'*';
+  Result:=''; if WithStyle then Result:='\theoremstyle{'+Style+'}'+EOL;
+  Result:=Result+'\newtheorem'; if Starred then Result:=Result+'*';
   Result:=Result+'{'+Name+'}'; if not Starred and (Shared<>'') then Result:=Result+'['+Shared+']';
   Result:=Result+'{'+Title+'}'; if not Starred and (Shared='') and (Within<>'') then Result:=Result+'['+Within+']';
 end;
@@ -252,7 +257,7 @@ var I:Integer;
 begin
   FUpdating:=True;
   try
-    List.Items.Clear; Shared.Items.Clear; Shared.Items.Add('');
+    ClearListBox(List); Shared.Items.Clear; Shared.Items.Add('');
     for I:=0 to FSpecs.Count-1 do begin List.Items.Add(TTheoremSpec(FSpecs[I]).Name); Shared.Items.Add(TTheoremSpec(FSpecs[I]).Name); end;
     List.ItemIndex:=Min(Index,List.Items.Count-1);
   finally FUpdating:=False; end;
@@ -301,59 +306,47 @@ begin
   ModalResult:=mrOK;
 end;
 procedure TTheoremDialog.Load(const Preamble:string);
-var P:Integer; Cmd,CurrentStyle:string; S:TTheoremSpec;
+var P,N:Integer; CurrentStyle:string; S:TTheoremSpec; Item:TTeXPreambleItem;
 begin
-  FSource:=Preamble; FSpecs.Clear; P:=1; CurrentStyle:='plain';
-  while P<=Length(Preamble) do begin
-    if Preamble[P]='%' then begin while (P<=Length(Preamble)) and (Preamble[P]<>#10) do Inc(P); Continue; end;
-    if Preamble[P]<>'\' then begin Inc(P); Continue; end;
-    Cmd:=ReadTeXCommand(Preamble,P);
-    if Cmd='theoremstyle' then CurrentStyle:=ReadTeXGroup(Preamble,P,'{','}')
-    else if Cmd='newtheorem' then begin
-      S:=TTheoremSpec.Create; S.Style:=CurrentStyle; S.Starred:=(P<=Length(Preamble)) and (Preamble[P]='*'); if S.Starred then Inc(P);
-      S.Name:=ReadTeXGroup(Preamble,P,'{','}'); SkipTeXSpace(Preamble,P);
-      if (P<=Length(Preamble)) and (Preamble[P]='[') then S.Shared:=ReadTeXGroup(Preamble,P,'[',']');
-      S.Title:=ReadTeXGroup(Preamble,P,'{','}'); SkipTeXSpace(Preamble,P);
-      if (P<=Length(Preamble)) and (Preamble[P]='[') then S.Within:=ReadTeXGroup(Preamble,P,'[',']');
-      S.OriginalName:=S.Name; S.OriginalDeclaration:=S.Declaration;
-      FSpecs.Add(S);
-    end;
+  FSource:=Preamble; FSpecs.Clear; FSlots:=nil; P:=1; CurrentStyle:='plain'; FHasPackage:=False; FPackageAt:=0;
+  while NextPreambleItem(Preamble,P,Item) do begin
+    if Item.Name='begin' then Break;
+    if not Item.Complete then Continue;
+    if IsPackageCommand(Item.Name) and TeXListContains(StripTeXComments(Item.Argument),'amsthm') then FHasPackage:=True;
+    if (Item.Name<>'theoremstyle') and (Item.Name<>'newtheorem') then Continue;
+    if FPackageAt=0 then FPackageAt:=Item.Start;
+    if Item.Name='theoremstyle' then begin CurrentStyle:=Item.Argument; Continue; end;
+    N:=Length(FSlots); SetLength(FSlots,N+1);
+    FSlots[N].Start:=Item.Start; FSlots[N].After:=P; FSlots[N].Style:=CurrentStyle;
+    S:=TTheoremSpec.Create; S.Style:=CurrentStyle; S.OriginalStart:=Item.Start;
+    S.Starred:=Item.Theorem.Starred; S.Name:=Item.Theorem.Name; S.Title:=Item.Theorem.Title;
+    S.Shared:=Item.Theorem.Shared; S.Within:=Item.Theorem.Within;
+    S.OriginalDeclaration:=S.Declaration; FSpecs.Add(S);
   end;
   RefreshList(0);
 end;
 function TTheoremDialog.Preamble:string;
-var P,A,I:Integer; Cmd,EnvName,CurrentStyle,Replacement:string; Used:array of Boolean; S:TTheoremSpec; HasPackage:Boolean;
+var I,K,P,At:Integer; EOL,Added:string; S:TTheoremSpec; NeedStyle,Rewritten:Boolean;
 begin
-  Result:=FSource; P:=1; CurrentStyle:='plain'; SetLength(Used,FSpecs.Count); HasPackage:=Pos('amsthm',Result)>0;
-  while P<=Length(Result) do begin
-    if Result[P]='%' then begin while (P<=Length(Result)) and (Result[P]<>#10) do Inc(P); Continue; end;
-    if Result[P]<>'\' then begin Inc(P); Continue; end;
-    A:=P; Cmd:=ReadTeXCommand(Result,P);
-    if not HasPackage and (FSpecs.Count>0) and ((Cmd='theoremstyle') or (Cmd='newtheorem')) then begin
-      { Basic LaTeX declarations may predate amsthm. Load the package before
-        any style command introduced while editing those declarations. }
-      Replacement:='\usepackage{amsthm}'+LineEnding; Insert(Replacement,Result,A);
-      Inc(A,Length(Replacement)); Inc(P,Length(Replacement)); HasPackage:=True;
-    end;
-    if Cmd='theoremstyle' then CurrentStyle:=ReadTeXGroup(Result,P,'{','}')
-    else if Cmd='newtheorem' then begin
-      if (P<=Length(Result)) and (Result[P]='*') then Inc(P);
-      EnvName:=ReadTeXGroup(Result,P,'{','}'); SkipTeXSpace(Result,P);
-      if (P<=Length(Result)) and (Result[P]='[') then ReadTeXGroup(Result,P,'[',']');
-      ReadTeXGroup(Result,P,'{','}'); I:=P; SkipTeXSpace(Result,I);
-      if (I<=Length(Result)) and (Result[I]='[') then begin ReadTeXGroup(Result,I,'[',']'); P:=I; end;
-      Replacement:='';
-      for I:=0 to FSpecs.Count-1 do if TTheoremSpec(FSpecs[I]).OriginalName=EnvName then begin
-        S:=TTheoremSpec(FSpecs[I]);
-        if S.Declaration=S.OriginalDeclaration then Replacement:=Copy(Result,A,P-A)
-        else Replacement:=S.Declaration+LineEnding+'\theoremstyle{'+CurrentStyle+'}'; Used[I]:=True; Break;
-      end;
-      Delete(Result,A,P-A); Insert(Replacement,Result,A); P:=A+Length(Replacement);
+  Result:=''; P:=1; K:=0; Rewritten:=False; EOL:=SourceLineBreak(FSource);
+  for I:=0 to High(FSlots) do with FSlots[I] do begin
+    Result:=Result+Copy(FSource,P,Start-P); P:=After;
+    if (K>=FSpecs.Count) or (TTheoremSpec(FSpecs[K]).OriginalStart<>Start) then Continue;
+    S:=TTheoremSpec(FSpecs[K]); Inc(K);
+    if S.Declaration=S.OriginalDeclaration then Result:=Result+Copy(FSource,Start,After-Start)
+    else begin
+      Rewritten:=True; NeedStyle:=(Style<>S.Style) or not FHasPackage;
+      Result:=Result+S.Declaration(NeedStyle,EOL);
+      if Style<>S.Style then Result:=Result+EOL+'\theoremstyle{'+Style+'}';
     end;
   end;
-  Replacement:=''; for I:=0 to FSpecs.Count-1 do if not Used[I] then Replacement:=Replacement+TTheoremSpec(FSpecs[I]).Declaration+LineEnding;
-  if (FSpecs.Count>0) and not HasPackage then Replacement:='\usepackage{amsthm}'+LineEnding+Replacement;
-  P:=Pos('\begin{document}',Result); if P=0 then P:=Length(Result)+1; Insert(Replacement,Result,P);
+  Result:=Result+Copy(FSource,P,MaxInt); Added:='';
+  for I:=K to FSpecs.Count-1 do Added:=Added+TTheoremSpec(FSpecs[I]).Declaration(True,EOL)+EOL;
+  At:=PreambleInsertionPoint(Result); InsertSourceLines(Result,At,Added);
+  if not FHasPackage and (Rewritten or (Added<>'')) then begin
+    if FPackageAt>0 then At:=Min(At,FPackageAt);
+    InsertSourceLines(Result,At,'\usepackage{amsthm}');
+  end;
 end;
 constructor TTableDialog.Create(AOwner:TComponent);
 begin
@@ -405,7 +398,7 @@ end;
 procedure TTableLinesDialog.Load(Model:TTeXTable);
 var I:Integer; S:string;
 begin
-  FModel:=Model; Horizontal.Items.Clear; Vertical.Items.Clear;
+  FModel:=Model; ClearListBox(Horizontal); ClearListBox(Vertical);
   for I:=0 to Model.Rows.Count do begin S:='After row '+IntToStr(I); if I=0 then S:='Top'; if I=Model.Rows.Count then S:='Bottom'; Horizontal.Items.Add(S); end;
   for I:=0 to Model.Columns.Count do begin S:='After column '+IntToStr(I); if I=0 then S:='Left'; if I=Model.Columns.Count then S:='Right'; Vertical.Items.Add(S); end;
   Horizontal.ItemIndex:=0; Vertical.ItemIndex:=0; Selected(nil);
@@ -513,14 +506,7 @@ begin
   ModalResult:=mrOK;
 end;
 procedure TFigureDialog.Browse(Sender:TObject);
-var D:TOpenDialog;
-begin
-  D:=TOpenDialog.Create(Self);
-  try
-    D.Filter:='Images|*.png;*.jpg;*.jpeg;*.pdf;*.bmp|All files|*'; D.InitialDir:=Directory;
-    if D.Execute then begin if Directory<>'' then FileName.Text:=StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(Directory),D.FileName),'\','/',[rfReplaceAll]) else FileName.Text:=D.FileName; end;
-  finally D.Free; end;
-end;
+begin ChooseGraphic(FileName,Directory,'Images|*.png;*.jpg;*.jpeg;*.pdf;*.bmp'); end;
 procedure TFigureDialog.Load(const Source:string; const SelectedImage:string; InsertImage:Boolean);
 var P,I:Integer; Options:TStringList; Root:TMathNode; D:TFloatDialog;
   procedure Find(N:TMathNode);
@@ -580,7 +566,7 @@ begin
   Result:=ImageSource; if not UseFloat.Checked then Exit;
   if Pos('\begin{figure',FSource)=1 then begin
     if FImage='' then Result:=LineEnding+Result+LineEnding;
-    Result:=Copy(FSource,1,FImageStart)+Result+Copy(FSource,FImageEnd+1,MaxInt);
+    Result:=ReplaceSourceRange(FSource,FImageStart,FImageEnd,Result);
     D:=TFloatDialog.Create(Self);
     try D.Load(Result); D.CaptionText.Text:=CaptionText.Text; D.RemoveCaption.Checked:=CaptionText.Text='';
       D.LabelText.Text:=LabelText.Text; D.CaptionPosition.ItemIndex:=CaptionPosition.ItemIndex; D.Placement.Text:=Placement.Text;

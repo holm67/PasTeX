@@ -9,7 +9,7 @@ type
 function FontSymbolRun(const Body:string; Fonts:TStrings; out Plan:string; MathMode:Boolean=False):Boolean;
 function DecodeSymbolRun(const Plan:string; out Run:TSymbolRun):Boolean;
 implementation
-uses SysUtils, Math, TeXMacros, TeXFontData, TeXStyles;
+uses TeXDimensions, SysUtils, Math, TeXMacros, TeXFontData;
 function DecodeSymbolRun(const Plan:string; out Run:TSymbolRun):Boolean;
 var Entries,Fields:TStringList; I:Integer; F:TFormatSettings;
 begin
@@ -43,12 +43,10 @@ var Run:TSymbolRun; F:TFormatSettings; Depth,I:Integer; Valid:Boolean;
     X:=X+Metric.Chars[Code].Width;
   end;
   function Dimension(const Code:string; var P:Integer):Double;
-  var A:Integer;
+  var Value:TTeXQuantity;
   begin
-    SkipTeXSpace(Code,P); A:=P;
-    while (P<=Length(Code)) and (Code[P] in ['0'..'9','-','+','.']) do Inc(P);
-    while (P<=Length(Code)) and (Code[P] in ['a'..'z']) do Inc(P);
-    Result:=TeXStyleDimension(Copy(Code,A,P-A),10)/10;
+    if ReadTeXQuantity(Code,P,FontLengths(10),qDimension,Value) then
+      Result:=Value.Value/(10*ScaledPointsPerPoint) else Result:=0;
   end;
   procedure Read(const Code:string; var X:Double; Y:Double; Font:string; InMath:Boolean);
   var P,A,Slot,Base,I,First,Last,ArgumentCount:Integer; Command,Group,Family,Template,Expanded:string; Shift,Width,Start:Double;

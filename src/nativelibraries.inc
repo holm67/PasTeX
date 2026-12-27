@@ -1,15 +1,15 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
   procedure PlaceNode(Node:TPrimitive);
   const Directions:array[0..7] of string=('right','left','above','below','above right','above left','below right','below left');
-  var Direction,Value,Reference,Distance:string; I,K,P:Integer; Other:TPrimitive; DX,DY,Gap,MinX,MinY,MaxX,MaxY:Double; Center:TDiagramPoint;
+  var Direction,Value,Reference,Distance:string; I,K,P:Integer; Other:TPrimitive; DX,DY,Gap,MinX,MinY,MaxX,MaxY:Double;
   begin
     for Direction in Directions do begin
       Value:=PlainLabel(NodeStyle.Values[Direction]); K:=Pos('of ',Value); if K=0 then Continue;
       Reference:=Trim(Copy(Value,K+3,MaxInt)); I:=Nodes.IndexOf(Reference); if I<0 then Continue; Other:=TPrimitive(Nodes.Objects[I]);
       Distance:=GlobalStyle.Values['node distance']; P:=Pos(' and ',Distance);
       if P>0 then if (Direction='right') or (Direction='left') then Distance:=Copy(Distance,P+5,MaxInt) else Distance:=Copy(Distance,1,P-1);
-      Gap:=LengthPoints(Distance,10*72/72.27,DocumentTextWidth(Context));
-      Gap:=LengthPoints(Trim(Copy(Value,1,K-1)),Gap,DocumentTextWidth(Context)); DX:=0; DY:=0;
+      Gap:=LengthPoints(Distance,10*72/72.27);
+      Gap:=LengthPoints(Trim(Copy(Value,1,K-1)),Gap); DX:=0; DY:=0;
       if Pos('right',Direction)>0 then DX:=Other.NodeHalfW+Node.LabelW/2+Gap;
       if Pos('left',Direction)>0 then DX:=-Other.NodeHalfW-Node.LabelW/2-Gap;
       if Pos('above',Direction)>0 then DY:=Other.NodeHalfH+Node.LabelH/2+Gap;
@@ -25,17 +25,17 @@
       MinX:=Min(MinX,Other.NodeCenter.X-Other.NodeHalfW); MaxX:=Max(MaxX,Other.NodeCenter.X+Other.NodeHalfW);
       MinY:=Min(MinY,Other.NodeCenter.Y-Other.NodeHalfH); MaxY:=Max(MaxY,Other.NodeCenter.Y+Other.NodeHalfH);
     end;
-    if MinX=MaxDouble then Exit; Gap:=LengthPoints(NodeStyle.Values['inner sep'],3.33,DocumentTextWidth(Context));
+    if MinX=MaxDouble then Exit; Gap:=LengthPoints(NodeStyle.Values['inner sep'],3.33);
     Node.NodeCenter:=PointAt((MinX+MaxX)/2,(MinY+MaxY)/2); Node.Points[0]:=Node.NodeCenter;
     Node.LabelW:=MaxX-MinX+2*Gap; Node.LabelH:=MaxY-MinY+2*Gap;
   end;
   procedure NodeOutline(Node:TPrimitive);
   var Border:TPrimitive; X,Y,Gap:Double; Center:TDiagramPoint;
   begin
-    Gap:=LengthPoints(NodeStyle.Values['inner sep'],Scene.FontPoints/3*72/72.27,DocumentTextWidth(Context));
+    Gap:=LengthPoints(NodeStyle.Values['inner sep'],Scene.FontPoints/3*72/72.27);
     X:=Max(0.1,Node.LabelW/2+Gap); Y:=Max(0.1,Node.LabelH/2+Gap);
-    X:=Max(X,LengthPoints(NodeStyle.Values['minimum width'],0,DocumentTextWidth(Context))/2);
-    Y:=Max(Y,LengthPoints(NodeStyle.Values['minimum height'],0,DocumentTextWidth(Context))/2);
+    X:=Max(X,LengthPoints(NodeStyle.Values['minimum width'],0)/2);
+    Y:=Max(Y,LengthPoints(NodeStyle.Values['minimum height'],0)/2);
     Node.NodeCircle:=NodeStyle.IndexOfName('circle')>=0;
     if Node.NodeCircle then begin X:=Max(X,Y); Y:=X; end;
     Node.NodeHalfW:=X; Node.NodeHalfH:=Y; Center:=Node.NodeCenter;
@@ -66,7 +66,7 @@
       for Direction in Directions do if Style.IndexOfName(Prefix+' '+Direction)>=0 then begin
         Value:=Style.Values[Prefix+' '+Direction]; Distance:=1;
         if Numeric(Value,Distance) then Distance:=Distance*Scale
-        else Distance:=LengthPoints(Value,72/2.54,DocumentTextWidth(Context))*Scale/(72/2.54);
+        else Distance:=LengthPoints(Value,72/2.54)*Scale/(72/2.54);
         Result:=PointAt(0,0);
         case Direction of
           'right':Result.X:=Distance; 'left':Result.X:=-Distance;
@@ -101,7 +101,7 @@
     finally VertexOptions.Free; end;
   end;
   function AnglePicture(const Code:string):Boolean;
-  var P,K,I:Integer; Value,Name,Text:string; A,B,C:TDiagramPoint; Start,Finish,Radius,Eccentricity,T:Double; Arc:TPrimitive; Entry:TDiagramOption;
+  var P,K,I:Integer; Value,Name,Text:string; A,B,C:TDiagramPoint; Start,Finish,Radius,Eccentricity,T:Double; Arc:TPrimitive;
   begin
     Result:=False; P:=1; Value:=ReadTeXGroup(Code,P,'{','}');
     if Copy(Value,1,6)<>'angle=' then Exit; Value:=Copy(Value,7,MaxInt); K:=Pos('--',Value); if K=0 then Exit;
@@ -110,7 +110,7 @@
     Name:='('+Copy(Value,1,K-1)+')'; P:=1; if not Coordinate(Name,P,A) then Exit;
     Name:='('+Copy(Value,K+2,MaxInt)+')'; P:=1; if not Coordinate(Name,P,C) then Exit;
     Start:=ArcTan2(B.Y-A.Y,B.X-A.X); Finish:=ArcTan2(C.Y-A.Y,C.X-A.X); while Finish<Start do Finish:=Finish+2*Pi;
-    Radius:=LengthPoints(Style.Values['angle radius'],0.5*Scale,DocumentTextWidth(Context)); Eccentricity:=1;
+    Radius:=LengthPoints(Style.Values['angle radius'],0.5*Scale); Eccentricity:=1;
     Numeric(Style.Values['angle eccentricity'],Eccentricity);
     Arc:=TPrimitive.Create; ApplyStyle(Arc); Scene.Items.Add(Arc);
     for I:=0 to 32 do begin T:=Start+(Finish-Start)*I/32; Point(Arc,PointAt(A.X*Scale+Radius*Cos(T),A.Y*Scale+Radius*Sin(T))); end;
@@ -119,7 +119,7 @@
     Result:=True;
   end;
   procedure Hatch(Path:TPrimitive);
-  var Polygon,Crossings,Line:TDiagramPoints; Name:string; Color:TColor; Bounds:array[0..3] of Double; P:TDiagramPoint; I,J,K:Integer; Step,T:Double; Part:TPrimitive;
+  var Polygon,Crossings,Line:TDiagramPoints; Name:string; Color:TColor; Bounds:array[0..3] of Double; P:TDiagramPoint; I:Integer; Step,T:Double; Part:TPrimitive;
     procedure Stripe(X1,Y1,X2,Y2:Double);
     var H,I,J:Integer; Swap:TDiagramPoint;
     begin
@@ -184,8 +184,8 @@
       ReadOptions(PlainLabel(Style.Values['decoration']),Fields); Name:=Fields.Values['name'];
       if Name='' then for Candidate in Names do if Fields.IndexOfName(Candidate)>=0 then begin Name:=Candidate; Break; end;
       if IndexStr(Name,['snake','zigzag','coil','brace'])<0 then Exit(False);
-      Amplitude:=LengthPoints(Fields.Values['amplitude'],2.5*72/72.27,DocumentTextWidth(Context));
-      Segment:=LengthPoints(Fields.Values['segment length'],10*72/72.27,DocumentTextWidth(Context));
+      Amplitude:=LengthPoints(Fields.Values['amplitude'],2.5*72/72.27);
+      Segment:=LengthPoints(Fields.Values['segment length'],10*72/72.27);
       Path.Points:=DecoratedPath(Path.Points,Name,Amplitude,Segment,Fields.IndexOfName('mirror')>=0);
     finally Fields.Free; end;
   end;

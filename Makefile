@@ -19,7 +19,7 @@ debug:
 release: $(addprefix release-,$(WIDGETSETS))
 linux: release
 $(addprefix release-,$(WIDGETSETS)): release-%:
-	$(LAZBUILD) $(LAZFLAGS) --ws=$* --build-mode=Release pastex.lpi
+	$(LAZBUILD) $(LAZFLAGS) --ws=$* --build-all --build-mode=Release pastex.lpi
 $(addprefix linux-,$(WIDGETSETS)): linux-%: release-%
 clean:
 	rm -rf bin

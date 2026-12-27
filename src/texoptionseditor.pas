@@ -29,7 +29,7 @@ type
     property OnChange:TNotifyEvent read FChange write FChange;
   end;
 implementation
-uses UnicodeEdits, Math, TeXMacros;
+uses UnicodeEdits, Math, TeXMacros, UITheme;
 function OptionCaption(const Value:string):string;
 begin Result:=Trim(Value); if Result='' then Result:='(new option)'; end;
 constructor TTeXOptionsEditor.Create(AOwner:TComponent);
@@ -73,7 +73,7 @@ var P,A:Integer;
 begin
   FUpdating:=True; OptionsList.Items.BeginUpdate;
   try
-    FText:=Value; FOptions.Clear; OptionsList.Items.Clear; A:=1;
+    FText:=Value; FOptions.Clear; ClearListBox(OptionsList); A:=1;
     while A<=Length(Value) do begin
       P:=TopLevelDelimiter(Value,',',A); if P=0 then P:=Length(Value)+1;
       FOptions.Add(Copy(Value,A,P-A)); OptionsList.Items.Add(OptionCaption(FOptions[FOptions.Count-1])); A:=P+1;

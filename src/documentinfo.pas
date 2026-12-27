@@ -15,7 +15,7 @@ function DocumentStatistics(const Source,Body:string):TDocumentStatistics;
 implementation
 uses SysUtils, Math, Character, Controls, ExtCtrls, LazUTF8, TeXMacros, UITheme;
 function DocumentStatistics(const Source,Body:string):TDocumentStatistics;
-var P,Q,N:Integer; Code:Cardinal; Command,Environment,MathEnd:string; InWord:Boolean;
+var P,Q,N,First,After,Finish:Integer; Code:Cardinal; Command,Environment,MathEnd:string; InWord:Boolean;
   procedure SkipArgument;
   begin
     SkipTeXSpace(Body,P);
@@ -49,7 +49,7 @@ begin
     end;
     if Body[P]='\' then begin
       Q:=P; if ReadTeXDefinition(Body,Q) then begin P:=Q; Continue; end;
-      Command:=ReadTeXCommand(Body,P);
+      Command:=ReadBodyCommand(Body,P);
       if (Command='(') or (Command='[') then begin
         if Command='(' then MathEnd:='\)' else MathEnd:='\]'; InWord:=False;
       end else if (Command='begin') or (Command='end') then begin
@@ -61,13 +61,10 @@ begin
         (Command='cite') or (Command='citep') or (Command='citet') or (Command='input') or
         (Command='include') or (Command='includegraphics') or (Command='url') then SkipArgument
       else if Command='href' then SkipArgument
-      else if Command='verb' then begin
-        if Copy(Body,P,1)='*' then Inc(P);
-        if P<=Length(Body) then begin
-          Command:=Body[P]; Inc(P);
-          while (P<=Length(Body)) and (Body[P]<>Command) and not (Body[P] in [#10,#13]) do CharacterAt;
-          if Copy(Body,P,1)=Command then Inc(P);
-        end;
+      else if ReadInlineLiteral(Body,Command,P,First,After) then begin
+        Finish:=P; P:=First;
+        while P<After do CharacterAt;
+        P:=Finish;
       end else if (Command='LaTeX') or (Command='TeX') then begin
         if not InWord then Inc(Result.Words); InWord:=True;
       end else if (Command='\') or (Command='newline') or (Command='par') or (Command='item') then InWord:=False;
@@ -98,7 +95,7 @@ begin
     if (FileName<>'') and (FindFirst(FileName,faAnyFile,Entry)=0) then begin
       try
         Details.Lines.Add('Saved file size: '+IntToStr(Entry.Size)+' bytes');
-        Details.Lines.Add('Last saved: '+DateTimeToStr(FileDateToDateTime(Entry.Time)));
+        Details.Lines.Add('Last saved: '+DateTimeToStr(Entry.TimeStamp));
       finally FindClose(Entry); end;
     end;
     Details.Lines.Add('Current source size: '+IntToStr(Length(Source))+' bytes (UTF-8)');

@@ -6,33 +6,52 @@ uses Classes, SysUtils, Types, Graphics, TeXFontData;
 type
   TNativeTeXPart=record Font:string; Code:Integer; X,Y:Double; end;
   TNativeTeXGlyph=class
+    Kind:string;
+    Next,References:Integer;
+    SizeKey:Int64;
+    NaturalSize:Boolean;
     Parts:array of TNativeTeXPart;
-    Left,Top,Width,Height,Advance,Above,TeXHeight,TeXDepth:Double;
+    Left,Top,Width,Height,Advance,Above,TeXHeight,TeXDepth,MathItalic:Double;
+    FaceScale:Double;
+    function ItalicCorrection(AutoItalic:Boolean):Double;
     destructor Destroy; override;
-    function Draw(Canvas:TCanvas; const Bounds:TRect; Color:TColor=clDefault; PixelsPerEm:Double=0):Boolean;
+    function Draw(Canvas:TCanvas; const Bounds:TRect; Color:TColor=clDefault; PixelsPerEm:Double=0; WidthScale:Double=1):Boolean;
   end;
-function CreateNativeTeXGlyph(const Kind:string; NeededHeight:Double):TNativeTeXGlyph;
+function CreateNativeTeXGlyph(const Kind:string; NeededHeight:Double; Size:PTeXMathSize=nil):TNativeTeXGlyph;
 function NativeTeXFontsAvailable:Boolean;
 function NativeTeXFaceCount:Integer;
+function HasNativeTeXFace(const Name:string):Boolean;
 function NativeTeXGlyphCacheCount:Integer;
 procedure ClearNativeTeXGlyphCache;
 procedure TrimNativeTeXFaces;
+function NativeTextAdvances(const Path:string):PTextAdvances;
 function NativeMonospaceFont(const Path:string):Boolean;
 implementation
-uses Math, Dynlibs, freetypehdyn, FPImage, FPWritePNG, PreviewImage, UITheme, PlatformLibraries, TeXSymbolRuns;
+uses Math, Contnrs, Dynlibs, freetypehdyn, PreviewImage, UITheme, PlatformLibraries, TeXSymbolRuns, TeXFontShapes, SourceBuffers;
 const FaceLimit=32;
       RasterLimit=96;
       RasterPixels=2000000;
+      MapEntryLimit=256;
 type
   TFace=class
+    Name:string;
     Handle:PFT_Face;
+    Sloped:Boolean;
     LastUsed:QWord;
     Data:TMemoryStream;
     Names:array of string;
+    Latin:PTextAdvances;
+    function GlyphIndex(Code:Integer):FT_UInt;
     destructor Destroy; override;
+  end;
+  TFontMapEntry=class
+    Outline,Encoding:string;
   end;
   TSelectMap=function(Face:PFT_Face; Encoding:LongWord):Integer; cdecl;
   TNameIndex=function(Face:PFT_Face; Name:PChar):FT_UInt; cdecl;
+  PPostHeader=^TPostHeader;
+  TPostHeader=record Format,ItalicAngle:FT_Long; end;
+  TGetSfntTable=function(Face:PFT_Face; Tag:Integer):PPostHeader; cdecl;
   TMemoryFace=function(LibraryHandle:PFT_Library; Data:PByte; Size,Index:FT_Long; var Face:PFT_Face):Integer; cdecl;
   TFreeTypeAPI=record
     Init:TFT_Init_FreeType;
@@ -41,6 +60,7 @@ type
     FileFace:TFT_New_Face;
     CharIndex:TFT_Get_Char_Index;
     NameIndex:TNameIndex;
+    GetSfntTable:TGetSfntTable;
     LoadGlyph:TFT_Load_Glyph;
     SetSize:TFT_Set_Char_Size;
     SetTransform:TFT_Set_Transform;
@@ -51,19 +71,19 @@ type
   end;
   TRasterEntry=record
     Glyph:TNativeTeXGlyph;
-    Picture:TPicture;
-    Surface:TPreviewSurface;
+    Image:TPreviewRaster;
     W,H:Integer;
-    PixelsPerEm:Double;
+    PixelsPerEm,WidthScale:Double;
     Color:TColor;
     Stamp:QWord;
   end;
-var Engine:PFT_Library; Faces:TStringList; Initialized,Ready:Boolean; LibraryHandle:TLibHandle;
+var Engine:PFT_Library; Faces:TObjectList; Initialized,Ready:Boolean; LibraryHandle:TLibHandle;
     SelectMap:TSelectMap; MemoryFace:TMemoryFace; API:TFreeTypeAPI;
     Rasters:array[0..RasterLimit-1] of TRasterEntry; Clock:QWord;
+    FontMap:TStringList; FontMapStamp:string;
 procedure FreeRaster(Index:Integer);
 begin
-  FreeAndNil(Rasters[Index].Surface); FreeAndNil(Rasters[Index].Picture); Rasters[Index].Glyph:=nil;
+  FreeAndNil(Rasters[Index].Image); Rasters[Index].Glyph:=nil;
 end;
 destructor TNativeTeXGlyph.Destroy;
 var I:Integer;
@@ -78,17 +98,19 @@ procedure TrimNativeTeXFaces;
 var I:Integer; Now:QWord;
 begin
   Now:=GetTickCount64;
-  for I:=Faces.Count-1 downto 0 do if Now-TFace(Faces.Objects[I]).LastUsed>1000 then begin
-    Faces.Objects[I].Free; Faces.Delete(I);
-  end;
+  for I:=Faces.Count-1 downto 0 do if Now-TFace(Faces[I]).LastUsed>1000 then Faces.Delete(I);
 end;
 function NativeTeXGlyphCacheCount:Integer;
 var I:Integer;
 begin
-  Result:=0; for I:=0 to High(Rasters) do if Rasters[I].Picture<>nil then Inc(Result);
+  Result:=0; for I:=0 to High(Rasters) do if Rasters[I].Image<>nil then Inc(Result);
 end;
 destructor TFace.Destroy;
-begin if Handle<>nil then API.DoneFace(Handle); Data.Free; inherited Destroy; end;
+begin
+  if Handle<>nil then API.DoneFace(Handle);
+  if Latin<>nil then FreeMem(Latin);
+  Data.Free; inherited Destroy;
+end;
 function NativeTeXFontsAvailable:Boolean;
 var Names:array[0..2] of string; Name:string;
 begin
@@ -109,6 +131,7 @@ begin
     Pointer(API.FileFace):=GetProcedureAddress(LibraryHandle,'FT_New_Face');
     Pointer(API.CharIndex):=GetProcedureAddress(LibraryHandle,'FT_Get_Char_Index');
     Pointer(API.NameIndex):=GetProcedureAddress(LibraryHandle,'FT_Get_Name_Index');
+    Pointer(API.GetSfntTable):=GetProcedureAddress(LibraryHandle,'FT_Get_Sfnt_Table');
     Pointer(API.LoadGlyph):=GetProcedureAddress(LibraryHandle,'FT_Load_Glyph');
     Pointer(API.SetSize):=GetProcedureAddress(LibraryHandle,'FT_Set_Char_Size');
     Pointer(API.SetTransform):=GetProcedureAddress(LibraryHandle,'FT_Set_Transform');
@@ -127,32 +150,61 @@ begin
   end;
   Result:=Ready;
 end;
-function MappedFont(const Name:string; out EncodingFile:string):string;
-var Map:TextFile; Path,Line,Token:string; P,A:Integer;
+procedure ReadFontMap(const Path,Name:string; Requested:TFontMapEntry);
+var Map:TextFile; Buffer:array[0..65535] of Byte;
+    Line,Token,Alias:string; A,P,N,PrefixLength,I:Integer;
+    Entry:TFontMapEntry; Found:Boolean;
 begin
-  Result:=''; EncodingFile:=''; Path:=FindTeXFile('pdftex.map'); if Path='' then Exit;
-  { Read only the matching entry, rather than retaining the complete map.
-    TFM aliases and their encodings are selected by the user's TeX setup. }
-  AssignFile(Map,Path);
-  try Reset(Map); except Exit; end;
+  PrefixLength:=Min(5,Length(Name)); Found:=False;
+  AssignFile(Map,Path); SetTextBuf(Map,Buffer,SizeOf(Buffer));
+  try Reset(Map); except on EInOutError do Exit; end;
   try
     while not EOF(Map) do begin
-      ReadLn(Map,Line); Line:=TrimLeft(Line); P:=1;
-      while (P<=Length(Line)) and not (Line[P] in [' ',#9]) do Inc(P);
-      if Copy(Line,1,P-1)<>Name then Continue;
-      while P<=Length(Line) do begin
+      ReadLn(Map,Line); N:=Length(Line); A:=1;
+      while (A<=N) and (Line[A] in [' ',#9]) do Inc(A);
+      if (A+PrefixLength-1>N) or not CompareMem(@Line[A],@Name[1],PrefixLength) then begin
+        if Found then Break;
+        Continue;
+      end;
+      P:=A+PrefixLength;
+      while (P<=N) and not (Line[P] in [' ',#9]) do Inc(P);
+      Alias:=Copy(Line,A,P-A);
+      if Alias=Name then begin
+        if Found then Continue;
+        Entry:=Requested; Found:=True;
+      end else begin
+        { A streaming scan has seen every earlier definition of this alias. }
+        if (FontMap.Count>=MapEntryLimit) or FontMap.Find(Alias,I) then Continue;
+        Entry:=TFontMapEntry.Create; FontMap.AddObject(Alias,Entry);
+      end;
+      while P<=N do begin
         if Line[P]<>'<' then begin Inc(P); Continue; end;
-        while (P<=Length(Line)) and (Line[P] in ['<','[']) do Inc(P); A:=P;
-        while (P<=Length(Line)) and not (Line[P] in [' ',#9,'"']) do Inc(P);
+        while (P<=N) and (Line[P] in ['<','[']) do Inc(P); A:=P;
+        while (P<=N) and not (Line[P] in [' ',#9,'"']) do Inc(P);
         Token:=Copy(Line,A,P-A);
         case LowerCase(ExtractFileExt(Token)) of
-          '.pfb','.pfa':Result:=FindTeXFile(Token);
-          '.enc':EncodingFile:=FindTeXFile(Token);
+          '.pfb','.pfa':Entry.Outline:=Token;
+          '.enc':Entry.Encoding:=Token;
         end;
       end;
-      Break;
     end;
   finally CloseFile(Map); end;
+end;
+function MappedFont(const Name:string; out EncodingFile:string):string;
+var Path,Stamp:string; I:Integer; Entry:TFontMapEntry;
+begin
+  Result:=''; EncodingFile:=''; if Name='' then Exit;
+  Path:=FindTeXFile('pdftex.map'); Stamp:=PreviewFileStamp(Path); if Stamp='' then Exit;
+  Stamp:=Path+'|'+Stamp;
+  if Stamp<>FontMapStamp then begin FontMap.Clear; FontMapStamp:=Stamp; end;
+  if FontMap.Find(Name,I) then Entry:=TFontMapEntry(FontMap.Objects[I])
+  else begin
+    if FontMap.Count>=MapEntryLimit then FontMap.Clear;
+    Entry:=TFontMapEntry.Create; FontMap.AddObject(Name,Entry);
+    ReadFontMap(Path,Name,Entry);
+  end;
+  if Entry.Outline<>'' then Result:=FindTeXFile(Entry.Outline);
+  if Entry.Encoding<>'' then EncodingFile:=FindTeXFile(Entry.Encoding);
 end;
 procedure LoadEncoding(Entry:TFace; const Path:string);
 var Lines:TStringList; Source:string; P,A,N:Integer;
@@ -175,16 +227,34 @@ begin
     end;
   finally Lines.Free; end;
 end;
-function GetFace(const Name:string):PFT_Face;
+function SlopedFace(Face:PFT_Face):Boolean;
+const PostTable=5; { FT_SFNT_POST }
+var Header:PPostHeader;
+begin
+  { LuaTeX uses the PostScript angle, including slanted faces marked regular. }
+  if Assigned(API.GetSfntTable) then begin
+    Header:=API.GetSfntTable(Face,PostTable);
+    if Header<>nil then Exit(Header^.ItalicAngle<>0);
+  end;
+  Result:=(Face^.style_flags and FT_STYLE_FLAG_ITALIC)<>0;
+end;
+function GetFace(const Name:string):TFace;
 var I:Integer; Entry:TFace; Path,EncodingFile:string; Encoding:LongWord;
 begin
   Result:=nil; if not NativeTeXFontsAvailable then Exit;
-  I:=Faces.IndexOf(Name);
-  if I>=0 then begin TFace(Faces.Objects[I]).LastUsed:=GetTickCount64; Result:=TFace(Faces.Objects[I]).Handle; Faces.Move(I,Faces.Count-1); Exit; end;
+  { Adjacent glyphs usually use the same face. Match exact TeX names and
+    file paths, starting at the most recently used entry. }
+  for I:=Faces.Count-1 downto 0 do begin
+    Entry:=TFace(Faces[I]); if Entry.Name<>Name then Continue;
+    Entry.LastUsed:=GetTickCount64;
+    if I<Faces.Count-1 then Faces.Move(I,Faces.Count-1);
+    if Entry.Handle<>nil then Result:=Entry;
+    Exit;
+  end;
   { Glyph plans retain names, not face pointers. Evict the least recently
     used face so a newly selected document font never loses its outlines. }
-  if Faces.Count>=FaceLimit then begin Faces.Objects[0].Free; Faces.Delete(0); end;
-  Entry:=TFace.Create; Entry.LastUsed:=GetTickCount64; Faces.AddObject(Name,Entry);
+  if Faces.Count>=FaceLimit then Faces.Delete(0);
+  Entry:=TFace.Create; Entry.Name:=Name; Entry.LastUsed:=GetTickCount64; Faces.Add(Entry);
   Encoding:=$41444243; EncodingFile:='';
   if FileExists(Name) then begin Path:=Name; Encoding:=$756E6963; end
   else begin
@@ -204,25 +274,46 @@ begin
       Reading bytes also supports Unicode font paths on Windows. }
     LoadEncoding(Entry,EncodingFile);
     if (SelectMap(Entry.Handle,Encoding)<>0) and (Length(Entry.Names)=0) then begin API.DoneFace(Entry.Handle); Entry.Handle:=nil; end;
-    Result:=Entry.Handle;
+    if Entry.Handle<>nil then begin Entry.Sloped:=SlopedFace(Entry.Handle); Result:=Entry; end;
   except Result:=nil; end;
 end;
-function GlyphIndex(Face:PFT_Face; const Font:string; Code:Integer):FT_UInt;
-var I:Integer; Entry:TFace;
+function TFace.GlyphIndex(Code:Integer):FT_UInt;
 begin
   if Code<0 then Exit(FT_UInt(-Code-1));
-  I:=Faces.IndexOf(Font);
-  if I>=0 then begin
-    Entry:=TFace(Faces.Objects[I]);
-    if (Code>=0) and (Code<Length(Entry.Names)) then Exit(API.NameIndex(Face,PChar(Entry.Names[Code])));
+  if Code<Length(Names) then Exit(API.NameIndex(Handle,PChar(Names[Code])));
+  Result:=API.CharIndex(Handle,Code);
+end;
+function HasNativeTeXFace(const Name:string):Boolean;
+begin Result:=GetFace(Name)<>nil; end;
+function NativeTextAdvances(const Path:string):PTextAdvances;
+var Entry:TFace; Face:PFT_Face; Code:Integer; Index:FT_UInt;
+begin
+  { Keep the TeX ligature program with the metrics of the selected OpenType
+    outlines. Only text faces need the Latin character cache. }
+  Result:=nil; if Path='' then Exit;
+  Entry:=GetFace(Path); if Entry=nil then Exit;
+  if Entry.Latin=nil then begin
+    Face:=Entry.Handle; if Face^.units_per_EM=0 then Exit;
+    Entry.Latin:=AllocMem(SizeOf(TTextAdvances));
+    Entry.Latin^.Units:=Face^.units_per_EM;
+    for Code:=Low(Entry.Latin^.Widths) to High(Entry.Latin^.Widths) do begin
+      Index:=Entry.GlyphIndex(OT1Unicode(Code));
+      if (Index<>0) and (API.LoadGlyph(Face,Index,FT_LOAD_NO_SCALE or FT_LOAD_NO_HINTING)=0) then
+        with Face^.glyph^.metrics do begin
+          Entry.Latin^.Widths[Code]:=EnsureRange(horiAdvance,0,High(Word));
+          Entry.Latin^.Above[Code]:=EnsureRange(horiBearingY,0,High(Word));
+          Entry.Latin^.Below[Code]:=EnsureRange(height-horiBearingY,0,High(Word));
+        end;
+    end;
   end;
-  Result:=API.CharIndex(Face,Code);
+  Result:=Entry.Latin;
 end;
 function NativeMonospaceFont(const Path:string):Boolean;
 const Samples='MiW0@. ';
-var Face:PFT_Face; I:Integer; Advance:FT_Pos;
+var Entry:TFace; Face:PFT_Face; I:Integer; Advance:FT_Pos;
 begin
-  Result:=False; Face:=GetFace(Path); if Face=nil then Exit;
+  Result:=False; Entry:=GetFace(Path); if Entry=nil then Exit;
+  Face:=Entry.Handle;
   API.SetTransform(Face,nil,nil); Advance:=0;
   for I:=1 to Length(Samples) do begin
     if API.LoadGlyph(Face,API.CharIndex(Face,Ord(Samples[I])),FT_LOAD_NO_SCALE or FT_LOAD_NO_HINTING)<>0 then Exit;
@@ -233,19 +324,35 @@ begin
 end;
 function NativeTeXFaceCount:Integer;
 begin Result:=Faces.Count; end;
-function CharInk(const Font:string; Code:Integer; out Bounds:FT_BBox; out Units:Double):Boolean;
-var Face:PFT_Face; Glyph:PFT_Glyph; Index:FT_UInt;
+function CharInk(const Font:string; Code:Integer; out Bounds:FT_BBox; out Units:Double; Advance:PDouble=nil):Boolean;
+var Entry:TFace; Face:PFT_Face; Glyph:PFT_Glyph; Index:FT_UInt;
 begin
-  Result:=False; Face:=GetFace(Font); if Face=nil then Exit;
+  Result:=False; Entry:=GetFace(Font); if Entry=nil then Exit;
+  Face:=Entry.Handle;
   API.SetTransform(Face,nil,nil);
-  Index:=GlyphIndex(Face,Font,Code); if Index=0 then Exit;
+  Index:=Entry.GlyphIndex(Code); if Index=0 then Exit;
   if API.LoadGlyph(Face,Index,FT_LOAD_NO_SCALE or FT_LOAD_NO_HINTING)<>0 then Exit;
   Glyph:=nil; if API.GetGlyph(Face^.glyph,Glyph)<>0 then Exit;
   try
     API.GetBounds(Glyph,ft_glyph_bbox_unscaled,Bounds); Units:=Face^.units_per_EM;
     Result:=(Units>0) and (Bounds.xMax>Bounds.xMin) and (Bounds.yMax>Bounds.yMin);
+    if Result and (Advance<>nil) then Advance^:=Face^.glyph^.metrics.horiAdvance/Units;
   finally API.DoneGlyph(Glyph); end;
 end;
+function TNativeTeXGlyph.ItalicCorrection(AutoItalic:Boolean):Double;
+var Entry:TFace; Thickness:Integer;
+begin
+  Result:=Left+Width-Advance;
+  if AutoItalic and (Length(Parts)=1) then begin
+    Entry:=GetFace(Parts[0].Font);
+    if (Entry=nil) or not Entry.Sloped or (Entry.Handle^.units_per_EM=0) then Exit(0);
+    Thickness:=Entry.Handle^.underline_thickness;
+    if Thickness<=0 then Thickness:=40;
+    Result:=Result+Thickness/(2*Entry.Handle^.units_per_EM);
+  end;
+  Result:=Max(0.0,Result);
+end;
+
 function FinishGlyph(G:TNativeTeXGlyph):Boolean;
 var Part:TNativeTeXPart; Bounds:FT_BBox; Units,L,R,T,B,Bottom,Right:Double; First:Boolean;
 begin
@@ -262,7 +369,7 @@ begin
   Result:=(G.Width>0) and (G.Height>0);
 end;
 function CompositeArrow(const Name:string; Points:Integer; Width:Double):TNativeTeXGlyph;
-var Left,Right,Bar,Family,Font:string; Code,N:Integer; X,Shift:Double; Metric:TTeXFontMetric; G:TNativeTeXGlyph;
+var Left,Right,Bar,Family,Font:string; Code,N:Integer; X,Shift,Join:Double; Metric:TTeXFontMetric; G:TNativeTeXGlyph;
   function SymbolWidth(const Symbol:string):Double;
   begin
     Result:=0;
@@ -333,13 +440,14 @@ begin
       Result.Advance:=Width;
     end else begin
       X:=0;
+      Join:=TeXFontMetric(TeXOpticalFont('cmsy',Points)).Dimension(6,1)/6;
       if Left<>'' then X:=Part(Left,0);
       if (Name='longmapsto') or (Name='longrightarrow') or (Name='Longrightarrow') or
          (Name='longleftarrow') or (Name='Longleftarrow') or (Name='implies') or (Name='impliedby') then begin
-        if X>0 then X:=X-1/6; X:=X+Part(Bar,X);
+        if X>0 then X:=X-Join; X:=X+Part(Bar,X);
       end;
       if Right<>'' then begin
-        if (X>0) and (Name<>'mapsto') and (Name<>'longmapsto') then X:=X-1/6;
+        if (X>0) and (Name<>'mapsto') and (Name<>'longmapsto') then X:=X-Join;
         X:=X+Part(Right,X);
       end;
       Result.Advance:=X;
@@ -347,11 +455,39 @@ begin
     if not FinishGlyph(Result) then FreeAndNil(Result);
   except FreeAndNil(Result); end;
 end;
-function CreateNativeTeXGlyph(const Kind:string; NeededHeight:Double):TNativeTeXGlyph;
+function CreateNativeTeXGlyph(const Kind:string; NeededHeight:Double; Size:PTeXMathSize):TNativeTeXGlyph;
 var Name,Family,Font,Token,Variant,LargeFamily:string; Code,Points,P,I,SmallCode,LargeCode,Steps,J,Copies:Integer;
     Metric:TTeXFontMetric; M:TTeXCharMetric; Recipe:TTeXRecipe;
     Total,StepHeight,Offset,Shift,Units:Double; Fixed,OperatorGlyph,Found:Boolean;
-    Face:PFT_Face; Bounds:FT_BBox; Run:TSymbolRun;
+    Advance,Ratio:Double; Letters:ShortString; Bounds:FT_BBox; Run:TSymbolRun;
+  procedure SelectDelimiter;
+  var Level:Integer; Em:Double;
+  begin
+    { TeX var_delimiter tries the small family at increasing text sizes
+      before consulting the extension font at the original math style. }
+    Code:=SmallCode;
+    if Size=nil then begin
+      Level:=0; Em:=10;
+    end else begin
+      Level:=Size^.Level; Em:=Size^.ExactPoints(Level);
+    end;
+    repeat
+      if Size<>nil then begin
+        Points:=Size^.Points(Level); Ratio:=Size^.ExactPoints(Level)/Em;
+      end;
+      Font:=TeXOpticalFont(Family,Points); Metric:=TeXFontMetric(Font);
+      M:=Metric.Chars[Code];
+      if Fixed or (M.Valid and ((M.Height+M.Depth)*Ratio>=NeededHeight-0.0001)) then Exit;
+      { LuaTeX's do_delimiter uses the current style for both families. }
+      if (Size<>nil) and Size^.SingleSizeDelimiter then Break;
+      Dec(Level);
+    until Level<0;
+    Code:=LargeCode; Ratio:=1;
+    if (Size<>nil) and (LargeFamily='cmex') then begin
+      Font:=Size^.ExtensionFont;
+      Ratio:=Size^.ExtensionPoints/Em;
+    end else Font:=LargeFamily+'10';
+  end;
   procedure AddPart(AChar:Integer; X,Y:Double);
   var N:Integer;
   begin
@@ -366,7 +502,7 @@ var Name,Family,Font,Token,Variant,LargeFamily:string; Code,Points,P,I,SmallCode
 begin
   Result:=nil; if not NativeTeXFontsAvailable then Exit;
   Font:=''; Name:=Kind; Points:=10; SmallCode:=-1; LargeCode:=-1; Code:=-1;
-  OperatorGlyph:=False; Fixed:=False; Copies:=1;
+  OperatorGlyph:=False; Fixed:=False; Copies:=1; Ratio:=1;
   if Copy(Name,1,11)='symbol-run-' then begin
     if not DecodeSymbolRun(Copy(Name,12,MaxInt),Run) then Exit;
     Result:=TNativeTeXGlyph.Create; Result.Advance:=Run.Advance;
@@ -384,12 +520,25 @@ begin
     Font:=Copy(Token,1,P-1); Code:=StrToIntDef(Copy(Token,P+1,MaxInt),-1);
     if Code<0 then Exit;
     if Copy(Name,1,6)='glyph-' then Code:=-Code-1;
-    if not CharInk(Font,Code,Bounds,Units) then Exit;
-    Face:=GetFace(Font); Result:=TNativeTeXGlyph.Create;
-    Result.Advance:=Face^.glyph^.metrics.horiAdvance/Units;
+    if not CharInk(Font,Code,Bounds,Units,@Advance) then begin
+      if Code<0 then Exit;
+      Letters:=PresentationLetters(Code); if Letters='' then Exit;
+      Result:=TNativeTeXGlyph.Create;
+      for I:=1 to Length(Letters) do begin
+        if not CharInk(Font,Ord(Letters[I]),Bounds,Units,@Advance) then begin FreeAndNil(Result); Exit; end;
+        AddPart(Ord(Letters[I]),Result.Advance,0); Result.Advance:=Result.Advance+Advance;
+      end;
+      if not FinishGlyph(Result) then FreeAndNil(Result)
+      else begin Result.TeXHeight:=Result.Above; Result.TeXDepth:=Result.Height-Result.Above; end;
+      Exit;
+    end;
+    Result:=TNativeTeXGlyph.Create; Result.Advance:=Advance;
     Result.TeXHeight:=Max(0,Bounds.yMax/Units); Result.TeXDepth:=Max(0,-Bounds.yMin/Units);
     AddPart(Code,0,0);
-    if not FinishGlyph(Result) then FreeAndNil(Result);
+    Result.Left:=Bounds.xMin/Units; Result.Top:=Bounds.yMax/Units;
+    Result.Above:=Result.Top;
+    Result.Width:=(Bounds.xMax-Bounds.xMin)/Units;
+    Result.Height:=(Bounds.yMax-Bounds.yMin)/Units;
     Exit;
   end;
   if Copy(Name,1,6)='fixed-' then begin Delete(Name,1,6); Fixed:=True; end;
@@ -425,10 +574,7 @@ begin
     Code:=SmallCode; M:=Metric.Chars[Code];
     if not Fixed and (M.Height+M.Depth<NeededHeight-0.0001) then begin Font:=LargeFamily; Code:=LargeCode; end;
   end else if SmallCode>=0 then begin
-    Font:=Family+'10'; Code:=SmallCode; Metric:=TeXFontMetric(Font);
-    if not Metric.Valid then Exit;
-    M:=Metric.Chars[Code];
-    if not Fixed and (M.Height+M.Depth<NeededHeight-0.0001) then begin Font:=LargeFamily+'10'; Code:=LargeCode; end;
+    SelectDelimiter; NeededHeight:=NeededHeight/Ratio;
   end else if Copy(Name,1,5)='text-' then begin
     Token:=Copy(Name,6,MaxInt); P:=LastDelimiter('-',Token); if P=0 then Exit;
     Font:=Copy(Token,1,P-1); Code:=StrToIntDef(Copy(Token,P+1,MaxInt),-1);
@@ -445,9 +591,15 @@ begin
     Font:=TeXOpticalFont(Family,Points);
   end else if (Copy(Name,1,7)='mathbb-') or (Copy(Name,1,9)='mathfrak-') or
               (Copy(Name,1,8)='mathscr-') or (Copy(Name,1,8)='mathcal-') then begin
-    P:=Pos('-',Name); Token:=Copy(Name,P+1,MaxInt); if Length(Token)<>1 then Exit;
-    Code:=Ord(Token[1]); Family:=Copy(Name,1,P-1);
-    case Family of 'mathbb':Font:='msbm10'; 'mathfrak':Font:='eufm10'; 'mathscr':Font:='rsfs10'; 'mathcal':Font:='cmsy10'; end;
+    P:=Pos('-',Name); Family:=Copy(Name,1,P-1); Token:=Copy(Name,P+1,MaxInt);
+    P:=Pos('-',Token);
+    if P>0 then begin Points:=StrToIntDef(Copy(Token,1,P-1),10); Delete(Token,1,P); end;
+    if Length(Token)<>1 then Exit;
+    Code:=Ord(Token[1]);
+    case Family of
+      'mathbb':Font:='msbm'; 'mathfrak':Font:='eufm'; 'mathscr':Font:='rsfs'; 'mathcal':Font:='cmsy';
+    end;
+    Font:=TeXOpticalFont(Font,Points);
   end else if (Name='dot') or (Name='ddot') then begin
     Font:='cmr10'; if Name='dot' then Code:=$5F else Code:=$7F;
   end else if Copy(Name,1,3)='hat' then begin
@@ -462,7 +614,8 @@ begin
       else if Token='iiint' then begin Token:='int'; Copies:=3; end;
       if Token='iiiint' then begin Token:='int'; Copies:=4; end;
       if not TeXSymbol('\'+Token,Family,Code) or (Family<>'cmex') then Exit;
-      Font:='cmex10'; OperatorGlyph:=True;
+      if Size<>nil then Font:=Size^.ExtensionFont else Font:='cmex10';
+      OperatorGlyph:=True;
       if Pos('-display',Name)>0 then begin
         Metric:=TeXFontMetric(Font); if Metric.Chars[Code].Tag=2 then Code:=Metric.Chars[Code].Remainder;
       end;
@@ -479,8 +632,8 @@ begin
   if not Found then Exit;
   Result:=TNativeTeXGlyph.Create;
   try
-    Result.Advance:=M.Width;
-    if (SmallCode<0) and (Copy(Name,1,3)<>'hat') then Result.Advance:=M.Width+M.Italic;
+    if (SmallCode<0) and (Copy(Name,1,3)<>'hat') then Result.MathItalic:=M.Italic;
+    Result.Advance:=M.Width+Result.MathItalic;
     Result.TeXHeight:=M.Height; Result.TeXDepth:=M.Depth;
     if (M.Tag=3) and not Fixed then begin
       if M.Remainder>=Length(Metric.Recipes) then begin FreeAndNil(Result); Exit; end;
@@ -514,16 +667,26 @@ begin
       of their ink below their own baseline. }
     if OperatorGlyph then begin
       Shift:=(M.Depth-M.Height)/2+0.25;
+      Result.TeXHeight:=M.Height+Shift; Result.TeXDepth:=M.Depth-Shift;
       for I:=0 to High(Result.Parts) do Result.Parts[I].Y:=Result.Parts[I].Y+Shift;
     end;
-    if not FinishGlyph(Result) then FreeAndNil(Result);
+    if not FinishGlyph(Result) then FreeAndNil(Result)
+    else if Ratio<>1 then with Result do begin
+      FaceScale:=Ratio;
+      Left:=Left*Ratio; Top:=Top*Ratio; Above:=Above*Ratio;
+      Width:=Width*Ratio; Height:=Height*Ratio; Advance:=Advance*Ratio;
+      TeXHeight:=TeXHeight*Ratio; TeXDepth:=TeXDepth*Ratio;
+      for I:=0 to High(Parts) do begin
+        Parts[I].X:=Parts[I].X*Ratio; Parts[I].Y:=Parts[I].Y*Ratio;
+      end;
+    end;
   except FreeAndNil(Result); end;
 end;
-function TNativeTeXGlyph.Draw(Canvas:TCanvas; const Bounds:TRect; Color:TColor; PixelsPerEm:Double):Boolean;
-var Image:TFPMemoryImage; Writer:TFPWriterPNG; Stream:TMemoryStream; Picture:TPicture; Surface:TPreviewSurface;
-    Part:TNativeTeXPart; Face:PFT_Face; Glyph:PFT_Glyph; Bitmap:PFT_BitmapGlyph;
+function TNativeTeXGlyph.Draw(Canvas:TCanvas; const Bounds:TRect; Color:TColor; PixelsPerEm,WidthScale:Double):Boolean;
+var Image:TPreviewRaster;
+    Part:TNativeTeXPart; Entry:TFace; Face:PFT_Face; Glyph:PFT_Glyph; Bitmap:PFT_BitmapGlyph;
     Transform:FT_Matrix; Delta:FT_Vector; SX,SY,Scale:Double; W,H,X,Y,DX,DY,Pitch,Alpha,OldAlpha,Row:Integer;
-    Pixel:TFPColor; RGB:LongInt; Slot,I,Oldest:Integer; Pixels:Int64; ActualColor:TColor;
+    Pixel:PByte; RGB:LongInt; Slot,I,Oldest:Integer; Pixels:Int64; ActualColor:TColor;
 begin
   ActualColor:=Color; if ActualColor=clDefault then ActualColor:=InkColor;
   Result:=False; Scale:=PreviewCanvasScale(Canvas);
@@ -533,23 +696,22 @@ begin
   Inc(Clock); Slot:=0;
   for I:=0 to High(Rasters) do begin
     if (Rasters[I].Glyph=Self) and (Rasters[I].W=W) and (Rasters[I].H=H) and
-       (Rasters[I].Color=ActualColor) and (Rasters[I].PixelsPerEm=PixelsPerEm) and (Rasters[I].Picture<>nil) then begin
-      Rasters[I].Stamp:=Clock; Rasters[I].Surface.Draw(Canvas,Bounds,Rasters[I].Picture); Exit(True);
+       (Rasters[I].Color=ActualColor) and (Rasters[I].PixelsPerEm=PixelsPerEm) and (Rasters[I].WidthScale=WidthScale) then begin
+      Rasters[I].Stamp:=Clock; Rasters[I].Image.Draw(Canvas,Bounds); Exit(True);
     end;
-    if (Rasters[I].Picture=nil) or (Rasters[I].Stamp<Rasters[Slot].Stamp) then Slot:=I;
+    if (Rasters[I].Image=nil) or (Rasters[I].Stamp<Rasters[Slot].Stamp) then Slot:=I;
   end;
   FreeRaster(Slot);
-  Image:=TFPMemoryImage.Create(W,H); Writer:=TFPWriterPNG.Create; Stream:=TMemoryStream.Create;
-  Picture:=TPicture.Create; Surface:=TPreviewSurface.Create; Surface.PreserveColors:=True;
+  Image:=TPreviewRaster.Create(W,H);
   try
-    Pixel:=colTransparent;
-    for Y:=0 to H-1 do for X:=0 to W-1 do Image.Colors[X,Y]:=Pixel;
-    if PixelsPerEm>0 then begin SX:=PixelsPerEm; SY:=PixelsPerEm; end
+    if Image.Data=nil then Exit;
+    if PixelsPerEm>0 then begin SX:=PixelsPerEm*WidthScale; SY:=PixelsPerEm; end
     else begin SX:=W/Width; SY:=H/Height; end;
     RGB:=ColorToRGB(ActualColor);
     for Part in Parts do begin
-      Face:=GetFace(Part.Font); if Face=nil then Exit;
-      if API.SetSize(Face,0,Max(64,Round(SY*64)),72,72)<>0 then Exit;
+      Entry:=GetFace(Part.Font); if Entry=nil then Exit;
+      Face:=Entry.Handle;
+      if API.SetSize(Face,0,Max(64,Round(SY*IfThen(FaceScale>0,FaceScale,1.0)*64)),72,72)<>0 then Exit;
       Transform.xx:=Round(SX/SY*65536); Transform.yy:=65536; Transform.xy:=0; Transform.yx:=0;
       { Keep each part's fractional position until FreeType rasterizes it.
         Rounding a part's baseline first can move its last row outside the
@@ -560,7 +722,7 @@ begin
         Delta.x:=Round((Part.X-Left)*SX*64); Delta.y:=Round((Part.Y-Top)*SY*64);
       end;
       API.SetTransform(Face,@Transform,@Delta);
-      if API.LoadGlyph(Face,GlyphIndex(Face,Part.Font,Part.Code),FT_LOAD_NO_HINTING or FT_LOAD_NO_BITMAP)<>0 then Exit;
+      if API.LoadGlyph(Face,Entry.GlyphIndex(Part.Code),FT_LOAD_NO_HINTING or FT_LOAD_NO_BITMAP)<>0 then Exit;
       Glyph:=nil; if API.GetGlyph(Face^.glyph,Glyph)<>0 then Exit;
       try
         if API.ToBitmap(Glyph,FT_RENDER_MODE_NORMAL,nil,True)<>0 then Exit;
@@ -577,21 +739,20 @@ begin
           Row:=Y*Pitch; if Pitch<0 then Row:=(Integer(Bitmap^.bitmap.rows)-1-Y)*(-Pitch);
           for X:=0 to Integer(Bitmap^.bitmap.width)-1 do begin
             if (DX+X<0) or (DX+X>=W) then Continue;
-            Alpha:=PByte(Bitmap^.bitmap.buffer)[Row+X]*257; if Alpha=0 then Continue;
-            OldAlpha:=Image.Colors[DX+X,DY+Y].Alpha;
-            Pixel.Red:=(RGB and 255)*257; Pixel.Green:=((RGB shr 8) and 255)*257; Pixel.Blue:=((RGB shr 16) and 255)*257;
-            Pixel.Alpha:=Min(65535,OldAlpha+Alpha-(Int64(OldAlpha)*Alpha div 65535)); Image.Colors[DX+X,DY+Y]:=Pixel;
+            Alpha:=PByte(Bitmap^.bitmap.buffer)[Row+X]; if Alpha=0 then Continue;
+            Pixel:=Image.Data+(DY+Y)*Image.Stride+(DX+X)*4; OldAlpha:=Pixel[3];
+            Pixel[0]:=RGB and 255; Pixel[1]:=(RGB shr 8) and 255; Pixel[2]:=(RGB shr 16) and 255;
+            Pixel[3]:=OldAlpha+Alpha-OldAlpha*Alpha div 255;
           end;
         end;
       finally API.DoneGlyph(Glyph); end;
     end;
-    Writer.UseAlpha:=True; Image.SaveToStream(Stream,Writer); Stream.Position:=0; Picture.LoadFromStream(Stream);
-    Surface.Draw(Canvas,Bounds,Picture); Result:=True;
+    Image.Draw(Canvas,Bounds); Result:=True;
     { Keep both glyph count and total pixel memory bounded across editors. }
     if Int64(W)*H<=RasterPixels then begin
       repeat
         Pixels:=Int64(W)*H; Oldest:=-1;
-        for I:=0 to High(Rasters) do if Rasters[I].Picture<>nil then begin
+        for I:=0 to High(Rasters) do if Rasters[I].Image<>nil then begin
           Inc(Pixels,Int64(Rasters[I].W)*Rasters[I].H);
           if (Oldest<0) or (Rasters[I].Stamp<Rasters[Oldest].Stamp) then Oldest:=I;
         end;
@@ -599,18 +760,19 @@ begin
         FreeRaster(Oldest);
       until False;
       Rasters[Slot].Glyph:=Self; Rasters[Slot].W:=W; Rasters[Slot].H:=H;
-      Rasters[Slot].PixelsPerEm:=PixelsPerEm;
+      Rasters[Slot].PixelsPerEm:=PixelsPerEm; Rasters[Slot].WidthScale:=WidthScale;
       Rasters[Slot].Color:=ActualColor; Rasters[Slot].Stamp:=Clock;
-      Rasters[Slot].Picture:=Picture; Rasters[Slot].Surface:=Surface; Picture:=nil; Surface:=nil;
+      Rasters[Slot].Image:=Image; Image:=nil;
     end;
-  finally Surface.Free; Picture.Free; Stream.Free; Writer.Free; Image.Free; end;
+  finally Image.Free; end;
 end;
-var I:Integer;
 initialization
-  Faces:=TStringList.Create;
+  Faces:=TObjectList.Create(True);
+  FontMap:=TStringList.Create; FontMap.CaseSensitive:=True; FontMap.UseLocale:=False;
+  FontMap.Sorted:=True; FontMap.OwnsObjects:=True;
 finalization
   ClearNativeTeXGlyphCache;
-  for I:=0 to Faces.Count-1 do Faces.Objects[I].Free;
+  FontMap.Free;
   Faces.Free;
   if Engine<>nil then API.Done(Engine);
   if LibraryHandle<>NilHandle then UnloadLibrary(LibraryHandle);

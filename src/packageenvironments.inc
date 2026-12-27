@@ -24,7 +24,7 @@ var D:TParagraphDraft; Body,Title,Option,Field:TMathNode; B,Header:TDraftBox;
   end;
   function ColorOption(const Key,Default:string):TColor;
   var V:string;
-  begin V:=Options.Values[Key]; if V='' then V:=Default; Result:=NamedColor(V); end;
+  begin V:=Options.Values[Key]; if V='' then V:=Default; Result:=DocumentColor(V,'',HeadingContext); end;
   function Content(N:TMathNode; W:Integer; Color:TColor; const Style:string):TDraftBox;
   begin
     D:=TParagraphDraft.Create;
@@ -55,7 +55,7 @@ begin
     Position:=ReadTeXGroup(Node.Prefix,P,'[',']');
     HeightSpec:=ReadTeXGroup(Node.Prefix,P,'[',']');
     Inner:=ReadTeXGroup(Node.Prefix,P,'[',']'); if Inner='' then Inner:=Position;
-    Value:=ReadTeXGroup(Node.Prefix,P,'{','}'); Points:=MeasureEm(FMathBaseSize)/MathFontPoints(0);
+    Value:=ReadTeXGroup(Node.Prefix,P,'{','}'); Points:=FPointPixels;
     Target:=Max(1,DraftDimension(Value,MeasureEm(Size),Width,Width,Points));
     B:=Content(Body,Target,FDefaultColor,''); Result.Children.Add(B); Result.W:=Target;
     if (B.H=0) and not HideEditingMarks and (B.Children.Count>0) then begin
@@ -75,10 +75,7 @@ begin
   Options:=TStringList.Create;
   try
     Settings:=HeadingContext; P:=1;
-    while P<=Length(Settings) do begin
-      if Settings[P]='%' then begin while (P<=Length(Settings)) and (Settings[P]<>#10) do Inc(P); Continue; end;
-      if Settings[P]<>'\' then begin Inc(P); Continue; end;
-      I:=P; if ReadTeXDefinition(Settings,P) then Continue; P:=I; Name:=ReadTeXCommand(Settings,P);
+    while NextTeXCommand(Settings,P,Name) do begin
       if Name='tcbset' then ReadOptions(ReadTeXGroup(Settings,P,'{','}'));
     end;
     P:=1; ReadTeXCommand(Node.Prefix,P); ReadTeXGroup(Node.Prefix,P,'{','}');
@@ -96,20 +93,20 @@ begin
     if Options.Values['outer arc']<>'' then OuterArc:=Max(0,Dimension('outer arc','0pt'));
     if (Options.Values['sharp corners']='true') or (Options.Values['sharpish corners']='true') then begin Arc:=0; OuterArc:=0; end;
     Result.Shape:=21; Result.Color:=ColorOption('colframe','black!75'); Result.FillColor:=ColorOption('colback','black!5');
-    Result.AccentHeight:=Rule; Result.AccentWidth:=2*OuterArc; Result.BoxInnerArc:=2*Arc; Top:=0;
+    Result.Art.AccentHeight:=Rule; Result.Art.AccentWidth:=2*OuterArc; Result.Art.BoxInnerArc:=2*Arc; Top:=0;
     if (Title<>nil) and (Title.Children.Count>0) then begin
       I:=Rule+Separation+Dimension('lefttitle',Options.Values['left']);
       if Options.Values['lefttitle']='' then I:=LeftPad;
       Header:=Content(Title,Max(40,Target-I-RightPad),ColorOption('coltitle','white'),Options.Values['fonttitle']);
       Header.X:=I; Header.Y:=Rule+Separation+Dimension('toptitle','0pt');
       Top:=Header.Y+Header.H+Separation+Dimension('bottomtitle','0pt');
-      Result.BoxTitleHeight:=Top+Rule; Result.BoxTitleColor:=Result.Color;
-      if Options.Values['colbacktitle']<>'' then Result.BoxTitleColor:=ColorOption('colbacktitle','black!50')
-      else if Options.Values['title filled']='true' then Result.BoxTitleColor:=NamedColor('black!50');
+      Result.Art.BoxTitleHeight:=Top+Rule; Result.Art.BoxTitleColor:=Result.Color;
+      if Options.Values['colbacktitle']<>'' then Result.Art.BoxTitleColor:=ColorOption('colbacktitle','black!50')
+      else if Options.Values['title filled']='true' then Result.Art.BoxTitleColor:=NamedColor('black!50');
       Result.Children.Add(Header);
     end;
     Name:=Options.Values['coltext']; if Name='' then Name:=Options.Values['colupper']; if Name='' then Name:='black';
-    B:=Content(Body,Max(40,Target-LeftPad-RightPad),NamedColor(Name),Options.Values['fontupper']);
+    B:=Content(Body,Max(40,Target-LeftPad-RightPad),DocumentColor(Name,'',HeadingContext),Options.Values['fontupper']);
     B.X:=LeftPad; B.Y:=Top+TopPad;
     Result.W:=Target; Result.H:=Max(2*(Arc+Rule),B.Y+B.H+BottomPad);
     Result.Baseline:=B.Y+B.Baseline; Result.Children.Add(B);
