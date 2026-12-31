@@ -3,7 +3,10 @@ unit TeXUnicode;
 {$mode objfpc}{$H+}
 interface
 function NextUTF8CodePoint(const S:string; var Offset:Integer):Cardinal;
+function HanIdeograph(Code:Cardinal):Boolean; inline;
+function CTeXCodePoint(Code:Cardinal):Boolean; inline;
 function CJKCodePoint(Code:Cardinal):Boolean;
+function ContainsCJK(const Text:string):Boolean;
 type TWordClass=(wcEnd,wcWord,wcGap,wcOther);
 
 { Offsets in the scanner are bytes. The editor stores caret stops as code points. }
@@ -66,10 +69,24 @@ begin
      ((Result>=$D800) and (Result<=$DFFF)) or (Result>$10FFFF) then Exit($FFFD);
   Inc(Offset,Count);
 end;
+function HanIdeograph(Code:Cardinal):Boolean;
+begin
+  Result:=((Code>=$3400) and (Code<=$9FFF)) or ((Code>=$F900) and (Code<=$FAFF)) or
+    ((Code>=$20000) and (Code<=$323AF));
+end;
+function CTeXCodePoint(Code:Cardinal):Boolean;
+begin Result:=HanIdeograph(Code) or ((Code>=$2E80) and (Code<$3400)); end;
 function CJKCodePoint(Code:Cardinal):Boolean;
 begin
-  Result:=((Code>=$2E80) and (Code<=$9FFF)) or ((Code>=$AC00) and (Code<=$D7AF)) or
-    ((Code>=$F900) and (Code<=$FAFF)) or ((Code>=$20000) and (Code<=$323AF)) or
-    ((Code>=$FF00) and (Code<=$FFEF));
+  Result:=CTeXCodePoint(Code) or ((Code>=$AC00) and (Code<=$D7AF)) or ((Code>=$FF00) and (Code<=$FFEF));
+end;
+function ContainsCJK(const Text:string):Boolean;
+var P:Integer;
+begin
+  P:=1; Result:=False;
+  while P<=Length(Text) do begin
+    if Byte(Text[P])<$E2 then Inc(P)
+    else if CJKCodePoint(NextUTF8CodePoint(Text,P)) then Exit(True);
+  end;
 end;
 end.

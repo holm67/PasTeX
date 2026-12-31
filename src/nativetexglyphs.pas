@@ -26,18 +26,17 @@ procedure ClearNativeTeXGlyphCache;
 procedure TrimNativeTeXFaces;
 function NativeTextAdvances(const Path:string):PTextAdvances;
 function NativeMonospaceFont(const Path:string):Boolean;
+function ReadUnicodeOutlines(Keys:TStringList):TThread;
 implementation
-uses Math, Contnrs, Dynlibs, freetypehdyn, PreviewImage, UITheme, PlatformLibraries, TeXSymbolRuns, TeXFontShapes, SourceBuffers;
+uses Math, Dynlibs, freetypehdyn, PreviewImage, UITheme, PlatformLibraries, TeXSymbolRuns, TeXFontShapes, SourceBuffers;
 const FaceLimit=32;
       RasterLimit=96;
       RasterPixels=2000000;
       MapEntryLimit=256;
 type
-  TFace=class
-    Name:string;
+  TFace=class(TTeXFace)
     Handle:PFT_Face;
     Sloped:Boolean;
-    LastUsed:QWord;
     Data:TMemoryStream;
     Names:array of string;
     Latin:PTextAdvances;
@@ -77,7 +76,7 @@ type
     Color:TColor;
     Stamp:QWord;
   end;
-var Engine:PFT_Library; Faces:TObjectList; Initialized,Ready:Boolean; LibraryHandle:TLibHandle;
+var Engine:PFT_Library; Faces:TTeXFaceCache; Initialized,Ready:Boolean; LibraryHandle:TLibHandle;
     SelectMap:TSelectMap; MemoryFace:TMemoryFace; API:TFreeTypeAPI;
     Rasters:array[0..RasterLimit-1] of TRasterEntry; Clock:QWord;
     FontMap:TStringList; FontMapStamp:string;
@@ -95,11 +94,7 @@ procedure ClearNativeTeXGlyphCache;
 var I:Integer;
 begin for I:=0 to High(Rasters) do FreeRaster(I); end;
 procedure TrimNativeTeXFaces;
-var I:Integer; Now:QWord;
-begin
-  Now:=GetTickCount64;
-  for I:=Faces.Count-1 downto 0 do if Now-TFace(Faces[I]).LastUsed>1000 then Faces.Delete(I);
-end;
+begin Faces.TrimIdle; end;
 function NativeTeXGlyphCacheCount:Integer;
 var I:Integer;
 begin
@@ -239,22 +234,12 @@ begin
   Result:=(Face^.style_flags and FT_STYLE_FLAG_ITALIC)<>0;
 end;
 function GetFace(const Name:string):TFace;
-var I:Integer; Entry:TFace; Path,EncodingFile:string; Encoding:LongWord;
+var Entry:TFace; Path,EncodingFile:string; Encoding:LongWord;
 begin
   Result:=nil; if not NativeTeXFontsAvailable then Exit;
-  { Adjacent glyphs usually use the same face. Match exact TeX names and
-    file paths, starting at the most recently used entry. }
-  for I:=Faces.Count-1 downto 0 do begin
-    Entry:=TFace(Faces[I]); if Entry.Name<>Name then Continue;
-    Entry.LastUsed:=GetTickCount64;
-    if I<Faces.Count-1 then Faces.Move(I,Faces.Count-1);
-    if Entry.Handle<>nil then Result:=Entry;
-    Exit;
-  end;
-  { Glyph plans retain names, not face pointers. Evict the least recently
-    used face so a newly selected document font never loses its outlines. }
-  if Faces.Count>=FaceLimit then Faces.Delete(0);
-  Entry:=TFace.Create; Entry.Name:=Name; Entry.LastUsed:=GetTickCount64; Faces.Add(Entry);
+  Entry:=TFace(Faces.FindFace(Name));
+  if Entry<>nil then begin if Entry.Handle<>nil then Result:=Entry; Exit; end;
+  Entry:=TFace.Create; Faces.Keep(Entry,Name,FaceLimit);
   Encoding:=$41444243; EncodingFile:='';
   if FileExists(Name) then begin Path:=Name; Encoding:=$756E6963; end
   else begin
@@ -324,13 +309,11 @@ begin
 end;
 function NativeTeXFaceCount:Integer;
 begin Result:=Faces.Count; end;
-function CharInk(const Font:string; Code:Integer; out Bounds:FT_BBox; out Units:Double; Advance:PDouble=nil):Boolean;
-var Entry:TFace; Face:PFT_Face; Glyph:PFT_Glyph; Index:FT_UInt;
+function GlyphInk(Face:PFT_Face; Index:FT_UInt; out Bounds:FT_BBox; out Units:Double; Advance:PDouble):Boolean;
+var Glyph:PFT_Glyph;
 begin
-  Result:=False; Entry:=GetFace(Font); if Entry=nil then Exit;
-  Face:=Entry.Handle;
+  Result:=False; if Index=0 then Exit;
   API.SetTransform(Face,nil,nil);
-  Index:=Entry.GlyphIndex(Code); if Index=0 then Exit;
   if API.LoadGlyph(Face,Index,FT_LOAD_NO_SCALE or FT_LOAD_NO_HINTING)<>0 then Exit;
   Glyph:=nil; if API.GetGlyph(Face^.glyph,Glyph)<>0 then Exit;
   try
@@ -338,6 +321,72 @@ begin
     Result:=(Units>0) and (Bounds.xMax>Bounds.xMin) and (Bounds.yMax>Bounds.yMin);
     if Result and (Advance<>nil) then Advance^:=Face^.glyph^.metrics.horiAdvance/Units;
   finally API.DoneGlyph(Glyph); end;
+end;
+function CharInk(const Font:string; Code:Integer; out Bounds:FT_BBox; out Units:Double; Advance:PDouble=nil):Boolean;
+var Entry:TFace;
+begin
+  Entry:=GetFace(Font);
+  Result:=(Entry<>nil) and GlyphInk(Entry.Handle,Entry.GlyphIndex(Code),Bounds,Units,Advance);
+end;
+function OutlineGlyph(const Font:string; Code:Integer; const Bounds:FT_BBox; Units,Advance:Double):TNativeTeXGlyph;
+begin
+  Result:=TNativeTeXGlyph.Create; Result.Advance:=Advance;
+  Result.TeXHeight:=Max(0,Bounds.yMax/Units); Result.TeXDepth:=Max(0,-Bounds.yMin/Units);
+  SetLength(Result.Parts,1); Result.Parts[0].Font:=Font; Result.Parts[0].Code:=Code;
+  Result.Left:=Bounds.xMin/Units; Result.Top:=Bounds.yMax/Units; Result.Above:=Result.Top;
+  Result.Width:=(Bounds.xMax-Bounds.xMin)/Units; Result.Height:=(Bounds.yMax-Bounds.yMin)/Units;
+end;
+function OutlineKey(const Name:string; out Font:string; out Code:Integer):Boolean;
+var First,Last:Integer;
+begin
+  First:=Pos('-',Name)+1; Last:=LastDelimiter('-',Name);
+  Result:=(Last>First) and TryStrToInt(Copy(Name,Last+1,MaxInt),Code) and (Code>=0);
+  if not Result then Exit;
+  Font:=Copy(Name,First,Last-First);
+  if Copy(Name,1,6)='glyph-' then Code:=-Code-1;
+end;
+
+type
+  TOutlineReader=class(TThread)
+    Keys:TStringList;
+    procedure Execute; override;
+  end;
+procedure TOutlineReader.Execute;
+var LibraryInstance:PFT_Library; Face:PFT_Face; Font,Path:string; I,Code:Integer;
+    Bounds:FT_BBox; Units,Advance:Double;
+begin
+  { A separate FreeType library owns the reader's face. Only the GUI thread
+    touches the live face cache, raster images and glyph references. }
+  if not Assigned(API.FileFace) or (API.Init(LibraryInstance)<>0) then Exit;
+  Face:=nil; Path:='';
+  try
+    for I:=0 to Keys.Count-1 do begin
+      if Terminated then Break;
+      if not OutlineKey(Keys[I],Font,Code) or (Code<0) then Continue;
+      if Path<>Font then begin
+        if Face<>nil then API.DoneFace(Face);
+        Face:=nil; Path:=Font;
+        if API.FileFace(LibraryInstance,PChar(Path),0,Face)<>0 then begin Face:=nil; Continue; end;
+        if SelectMap(Face,$756E6963)<>0 then begin API.DoneFace(Face); Face:=nil; end;
+      end;
+      if (Face<>nil) and GlyphInk(Face,API.CharIndex(Face,Code),Bounds,Units,@Advance) then
+        Keys.Objects[I]:=OutlineGlyph(Path,Code,Bounds,Units,Advance);
+    end;
+  finally
+    if Face<>nil then API.DoneFace(Face);
+    API.Done(LibraryInstance);
+  end;
+end;
+function ReadUnicodeOutlines(Keys:TStringList):TThread;
+begin
+  Result:=nil;
+  if not NativeTeXFontsAvailable or not Assigned(API.FileFace) then Exit;
+  try
+    Result:=TOutlineReader.Create(True); TOutlineReader(Result).Keys:=Keys;
+    Result.Start;
+  except
+    on EThread do FreeAndNil(Result);
+  end;
 end;
 function TNativeTeXGlyph.ItalicCorrection(AutoItalic:Boolean):Double;
 var Entry:TFace; Thickness:Integer;
@@ -516,10 +565,7 @@ begin
   end;
   if Copy(Name,1,6)='arrow-' then Exit(CompositeArrow(Copy(Name,7,MaxInt),10,NeededHeight));
   if (Copy(Name,1,8)='unicode-') or (Copy(Name,1,6)='glyph-') then begin
-    P:=Pos('-',Name); Token:=Copy(Name,P+1,MaxInt); P:=LastDelimiter('-',Token); if P=0 then Exit;
-    Font:=Copy(Token,1,P-1); Code:=StrToIntDef(Copy(Token,P+1,MaxInt),-1);
-    if Code<0 then Exit;
-    if Copy(Name,1,6)='glyph-' then Code:=-Code-1;
+    if not OutlineKey(Name,Font,Code) then Exit;
     if not CharInk(Font,Code,Bounds,Units,@Advance) then begin
       if Code<0 then Exit;
       Letters:=PresentationLetters(Code); if Letters='' then Exit;
@@ -532,13 +578,7 @@ begin
       else begin Result.TeXHeight:=Result.Above; Result.TeXDepth:=Result.Height-Result.Above; end;
       Exit;
     end;
-    Result:=TNativeTeXGlyph.Create; Result.Advance:=Advance;
-    Result.TeXHeight:=Max(0,Bounds.yMax/Units); Result.TeXDepth:=Max(0,-Bounds.yMin/Units);
-    AddPart(Code,0,0);
-    Result.Left:=Bounds.xMin/Units; Result.Top:=Bounds.yMax/Units;
-    Result.Above:=Result.Top;
-    Result.Width:=(Bounds.xMax-Bounds.xMin)/Units;
-    Result.Height:=(Bounds.yMax-Bounds.yMin)/Units;
+    Result:=OutlineGlyph(Font,Code,Bounds,Units,Advance);
     Exit;
   end;
   if Copy(Name,1,6)='fixed-' then begin Delete(Name,1,6); Fixed:=True; end;
@@ -767,7 +807,7 @@ begin
   finally Image.Free; end;
 end;
 initialization
-  Faces:=TObjectList.Create(True);
+  Faces:=TTeXFaceCache.Create(True);
   FontMap:=TStringList.Create; FontMap.CaseSensitive:=True; FontMap.UseLocale:=False;
   FontMap.Sorted:=True; FontMap.OwnsObjects:=True;
 finalization

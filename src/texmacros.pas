@@ -4,9 +4,9 @@ unit TeXMacros;
 interface
 uses Classes, SysUtils, Contnrs, TeXDimensions, TeXHyphenation;
 const SectionNames:array[0..6] of string=('part','chapter','section','subsection','subsubsection','paragraph','subparagraph');
-  DocumentCounterNames:array[0..5] of string=('equation','footnote','framenumber','figure','table','page');
+  DocumentCounterNames:array[0..6] of string=('equation','footnote','framenumber','figure','table','page','mpfootnote');
   TextFormats='emph textbf textit textsl textsc textsf texttt textrm textup textmd textnormal textulc textsw textssc underline';
-  CoreTextCommands='TeX LaTeX ensuremath mbox fbox label ref pageref cite input include verb '+
+  CoreTextCommands='TeX LaTeX LaTeXe ensuremath mbox fbox label ref pageref cite input include verb '+
     'newline noindent indent hspace vspace footnote footnotemark footnotetext marginpar '+
     'hangindent hangafter parshape parindent parskip leftskip rightskip parfillskip '+
     'sloppy fussy emergencystretch pretolerance tolerance hyphenation hyphenpenalty '+
@@ -53,7 +53,11 @@ type
     Chapters,MainMatter,Appendix,Enabled:Boolean;
   end;
   PSectionState=^TSectionState;
-  TTeXConditionalMode=(cmUnspecified,cmText,cmMath);
+  TTeXConditionalMode=(cmUnspecified,cmVertical,cmText,cmDisplayMath,
+    cmInternalVertical,cmRestrictedText,cmMath);
+  { Offsets belong to a single pass over one source string. }
+  TUnclosedTests=array of Integer;
+  PUnclosedTests=^TUnclosedTests;
   TTeXIntegerOperation=(ioDeclare,ioAllocate,ioBind,ioSet,ioAdd,ioStep,ioMultiply,ioDivide);
   TTeXRegisterAssignment=record
     Operation:TTeXIntegerOperation;
@@ -122,6 +126,8 @@ type
     FDocumentCounters:TDocumentCounterValues;
     FRevision:QWord;
     FPresentation,FAMSMath,FScaledExtension,FHasRegisters,FHasSwitches,FTrackDocumentCounters:Boolean;
+    FLeftTags,FFlushMath:Boolean;
+    FShortVerbs:TSysCharSet;
     procedure DefinitionsChanged;
     procedure Scan(const Input, Directory: string; Depth: Integer; const PackagePath:string=''; Scopes:TObjectList=nil; const Folders:TStringArray=nil);
     procedure Store(Info:TMacroInfo; BuiltIn:Boolean=False);
@@ -158,6 +164,7 @@ type
     function FindEnvironment(const Name:string):TEnvironmentMacro;
     function ReplacementBody(Info:TMacroInfo; const Modifier:string=''):string;
     function IsDefined(const Name:string):Boolean;
+    procedure HeadingNames(Dest:TStrings);
     function HasImport(const FileName:string):Boolean;
     function ReadRegisterOutput(const Source:string; var Position:Integer; out Value:string):Boolean;
     procedure TrackDocumentCounters;
@@ -176,10 +183,13 @@ type
     property Lengths:TLengthContext read FLengths;
     property Engine:string read FEngine;
     property Presentation:Boolean read FPresentation;
+    property ShortVerbs:TSysCharSet read FShortVerbs;
     property MathSizes:TMathSizeRules read FMathSizes;
     property Hyphenation:THyphenExceptions read FHyphenation;
     property ScaledExtension:Boolean read FScaledExtension;
     property AMSMath:Boolean read FAMSMath;
+    property LeftTags:Boolean read FLeftTags;
+    property FlushMath:Boolean read FFlushMath;
   end;
 function RegistryLengths(Registry:TMacroRegistry):PLengthContext; inline;
 function TopLevelDelimiter(const Source:string; Delimiter:Char; Start:Integer=1):Integer;
@@ -190,22 +200,27 @@ function ReadTeXRuleDimension(const Source:string; var Position:Integer; out Nam
 function IsPrimitiveBox(const Name:string):Boolean;
 function ReadTeXBoxDimension(const Source:string; var Position:Integer; out Name,Value:string):Boolean;
 function ReadTeXGroup(const S:string; var P:Integer; OpenChar,CloseChar:Char; Literal:Boolean=False;
-  Closed:PBoolean=nil):string;
+  Closed:PBoolean=nil; Limit:Integer=MaxInt):string;
 function ReadTeXArgument(const Source:string; var Position:Integer; Literal:Boolean=False):string;
 function IsDocumentCommand(const Cmd:string):Boolean;
+function IsPrimitiveDefinition(const Command:string):Boolean; inline;
 function IsCommandDeclaration(const Cmd:string):Boolean;
 function DocumentParameters(const Spec:string; CaptureSpec:Boolean=False):TDocumentParameters;
 function ReadParameterRange(const Source:string; Position,Limit:Integer; const Arg:TDocumentParameter;
   out Span:TArgumentRange; Literal:Boolean=False):Boolean;
 function ParameterDefault(const Arg:TDocumentParameter):string;
+function TeXLineEnd(const Source:string; Position:SizeInt; Limit:SizeInt=High(SizeInt)):SizeInt;
 procedure SkipTeXSpace(const S: string; var P: Integer);
 function StripTeXComments(const S:string):string;
 function ReadTeXCommand(const S: string; var P: Integer): string;
 function ReadBodyCommand(const S:string; var P:Integer):string;
+function SkipURLTarget(const Source,Command:string; var P:Integer):Boolean;
 { Advance past a command outside comments, definitions and verbatim material.
   Start, when supplied, receives the one-based position of the backslash. }
-function NextTeXCommand(const Source:string; var P:Integer; out Command:string; Start:PInteger=nil):Boolean;
-function EndsTeXControlWord(const Text:string):Boolean;
+function ReadVisibleCommand(const Source:string; var P:Integer; out Command:string):Boolean;
+function NextTeXCommand(const Source:string; var P:Integer; out Command:string; Start:PInteger=nil;
+  const ShortVerbs:TSysCharSet=[]):Boolean;
+function EndsTeXControlWord(const Text:string; Offset:SizeInt=High(SizeInt)):Boolean;
 function SubstituteTeXParameters(const Template:string; const Arguments:array of string;
   out Expanded:string; Limit:Integer=65536; TestValues:PTeXArgumentValues=nil; SeparateEnd:Boolean=True):Boolean;
 function SkipTeXBibResource(const S:string; var P:Integer):Boolean;
@@ -222,7 +237,7 @@ function ReadTeXSwitch(const Source:string; var Position:Integer; Registry:TMacr
 function ReadTheoremArguments(const S:string; var P:Integer; out Args:TTeXTheoremArguments):Boolean;
 function ReadTeXTheoremDefinition(const S:string; var P:Integer):Boolean;
 function ContainsTeXDefinitions(const S:string; Registry:TMacroRegistry=nil; Headings:Boolean=False):Boolean;
-function TeXDefinitionName(const S:string):string;
+function TeXDefinitionName(const S:string; Registry:TMacroRegistry=nil):string;
 procedure ReadPackageDeclaration(const Source:string; var P:Integer; out Options,Names:string);
 function IsPackageCommand(const Name:string):Boolean; inline;
 function NextPreambleItem(const Source:string; var P:Integer; out Item:TTeXPreambleItem):Boolean;
@@ -231,6 +246,8 @@ function TeXHeaderLength(const Source:string):Integer;
 function PreambleInsertionPoint(const Source:string):Integer;
 function TeXStylePreamble(const Source:string):string;
 function DocumentCounterIndex(const Name:string):Integer;
+function IsKernelLogo(const Name:string):Boolean; inline;
+function TeXLogoName(const Token:string):string;
 function UsesStandardDefinition(Info:TMacroInfo):Boolean;
 function TeXContextDeclarations(const Source:string; OpenScopes:Boolean=False; ReplayMacros:Boolean=False):string;
 function TeXPackageFont(const Encoding,Family,Directory:string):string;
@@ -241,13 +258,18 @@ function ReadInlineLiteral(const Source,Command:string; var P:Integer; out First
 function TextStyleArity(const Command:string):Integer;
 function IsTextFormat(const Name:string):Boolean;
 function SkipTeXLiteral(const Source:string; var Position:Integer):Boolean;
+function ShortVerbDelimiters(const Preamble:string):TSysCharSet;
+function ShortVerbEnd(const Source:string; Start,Limit:Integer):Integer;
+function SkipShortVerb(const Source:string; var P:Integer):Boolean;
+function MaskShortVerbs(const Source:string; const Delimiters:TSysCharSet):string;
 function EngineConditional(const Command,Engine:string; out Value:Boolean):Boolean;
 function ReadEngineConditional(const Source,Engine:string; var Position:Integer; out First,After:Integer;
-  Registry:TMacroRegistry=nil; Mode:TTeXConditionalMode=cmUnspecified):Boolean;
-function ActiveTeXSource(const Source,Engine:string):string;
-function SkipTeXConditional(const Source:string; var Position:Integer):Boolean;
+  Registry:TMacroRegistry=nil; Mode:TTeXConditionalMode=cmUnspecified; Unclosed:PUnclosedTests=nil):Boolean;
+function ActiveTeXSource(const Source,Engine:string; const ShortVerbs:TSysCharSet=[]; HeaderLength:Integer=0):string;
+function SkipTeXConditional(const Source:string; var Position:Integer; Unclosed:PUnclosedTests=nil;
+  const ShortVerbs:TSysCharSet=[]):Boolean;
 function SelectTeXBranch(var Source:string; var Position:Integer; Registry:TMacroRegistry;
-  Mode:TTeXConditionalMode=cmUnspecified):Boolean;
+  Mode:TTeXConditionalMode=cmUnspecified; Unclosed:PUnclosedTests=nil):Boolean;
 implementation
 uses TeXInputs, TeXDocumentMetrics, StrUtils, TeXPackageSources, TeXFontData, TeXPackagePreview, TeXSymbolRuns, RegExpr, TeXFontConfig,
   BeamerModel, ExtensionSyntax, TeXSectioning, MathCommands, BundledTeX, Math, SourceBuffers;
@@ -261,6 +283,26 @@ var RegistryCache:TObjectList; RegistryRevision,CountAllocation:QWord;
 {$I texconditionals.inc}
 function RegistryLengths(Registry:TMacroRegistry):PLengthContext;
 begin if Registry=nil then Result:=nil else Result:=@Registry.FLengths; end;
+function IsKernelLogo(const Name:string):Boolean;
+begin Result:=(Name='TeX') or (Name='LaTeX') or (Name='LaTeXe'); end;
+function TeXLogoName(const Token:string):string;
+var P:Integer; Name:string; Closed:Boolean;
+begin
+  Result:='';
+  if (Length(Token)<4) or (Token[1]<>'\') or not (Token[2] in ['T','L','h','H']) then Exit;
+  P:=1; Name:=ReadTeXCommand(Token,P);
+  if IsKernelLogo(Name) then begin
+    if (P>Length(Token)) or (Copy(Token,P,MaxInt)='{}') then Result:=Name;
+  end else if (Name='hologo') or (Name='Hologo') then begin
+    Name:=ReadTeXGroup(Token,P,'{','}',False,@Closed);
+    if not Closed or (P<=Length(Token)) then Exit;
+    case Name of
+      'TeX','LaTeX','LaTeXe','Xe','XeTeX','XeLaTeX','pdfTeX','pdfLaTeX','LuaTeX','LuaLaTeX',
+      'AmS','AmSTeX','AmSLaTeX','BibTeX','MiKTeX','teTeX','plainTeX':Result:=Name;
+    end;
+    if (Result<>'') and (Token[2]='H') then Result[1]:=UpCase(Result[1]);
+  end;
+end;
 function UsesStandardDefinition(Info:TMacroInfo):Boolean;
 begin
   Result:=(Info=nil) or (not Info.IsRegister and
@@ -294,10 +336,23 @@ begin
 end;
 function IsInlineLiteral(const Command:string):Boolean;
 begin Result:=(Command='verb') or (Command='Verb') or (Command='lstinline') or (Command='mintinline'); end;
-function ReadBodyCommand(const S:string; var P:Integer):string;
-var AtSign:Integer;
+function SkipURLTarget(const Source,Command:string; var P:Integer):Boolean;
 begin
-  Result:=ReadTeXCommand(S,P);
+  { A percent sign in a URL is literal. The caption of a link remains TeX. }
+  if Command='href' then ReadTeXGroup(Source,P,'[',']')
+  else if (Command<>'url') and (Command<>'nolinkurl') then Exit(False);
+  ReadTeXGroup(Source,P,'{','}',True); Result:=True;
+end;
+function ReadBodyCommand(const S:string; var P:Integer):string;
+var AtSign,First:Integer; Name:string;
+begin
+  First:=P; Result:=ReadTeXCommand(S,P);
+  if (Result='csname') or (Result='@nameuse') then begin
+    { Keep the spelling as one editable control sequence. Resolve its value
+      against the definitions active at the point of use. }
+    if ReadIndirectName(S,Result,P,nil,Name) then Result:=Copy(S,First+1,P-First-1);
+    Exit;
+  end;
   { An @ delimiter in the document has a different catcode in package code. }
   if (Length(Result)<=4) or not (Result[1] in ['v','V','l']) then Exit;
   AtSign:=Pos('@',Result);
@@ -365,13 +420,73 @@ begin
   Result:=SkipLiteralArguments(Source,Command,P);
   if Result then Position:=P;
 end;
+function ShortVerbDelimiters(const Preamble:string):TSysCharSet;
+var Item:TTeXPreambleItem; P:Integer; Token:string;
+begin
+  Result:=[];
+  if (Pos('ltxdoc',Preamble)=0) and (Pos('ShortVerb',Preamble)=0) and (Pos('ShortInline',Preamble)=0) then Exit;
+  P:=1;
+  while NextPreambleItem(Preamble,P,Item) do case Item.Name of
+    'begin':Break;
+    'documentclass':if Trim(Item.Argument)='ltxdoc' then Include(Result,'|');
+    'MakeShortVerb','DeleteShortVerb','DefineShortVerb','UndefineShortVerb',
+    'lstMakeShortInline','lstDeleteShortInline':begin
+      Token:=Item.Argument;
+      if not Item.Complete then begin
+        if Copy(Preamble,P,1)='*' then Inc(P);
+        Token:=ReadTeXArgument(Preamble,P);
+      end;
+      if (Length(Token)=2) and (Token[1]='\') then Delete(Token,1,1);
+      if (Length(Token)<>1) or (Token[1] in [#0..' ','\','{','}','%',#127..#255]) then Continue;
+      if (Item.Name='DeleteShortVerb') or (Item.Name='UndefineShortVerb') or (Item.Name='lstDeleteShortInline') then
+        Exclude(Result,Token[1])
+      else Include(Result,Token[1]);
+    end;
+  end;
+end;
+function ShortVerbEnd(const Source:string; Start,Limit:Integer):Integer;
+var P:Integer;
+begin
+  P:=Start+1; Limit:=Min(Limit,Length(Source));
+  while (P<=Limit) and not (Source[P] in [#10,#13]) do begin
+    if Source[P]=Source[Start] then Exit(P+1);
+    Inc(P);
+  end;
+  Result:=0;
+end;
+function SkipShortVerb(const Source:string; var P:Integer):Boolean;
+var After:Integer;
+begin
+  After:=ShortVerbEnd(Source,P,Length(Source));
+  Result:=After>0;
+  if Result then P:=After;
+end;
+function MaskShortVerbs(const Source:string; const Delimiters:TSysCharSet):string;
+var P,Q:Integer;
+begin
+  { Keep byte positions stable for the document, project and math scanners. }
+  Result:=Source; if Delimiters=[] then Exit;
+  P:=1;
+  while P<=Length(Source) do begin
+    if Source[P]='%' then begin SkipTeXSpace(Source,P); Continue; end;
+    if Source[P]='\' then begin
+      if not SkipTeXLiteral(Source,P) and not ReadTeXDefinition(Source,P) then ReadTeXCommand(Source,P);
+      Continue;
+    end;
+    if Source[P] in Delimiters then begin
+      Q:=ShortVerbEnd(Source,P,Length(Source));
+      if Q>0 then begin FillChar(Result[P],Q-P,'!'); P:=Q; Continue; end;
+    end;
+    Inc(P);
+  end;
+end;
 function TopLevelDelimiter(const Source:string; Delimiter:Char; Start:Integer=1):Integer;
 var P,Braces,Brackets:Integer;
 begin
   Result:=0; P:=Start; Braces:=0; Brackets:=0;
   while P<=Length(Source) do begin
     if Source[P]='\' then begin if not SkipTeXLiteral(Source,P) then ReadTeXCommand(Source,P); Continue; end;
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if (Source[P]=Delimiter) and (Braces=0) and (Brackets=0) then Exit(P);
     case Source[P] of '{':Inc(Braces); '}':if Braces>0 then Dec(Braces); '[':Inc(Brackets); ']':if Brackets>0 then Dec(Brackets); end;
     Inc(P);
@@ -437,7 +552,7 @@ type TDeclarationKind=(dkText,dkMacro,dkGlobal,dkOpen,dkClose,dkHeading);
   TDeclaration=record First,Count,Scope:Integer; Kind:TDeclarationKind; end;
   TDeclarationScope=record Parent:Integer; Open,Replay:Boolean; end;
 const BreakText:string=LineEnding; ScopeOpen:string='\begingroup'; ScopeClose:string='\endgroup'; EmptyTitle:string='{}';
-var Declarations:array of TDeclaration; Scopes:array of TDeclarationScope;
+var Declarations:array of TDeclaration; Scopes:array of TDeclarationScope; Unclosed:TUnclosedTests;
     DeclarationCount,ScopeCount,I,Size,Position:Integer; IncludeHeadings:Boolean;
   procedure AddDeclaration(First,After,Scope:Integer; Kind:TDeclarationKind=dkText);
   var Ancestor:Integer;
@@ -485,7 +600,7 @@ var Declarations:array of TDeclaration; Scopes:array of TDeclarationScope;
     P:=First; MathMode:=''; Scope:=InitialScope;
     while P<Limit do begin
       case Source[P] of
-        '%':begin while (P<Limit) and (Source[P]<>#10) do Inc(P); Continue; end;
+        '%':begin P:=TeXLineEnd(Source,P,Limit-1); Continue; end;
         '{':OpenScope;
         '}':CloseScope;
         '$':begin
@@ -493,7 +608,7 @@ var Declarations:array of TDeclaration; Scopes:array of TDeclarationScope;
         end;
         '\':begin
           A:=P; Q:=P;
-          if (ConditionalDepth<128) and ReadTeXConditional(Source,'pdflatex',Q,ActiveFirst,ActiveAfter,nil,@Parts) and (Q<=Limit) then begin
+          if (ConditionalDepth<128) and ReadTeXConditional(Source,'pdflatex',Q,ActiveFirst,ActiveAfter,nil,@Parts,cmUnspecified,@Unclosed) and (Q<=Limit) then begin
             BeforeBranch:=DeclarationCount;
             for I:=0 to Parts.Count-1 do begin
               AddDeclaration(A,Parts.Branches[I].First,0,dkMacro);
@@ -679,7 +794,7 @@ begin
   Result:=Length(Body)<=8192; if not Result then Exit;
   P:=1;
   while P<=Length(Body) do begin
-    if Body[P]='%' then begin while (P<=Length(Body)) and (Body[P]<>#10) do Inc(P); Continue; end;
+    if Body[P]='%' then begin P:=TeXLineEnd(Body,P); Continue; end;
     if Body[P]<>'\' then begin Inc(P); Continue; end;
     Cmd:=ReadTeXCommand(Body,P);
     Q:=P; while (Q<=Length(Body)) and (Body[Q] in ['a'..'z','A'..'Z','_',':']) do Inc(Q);
@@ -700,12 +815,18 @@ begin
       (Cmd='hrule') or (Cmd='aftergroup') or (Cmd='afterassignment') then Exit(False);
   end;
 end;
+function TeXLineEnd(const Source:string; Position,Limit:SizeInt):SizeInt;
+begin
+  Result:=Max(1,Position);
+  if Limit>Length(Source) then Limit:=Length(Source);
+  while (Result<=Limit) and not (Source[Result] in [#10,#13]) do Inc(Result);
+end;
 procedure SkipTeXSpace(const S: string; var P: Integer);
 begin
   while P<=Length(S) do
     if S[P] in [' ',#9,#10,#13] then Inc(P)
     else if S[P]='%' then
-      while (P<=Length(S)) and not (S[P] in [#10,#13]) do Inc(P)
+      P:=TeXLineEnd(S,P)
     else Break;
 end;
 function StripTeXComments(const S:string):string;
@@ -738,11 +859,11 @@ begin
   end;
   Result:=Copy(S,A,P-A);
 end;
-function EndsTeXControlWord(const Text:string):Boolean;
+function EndsTeXControlWord(const Text:string; Offset:SizeInt):Boolean;
 var Q,Slashes:SizeInt;
 begin
-  Q:=Length(Text); Result:=False;
-  if (Q=0) or not (Text[Q] in ['a'..'z','A'..'Z','@']) then Exit;
+  Q:=Min(Offset,Length(Text)); Result:=False;
+  if (Q<=0) or not (Text[Q] in ['a'..'z','A'..'Z','@']) then Exit;
   while (Q>0) and (Text[Q] in ['a'..'z','A'..'Z','@']) do Dec(Q);
   Slashes:=0; while (Q>0) and (Text[Q]='\') do begin Inc(Slashes); Dec(Q); end;
   Result:=Odd(Slashes);
@@ -766,7 +887,7 @@ var P,A,Count,Index,Total,Destination,Pass,Separator,I:SizeInt;
         end
         else if P<=Length(Template) then Inc(P);
       end;
-      '%':while (P<=Length(Template)) and not (Template[P] in [#10,#13]) do Inc(P);
+      '%':P:=TeXLineEnd(Template,P);
       '#':begin
         if (P<Length(Template)) and (Template[P+1]='#') then begin Inc(P); A:=P; Inc(P); end
         else if (P<Length(Template)) and (Template[P+1] in ['1'..'9']) and
@@ -819,17 +940,19 @@ begin
   end;
   Result:=True;
 end;
-function ReadTeXGroup(const S:string; var P:Integer; OpenChar,CloseChar:Char; Literal:Boolean; Closed:PBoolean):string;
+function ReadTeXGroup(const S:string; var P:Integer; OpenChar,CloseChar:Char; Literal:Boolean; Closed:PBoolean; Limit:Integer):string;
 var A,D,Braces:Integer;
 begin
   Result:=''; SkipTeXSpace(S,P); if Closed<>nil then Closed^:=False;
-  if (P>Length(S)) or (S[P]<>OpenChar) then Exit;
+  if Limit>Length(S) then Limit:=Length(S);
+  if P>Limit then begin P:=Limit+1; Exit; end;
+  if S[P]<>OpenChar then Exit;
   Inc(P); A:=P; D:=1; Braces:=0;
-  while P<=Length(S) do
+  while P<=Limit do
   begin
-    if S[P]='\' then begin Inc(P); if P<=Length(S) then Inc(P); Continue; end;
+    if S[P]='\' then begin Inc(P); if P<=Limit then Inc(P); Continue; end;
     if (S[P]='%') and not Literal then
-    begin while (P<=Length(S)) and (S[P]<>#10) do Inc(P); Continue; end;
+    begin P:=TeXLineEnd(S,P,Limit); Continue; end;
     { Braced tokens protect an optional argument's delimiters. }
     if OpenChar<>'{' then begin
       if S[P]='{' then Inc(Braces)
@@ -845,7 +968,7 @@ begin
     end;
     Inc(P);
   end;
-  Result:=Copy(S,A,MaxInt);
+  Result:=Copy(S,A,P-A);
 end;
 function ReadTeXArgument(const Source:string; var Position:Integer; Literal:Boolean):string;
 var First:Integer;
@@ -868,11 +991,13 @@ begin
   { biblatex changes catcodes for resource names: percent is literal. }
   ReadTeXGroup(S,Q,'{','}',True); P:=Q; Result:=True;
 end;
+function IsPrimitiveDefinition(const Command:string):Boolean;
+begin Result:=(Command='def') or (Command='gdef') or (Command='edef') or (Command='xdef'); end;
 function DefinitionModifier(const Command:string):Boolean; inline;
 begin Result:=(Command='global') or (Command='long') or (Command='outer') or (Command='protected'); end;
 function ReadDefinitionModifiers(const Source:string; var Position:Integer;
   out GlobalDefinition,ProtectExpansion:Boolean):string;
-var After:Integer; Command:string;
+var After,Probe:Integer; Command:string;
 begin
   Result:=ReadTeXCommand(Source,Position);
   GlobalDefinition:=(Result='gdef') or (Result='xdef');
@@ -883,7 +1008,14 @@ begin
     ProtectExpansion:=ProtectExpansion or (Command='protected');
     SkipTeXSpace(Source,After); Command:=ReadTeXCommand(Source,After);
   end;
-  if (Command='def') or (Command='gdef') or (Command='edef') or (Command='xdef') or (Command='let') then begin
+  if Command='expandafter' then begin
+    SkipTeXSpace(Source,After); Command:=ReadTeXCommand(Source,After);
+    if not IsCommandDeclaration(Command) and (Command<>'let') then Exit;
+    Probe:=After; SkipTeXSpace(Source,Probe);
+    if ReadTeXCommand(Source,Probe)<>'csname' then Exit;
+    Result:=Command; Position:=After;
+  end;
+  if IsPrimitiveDefinition(Command) or (Command='let') then begin
     Result:=Command; Position:=After;
     GlobalDefinition:=GlobalDefinition or (Command='gdef') or (Command='xdef');
   end else begin GlobalDefinition:=False; ProtectExpansion:=False; end;
@@ -910,7 +1042,7 @@ end;
 function IsCommandDeclaration(const Cmd:string):Boolean;
 begin
   case Cmd of
-    'def','gdef','edef','xdef','newcommand','renewcommand','providecommand',
+    'def','gdef','edef','xdef','@namedef','newcommand','renewcommand','providecommand',
     'newrobustcmd','renewrobustcmd','providerobustcmd','DeclareRobustCommand','DeclareMathOperator':Result:=True;
     else Result:=IsDocumentCommand(Cmd) or PairedDeclaration(Cmd);
   end;
@@ -974,15 +1106,22 @@ begin
   Info.Expandable:=True;
 end;
 
+function ReadDefinedName(const S,Cmd:string; var P:Integer; Registry:TMacroRegistry):string;
+var Q:Integer; Raw:string;
+begin
+  Result:=''; SkipTeXSpace(S,P); if P>Length(S) then Exit;
+  if Cmd='@namedef' then begin
+    if not ReadIndirectName(S,Cmd,P,Registry,Result) then Result:='';
+  end else if S[P]='{' then begin
+    Raw:=ReadTeXGroup(S,P,'{','}'); Q:=1; SkipTeXSpace(Raw,Q); Result:=ReadTeXCommand(Raw,Q);
+  end else if S[P]='\' then begin
+    Result:=ReadTeXCommand(S,P);
+    if (Result='csname') and not ReadIndirectName(S,'csname',P,Registry,Result) then Result:='';
+  end else Inc(P);
+end;
+
 function ReadDefinitionArguments(const S:string; var P:Integer; const Cmd:string):Boolean;
 var Q,Count:Integer; Test:string;
-  procedure NameToken;
-  begin
-    SkipTeXSpace(S,Q);
-    if Copy(S,Q,1)='{' then ReadTeXGroup(S,Q,'{','}')
-    else if Copy(S,Q,1)='\' then ReadTeXCommand(S,Q)
-    else if Q<=Length(S) then Inc(Q);
-  end;
 begin
   Result:=False; Q:=P;
   if Cmd='hyphenation' then begin ReadTeXGroup(S,P,'{','}'); Exit(P>Q); end;
@@ -997,11 +1136,11 @@ begin
   if not (IsCommandDeclaration(Cmd) or (Cmd='let') or
     (Cmd='undef') or (Cmd='csundef') or (Cmd='UndefineDocumentCommand')) then Exit;
   if Copy(S,Q,1)='*' then Inc(Q);
-  NameToken;
+  ReadDefinedName(S,Cmd,Q,nil);
   if (Cmd='undef') or (Cmd='csundef') or (Cmd='UndefineDocumentCommand') then begin P:=Q; Exit(True); end;
   if Cmd='let' then begin
-    SkipTeXSpace(S,Q); if Copy(S,Q,1)='=' then Inc(Q); NameToken;
-  end else if (Cmd='def') or (Cmd='gdef') or (Cmd='edef') or (Cmd='xdef') then begin
+    SkipTeXSpace(S,Q); if Copy(S,Q,1)='=' then Inc(Q); ReadDefinedName(S,'',Q,nil);
+  end else if IsPrimitiveDefinition(Cmd) or (Cmd='@namedef') then begin
     ReadPrimitiveParameters(S,Q,Count);
     ReadTeXGroup(S,Q,'{','}');
   end else if PairedDeclaration(Cmd) then begin
@@ -1028,17 +1167,20 @@ var A:Integer;
 begin
   A:=P; Command:=ReadBodyCommand(Source,P);
   if Length(Command)<=1 then Exit(True);
-  if DefinitionModifier(Command) then begin
+  if DefinitionModifier(Command) or (Command='expandafter') then begin
     Result:=not ReadTeXDefinition(Source,A); if not Result then P:=A;
   end else Result:=not (ReadDefinitionArguments(Source,P,Command) or SkipLiteralArguments(Source,Command,P));
 end;
-function NextTeXCommand(const Source:string; var P:Integer; out Command:string; Start:PInteger):Boolean;
-var A:Integer;
+function NextTeXCommand(const Source:string; var P:Integer; out Command:string; Start:PInteger;
+  const ShortVerbs:TSysCharSet):Boolean;
+var A:Integer; Tokens:TSysCharSet;
 begin
+  Tokens:=ShortVerbs+['\','%'];
   while P<=Length(Source) do begin
-    while (P<=Length(Source)) and not (Source[P] in ['\','%']) do Inc(P);
+    while (P<=Length(Source)) and not (Source[P] in Tokens) do Inc(P);
     if P>Length(Source) then Break;
     if Source[P]='%' then begin SkipTeXSpace(Source,P); Continue; end;
+    if Source[P]<>'\' then begin if not SkipShortVerb(Source,P) then Inc(P); Continue; end;
     A:=P; if not ReadVisibleCommand(Source,P,Command) then Continue;
     if Start<>nil then Start^:=A;
     Exit(True);
@@ -1122,7 +1264,7 @@ var P,Q:Integer; Command:string;
 begin
   Result:=False; P:=1;
   while P<=Length(S) do begin
-    if S[P]='%' then begin while (P<=Length(S)) and (S[P]<>#10) do Inc(P); Continue; end;
+    if S[P]='%' then begin P:=TeXLineEnd(S,P); Continue; end;
     if S[P]<>'\' then begin Inc(P); Continue; end;
     if SkipTeXRegisterOutput(S,P,Registry) or SkipTeXLiteral(S,P) then Continue;
     Q:=P; if ReadTeXDeclaration(S,Q,Registry) then Exit(True);
@@ -1130,13 +1272,11 @@ begin
     if Headings and ((SectionIndex(Command)>=0) or SectionControl(Command)) then Exit(True);
   end;
 end;
-function TeXDefinitionName(const S:string):string;
-var P:Integer; GlobalDefinition:Boolean;
+function TeXDefinitionName(const S:string; Registry:TMacroRegistry):string;
+var P:Integer; Cmd:string; GlobalDefinition:Boolean;
 begin
-  P:=1; ReadTeXDefinitionCommand(S,P,GlobalDefinition); if Copy(S,P,1)='*' then Inc(P); SkipTeXSpace(S,P);
-  if Copy(S,P,1)='{' then begin
-    Result:=Trim(ReadTeXGroup(S,P,'{','}')); P:=1; Result:=ReadTeXCommand(Result,P);
-  end else Result:=ReadTeXCommand(S,P);
+  P:=1; Cmd:=ReadTeXDefinitionCommand(S,P,GlobalDefinition); if Copy(S,P,1)='*' then Inc(P);
+  Result:=ReadDefinedName(S,Cmd,P,Registry);
 end;
 constructor TMacroInfo.Create;
 begin inherited Create; FReferences:=1; end;
@@ -1186,7 +1326,7 @@ var Base:QWord; J:Integer;
 begin
   if HeaderSize>=Length(Source) then Exit;
   Base:=FRevision;
-  Scan(Copy(Source,HeaderSize+1,MaxInt),Directory,0);
+  Scan(MaskShortVerbs(Copy(Source,HeaderSize+1,MaxInt),FShortVerbs),Directory,0);
   if FRevision=Base then Exit;
   { Share style keys for identical declarations. Heading counters alone
     leave the header's definitions intact. }
@@ -1219,6 +1359,8 @@ begin
   FDocumentCounters[DocumentCounterIndex('page')]:=1;
   DefinitionsChanged;
   FSourceDirectory:=Root; FEngine:=Engine; FPresentation:=False; FAMSMath:=False;
+  FLeftTags:=False; FFlushMath:=False;
+  FShortVerbs:=ShortVerbDelimiters(Header);
   FMathSizes:=nil; FScaledExtension:=False; FClassOptions:=''; FLastHeading:=-1;
   FLengths:=DocumentMeasurements(Header,Engine).Lengths;
   FLengths.Engine:=Engine; FLengths.Lookup:=@LookupQuantity;
@@ -1253,6 +1395,8 @@ begin
   FReadBytes:=Other.FReadBytes; FSourceDirectory:=Other.FSourceDirectory; FEngine:=Other.FEngine;
   FPresentation:=Other.FPresentation; FClassOptions:=Other.FClassOptions; FLastHeading:=Other.FLastHeading;
   FScaledExtension:=Other.FScaledExtension; FAMSMath:=Other.FAMSMath;
+  FLeftTags:=Other.FLeftTags; FFlushMath:=Other.FFlushMath;
+  FShortVerbs:=Other.FShortVerbs;
 end;
 procedure TMacroRegistry.AssignDefinitions(Other:TMacroRegistry);
   procedure AssignList(var Dest:TStringList; Source:TStringList);
@@ -1310,7 +1454,7 @@ begin
   if (Scopes=nil) or (Before=FRevision) then Exit;
   P:=1; ReadTeXDefinitionCommand(Source,P,GlobalDefinition);
   if not GlobalDefinition then Exit;
-  Info:=Find(TeXDefinitionName(Source)); if Info=nil then Exit;
+  Info:=Find(TeXDefinitionName(Source,Self)); if Info=nil then Exit;
   { Global assignments retain the replacement resolved in the inner scope. }
   for I:=0 to Scopes.Count-1 do begin
     Scope:=TMacroRegistry(Scopes[I]);
@@ -1333,7 +1477,7 @@ begin
   while P<=Length(Value) do begin
     A:=P;
     if Value[P]='%' then begin
-      while (P<=Length(Value)) and (Value[P]<>#10) do Inc(P);
+      P:=TeXLineEnd(Value,P);
       Result:=Result+Copy(Value,A,P-A); Continue;
     end;
     if Value[P]='{' then begin
@@ -1367,51 +1511,86 @@ begin
   end;
 end;
 procedure TMacroRegistry.InstallPackagePreview(const Name,Path:string);
-const StMarySymbols:array[0..7] of string=('llbracket','rrbracket','llfloor','rrfloor',
-  'llceil','rrceil','interleave','biginterleave');
 var Specs,Parts:TStringList; I:Integer; Info:TMacroInfo; Options,Symbol:string;
     Signatures:TSignatureCache; Family,LargeFamily:string; Slot,LargeSlot:Integer;
-begin
-  if (Name='stmaryrd.sty') and (Path='') then begin
-    for Symbol in StMarySymbols do begin
-      Info:=TMacroInfo.Create; Info.Name:=Symbol; Info.PackageSource:=Name; Info.Expandable:=True;
-      case Symbol of
-        'biginterleave':Info.SymbolClass:='\mathop';
-        'interleave':Info.SymbolClass:='\mathbin';
-        else if Symbol[1]='l' then Info.SymbolClass:='\mathopen' else Info.SymbolClass:='\mathclose';
-      end;
-      Store(Info,True); Info.Release;
+    Only,Heavy:Boolean;
+  procedure CoreGlyph(const Command,Alias:string);
+  var M:TMacroInfo;
+  begin
+    if not TeXSymbol(Command,Family,Slot) then Exit;
+    M:=TMacroInfo.Create; M.Name:=Alias; M.PackageSource:=Name; M.Expandable:=True;
+    M.GlyphFont:=Family+'10'; M.GlyphCode:=Slot; M.SymbolClass:=TeXSymbolClass(Command);
+    if TeXDelimiter(Command,Family,LargeFamily,Slot,LargeSlot) then begin
+      M.DelimiterFont:=LargeFamily+'10'; M.DelimiterCode:=LargeSlot;
     end;
-    Exit;
+    Store(M,True); M.Release;
   end;
+  procedure StMaryCommands;
+    procedure Composite(const Command,Component,Body,Kind:string);
+    var M:TMacroInfo;
+    begin
+      if Only and (Pos(','+Command+',',Options)=0) then Exit;
+      if Only and (Component<>'') then Options:=Options+Component+',';
+      M:=TMacroInfo.Create; M.Name:=Command; M.PackageSource:=Name; M.Expandable:=True;
+      M.Body:=Body; M.SymbolClass:=Kind; Store(M,True); M.Release;
+    end;
+  var Base:string;
+  begin
+    Only:=Pos(',only,',Options)>0; Heavy:=Pos(',heavycircles,',Options)>0;
+    Composite('Mapsto','Mapstochar','\Mapstochar\Rightarrow','\mathrel');
+    Composite('mapsfrom','mapsfromchar','\leftarrow\mapsfromchar','\mathrel');
+    Composite('Mapsfrom','Mapsfromchar','\Leftarrow\Mapsfromchar','\mathrel');
+    Composite('Longmapsto','Mapstochar','\Mapstochar\Longrightarrow','\mathrel');
+    Composite('longmapsfrom','mapsfromchar','\longleftarrow\mapsfromchar','\mathrel');
+    Composite('Longmapsfrom','Mapsfromchar','\Longleftarrow\Mapsfromchar','\mathrel');
+    Composite('longarrownot','arrownot','\mkern5.5mu\arrownot\mkern-5.5mu','\mathrel');
+    Composite('Longarrownot','Arrownot','\mkern5.5mu\Arrownot\mkern-5.5mu','\mathrel');
+    if Heavy then begin
+      for Base in TStringArray.Create('otimes','odot','oslash','oplus','ominus','bigcirc') do
+        CoreGlyph('\'+Base,'var'+Base);
+      Options:=Options+'varotimes,varoast,varobar,varodot,varoslash,varobslash,varocircle,varoplus,varominus,varbigcirc,';
+    end;
+    if not Only or (Pos(',oast,',Options)>0) then CoreGlyph('\circledast',IfThen(Heavy,'varoast','oast'));
+    if not Only or (Pos(',ocircle,',Options)>0) then CoreGlyph('\circledcirc',IfThen(Heavy,'varocircle','ocircle'));
+    Composite('varcopyright','varbigcirc','\text{©}','\mathord');
+  end;
+begin
   Specs:=TStringList.Create; Parts:=TStringList.Create;
   try
     Parts.StrictDelimiter:=True; Parts.Delimiter:=#9;
+    if (Name='longtable.sty') and (Find('LTcapwidth')=nil) then
+      ApplyDefinitions('\newskip\LTpre\newskip\LTpost\newskip\LTleft\newskip\LTright\newdimen\LTcapwidth'+
+        '\LTpre=12pt plus4pt minus4pt \LTpost=\LTpre \LTleft=0pt plus 1fill \LTright=\LTleft \LTcapwidth=4in');
     if (Path='') and ((Name='amsfonts.sty') or (Name='amssymb.sty') or (Name='amsmath.sty')) then begin
       TeXCoreSymbolNames(Specs,Name);
-      for Symbol in Specs do begin
-        if not TeXSymbol(Symbol,Family,Slot) or (Find(Copy(Symbol,2,MaxInt))<>nil) then Continue;
-        Info:=TMacroInfo.Create; Info.Name:=Copy(Symbol,2,MaxInt); Info.PackageSource:=Name; Info.Expandable:=True;
-        Info.GlyphFont:=Family+'10'; Info.GlyphCode:=Slot; Info.SymbolClass:=TeXSymbolClass(Symbol);
-        if TeXDelimiter(Symbol,Family,LargeFamily,Slot,LargeSlot) then begin
-          Info.DelimiterFont:=LargeFamily+'10'; Info.DelimiterCode:=LargeSlot;
-        end;
-        Store(Info,True); Info.Release;
-      end;
+      for Symbol in Specs do
+        if Find(Copy(Symbol,2,MaxInt))=nil then CoreGlyph(Symbol,Copy(Symbol,2,MaxInt));
     end;
-    if (Name='wasysym.sty') and (Path='') then begin
-      if not LoadBundledText('wasysym.tsv',Specs) then Exit;
+    if (Path='') and ((Name='wasysym.sty') or (Name='stmaryrd.sty')) then begin
+      if not LoadBundledText(ChangeFileExt(Name,'.tsv'),Specs) then Exit;
+      Only:=False; Heavy:=False;
       Options:=','+FImportOptions.Values[Name]+',';
+      if Name='stmaryrd.sty' then StMaryCommands;
       for I:=0 to Specs.Count-1 do begin
-        Parts.DelimitedText:=Specs[I]; if Parts.Count<>6 then Continue;
-        case Parts[0] of
+        Parts.DelimitedText:=Specs[I]; if not (Parts.Count in [6,8]) then Continue;
+        Symbol:=Parts[0];
+        if Only and (Pos(','+Symbol+',',Options)=0) then Continue;
+        if Heavy then case Symbol of
+          'varotimes','varolessthan','varogreaterthan','varovee','varowedge','varoast','varobar','varodot',
+          'varoslash','varobslash','varocircle','varoplus','varominus','varbigcirc':Delete(Symbol,1,3);
+          'olessthan','ogreaterthan','ovee','owedge','obar','obslash':Symbol:='var'+Symbol;
+        end;
+        case Symbol of
           'euro':if Pos(',noeuro,',Options)>0 then Continue;
           'varint','varoint','iint','iiint','oiint':
             if (Pos(',nointegrals,',Options)>0) or (Pos(',integrals,',Options)>0) then Continue;
         end;
-        Info:=TMacroInfo.Create; Info.Name:=Parts[0]; Info.PackageSource:=Name; Info.Expandable:=True;
+        Info:=TMacroInfo.Create; Info.Name:=Symbol; Info.PackageSource:=Name; Info.Expandable:=True;
         Info.GlyphFont:=Parts[1]; Info.GlyphCode:=StrToIntDef(Parts[2],0); Info.SymbolClass:=Parts[3];
         Info.GlyphPlan:=Parts[4]; Info.MathGlyphPlan:=Parts[5];
+        if Parts.Count=8 then begin
+          Info.DelimiterFont:=Parts[6]; Info.DelimiterCode:=StrToIntDef(Parts[7],0);
+        end;
         Store(Info,True); Info.Release;
       end;
       Exit;
@@ -1464,11 +1643,21 @@ begin
   Result:=False;
 end;
 function TMacroRegistry.Find(const Name:string):TMacroInfo;
-var I:Integer; Base:string;
+var I,P:Integer; Base,Cmd:string;
 begin
-  I:=FItems.IndexOf(Name); Result:=nil;
-  if I>=0 then Result:=TMacroInfo(FItems.Objects[I]);
-  if (Result=nil) and (Copy(Name,Length(Name),1)='*') then begin
+  I:=FItems.IndexOf(Name); if I>=0 then Exit(TMacroInfo(FItems.Objects[I]));
+  Result:=nil;
+  if (Length(Name)>8) and (Name[1] in ['c','@']) then begin
+    if StartsStr('csname',Name) then Cmd:='csname'
+    else if StartsStr('@nameuse',Name) then Cmd:='@nameuse' else Cmd:='';
+    if (Cmd<>'') and not (Name[Length(Cmd)+1] in ['a'..'z','A'..'Z','@']) then begin
+      P:=Length(Cmd)+1;
+      if ReadIndirectName(Name,Cmd,P,Self,Base) and (P>Length(Name)) then begin
+        I:=FItems.IndexOf(Base); if I>=0 then Exit(TMacroInfo(FItems.Objects[I]));
+      end;
+    end;
+  end;
+  if (Name<>'') and (Name[Length(Name)]='*') then begin
     Base:=Copy(Name,1,Length(Name)-1); I:=FItems.IndexOf(Base);
     if (I>=0) and (TMacroInfo(FItems.Objects[I]).PreviewAdapter='derivative') then Result:=TMacroInfo(FItems.Objects[I]);
   end;
@@ -1476,6 +1665,12 @@ end;
 function TEnvironmentMacro.HeaderCount:Integer;
 begin Result:=ArgCount-Ord(CapturesBody); end;
 
+procedure TMacroRegistry.HeadingNames(Dest:TStrings);
+var Heading:string;
+begin
+  Dest.Clear;
+  for Heading in SectionNames do if IsDefined(Heading) then Dest.Add(Heading);
+end;
 function TMacroRegistry.FindEnvironment(const Name:string):TEnvironmentMacro;
 var Info:TMacroInfo;
 begin
@@ -1487,20 +1682,15 @@ end;
 function TMacroRegistry.RequiresLiteralArguments(const Name:string):Boolean;
 var Budget:Integer;
   function UsesNative(const Name:string; Depth:Integer):Boolean;
-  var Info:TMacroInfo; P,Q:Integer; Command:string;
+  var Info:TMacroInfo; P:Integer; Command:string;
   begin
     Result:=False; if (Depth>12) or (Budget<=0) then Exit; Dec(Budget);
     Info:=Find(Name); if Info=nil then Exit;
     if Info.PreviewName<>'' then Exit(True);
     if not Info.Expandable or Info.Undefined or (Length(Info.Body)>65536) then Exit;
     P:=1;
-    while P<=Length(Info.Body) do begin
-      if Info.Body[P]='%' then begin while (P<=Length(Info.Body)) and (Info.Body[P]<>#10) do Inc(P); Continue; end;
-      if Info.Body[P]<>'\' then begin Inc(P); Continue; end;
-      Q:=P; if ReadTeXDefinition(Info.Body,Q) or SkipTeXLiteral(Info.Body,Q) then begin P:=Q; Continue; end;
-      Command:=ReadTeXCommand(Info.Body,P);
+    while NextTeXCommand(Info.Body,P,Command) do
       if (Command<>Name) and UsesNative(Command,Depth+1) then Exit(True);
-    end;
   end;
 begin Budget:=64; Result:=UsesNative(Name,0); end;
 function TMacroRegistry.IsTheorem(const Name:string):Boolean;
@@ -1532,7 +1722,7 @@ end;
 procedure TMacroRegistry.Scan(const Input,Directory:string; Depth:Integer; const PackagePath:string; Scopes:TObjectList; const Folders:TStringArray);
 var P,A,Q,I,N,Count:Integer; Cmd,Name,Value,Path,Spec,Imported,Font,Family,Slot,Parameters,Encoding,ImportName:string;
     M,Target:TMacroInfo; PackageFile,InputFile,Delimiters,NativeAlias,OperatorStar,GlobalDefinition,ProtectExpansion,Chapters:Boolean;
-    PackageOptions,Conditional:string;
+    PackageOptions,Conditional:string; Unclosed:TUnclosedTests;
     TheoremArgs:TTeXTheoremArguments; FontDeclaration:TDocumentFont; Source:string; OwnScopes,ClassSource,LocalSource:Boolean; Assignment:TTeXRegisterAssignment;
     Handlers:TStringList; Signatures:TSignatureCache; InputSpec:TTeXInputSpec; Search,Nested:TStringArray;
   procedure PackageOption;
@@ -1667,7 +1857,7 @@ begin
       Continue;
     end;
     Q:=P;
-    if LocalSource and ReadEngineConditional(Source,FEngine,Q,A,Count,Self) then begin
+    if LocalSource and ReadEngineConditional(Source,FEngine,Q,A,Count,Self,cmUnspecified,@Unclosed) then begin
       Scan(Copy(Source,A,Count-A),Directory,Depth+1,PackagePath,Scopes,Folders); P:=Q; Continue;
     end;
     if LocalSource and ApplySwitch(Source,P,Scopes) then Continue;
@@ -1747,7 +1937,7 @@ begin
       StoreMacro; Continue;
     end;
     if Cmd='let' then begin
-      SkipTeXSpace(Source,P); Name:=ReadTeXCommand(Source,P); SkipTeXSpace(Source,P);
+      Name:=ReadDefinedName(Source,Cmd,P,Self); SkipTeXSpace(Source,P);
       if Copy(Source,P,1)='=' then begin Inc(P); SkipTeXSpace(Source,P); end;
       Value:=ReadTeXCommand(Source,P); if (Name='') or (Value='') or (Name=Value) then Continue;
       Target:=Find(Value);
@@ -1892,6 +2082,12 @@ begin
         else Path:=ResolveTeXSource(Path,Directory);
         FImports.Values[Directory+'|'+ImportName]:=Path;
         if not InputFile then AddImportOptions(ImportName,PackageOptions);
+        if (Cmd='documentclass') or (ImportName='amsmath.sty') or (ImportName='mathtools.sty') then begin
+          if (ImportName='amsart.cls') or (ImportName='amsbook.cls') or (ImportName='amsproc.cls') or
+             HasOptions(ImportName,'leqno') then FLeftTags:=True;
+          if HasOptions(ImportName,'reqno') then FLeftTags:=False;
+          if HasOptions(ImportName,'fleqn') then FFlushMath:=True;
+        end;
         case ImportName of
           'amsmath.sty','mathtools.sty','empheq.sty','amsart.cls','amsbook.cls','amsproc.cls':FAMSMath:=True;
           'beamer.cls','ctexbeamer.cls':if not TeXListContains(PackageOptions,'noamsmath') then FAMSMath:=True;
@@ -1906,6 +2102,11 @@ begin
           'exscale.sty':FScaledExtension:=True;
         end;
         if Cmd='documentclass' then FClassOptions:=FImportOptions.Values[ImportName];
+        { The generated symbol index resolves the package's conditional declaration wrappers.
+          Project-local styles always supply their own declarations. }
+        if (ImportName='stmaryrd.sty') and not ProjectSource(Path) and
+           (HasOptions(ImportName,'only') or HasOptions(ImportName,'heavycircles')) and
+           LoadBundledText('stmaryrd.tsv',nil) then Path:='';
         if IsPackageCommand(Cmd) then InstallPackagePreview(ImportName,Path);
         if FileExists(Path) and (FVisited.IndexOf(Path)<0) then
         begin
@@ -1933,10 +2134,7 @@ begin
     if not IsCommandDeclaration(Cmd) then Continue;
     Delimiters:=PairedDeclaration(Cmd);
     OperatorStar:=(P<=Length(Source)) and (Source[P]='*'); if OperatorStar then Inc(P);
-    SkipTeXSpace(Source,P);
-    if (P<=Length(Source)) and (Source[P]='{') then
-    begin Value:=ReadTeXGroup(Source,P,'{','}'); Q:=1; Name:=ReadTeXCommand(Value,Q); end
-    else Name:=ReadTeXCommand(Source,P);
+    Name:=ReadDefinedName(Source,Cmd,P,Self);
     if Name='' then Continue;
     if Delimiters then begin
       M:=TDelimiterMacro.Create; M.Name:=Name;
@@ -1951,7 +2149,7 @@ begin
     begin
       AssignSignature(M,ReadTeXGroup(Source,P,'{','}'),Signatures);
     end
-    else if (Cmd='def') or (Cmd='gdef') or (Cmd='edef') or (Cmd='xdef') then
+    else if IsPrimitiveDefinition(Cmd) or (Cmd='@namedef') then
     begin
       Q:=P;
       M.DelimitedArguments:=ReadPrimitiveParameters(Source,P,M.ArgCount);

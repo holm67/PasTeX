@@ -34,13 +34,13 @@ end;
 procedure TMainForm.RefreshNavigation;
 const Titles:array[0..3] of string=('Headings','Figures and tables','Labels and tags','Subfiles');
 var Roots:array[0..3] of TTreeNode; Headings:array[0..6] of TTreeNode; Node,HeadingParent:TTreeNode; I,J,Depth,N,Offset:Integer;
-    Mark:TContextMark; CaptionText:string;
+    Mark:TContextMark; CaptionText:string; Context:TTeXContext;
 begin
   if (FNavigationTree=nil) or not FNavigation.Visible then Exit;
   FNavigationTree.OnChange:=nil; FNavigationTree.Items.BeginUpdate;
   try
-    FSelectionContext.Load(Document,DocumentDirectory,Engine.Text);
-    FOutline:=DocumentOutlineEntries(Document.Blocks,Document.Preamble,FSelectionContext.ActiveSource); FNavigationTree.Items.Clear;
+    Context:=SelectionContext(DocumentDirectory);
+    FOutline:=DocumentOutlineEntries(Document.Blocks,Document.Preamble,Context.ActiveSource,ProjectDelta); FNavigationTree.Items.Clear;
     if (LinkedProject<>nil) and LinkedProject.Expanded then
       for I:=0 to LinkedProject.Files.Count-1 do begin
         Offset:=LinkedProject.FilePosition(LinkedProject.Files.Names[I]); if Offset<0 then Continue;
@@ -55,7 +55,7 @@ begin
         for J:=Depth-1 downto 0 do if Headings[J]<>nil then begin HeadingParent:=Headings[J]; Break; end;
       CaptionText:=FOutline[I].Caption;
       if FOutline[I].Group=0 then begin
-        Mark:=FSelectionContext.Mark(Document.SourceOffset(FOutline[I].BlockIndex,FOutline[I].Offset));
+        Mark:=Context.Mark(Document.SourceOffset(FOutline[I].BlockIndex,FOutline[I].Offset)+ProjectDelta);
         if (Mark<>nil) and (Mark.Number<>'') then CaptionText:=Mark.Number+' '+CaptionText;
       end;
       Node:=FNavigationTree.Items.AddChild(HeadingParent,CaptionText); Node.Data:=Pointer(PtrUInt(I+1));
@@ -164,7 +164,8 @@ var CommandName:string; Visual:TMathEditor; A,B,NameStart:Integer;
 begin
   if Kind='DeclareMathOperator' then begin
     RequirePackages('amsmath');
-    RefreshPreambleEditor;
+    FPreviewOnly:=False;
+    if FPreambleExpanded then RefreshPreambleEditor else SetPreambleExpanded(True);
     if not FPreambleEditing then begin
       FPreambleEditing:=True;
       PreambleEditor.SetSourceCaret(Length(PreambleEditor.Formula));
@@ -291,8 +292,8 @@ begin
       if TitleKey='contentsname' then Code:='\setcounter{tocdepth}{'+Depth+'}'+LineEnding+Code;
       InsertSourceLines(Document.Preamble,I,Code); Modified:=True; QueuePreview; UpdateTitle;
     finally Styles.Free; D.Free; end;
-  end else if FGeneratedTarget>=Length(FEffectivePreamble) then begin
-    Offset:=FGeneratedTarget-Length(FEffectivePreamble)+Length(Document.Preamble);
-    NavigateToSource(Offset);
+  end else begin
+    Offset:=FGeneratedTarget-ProjectDelta;
+    if (Offset>=Length(Document.Preamble)) and (Offset<=Document.BodyEnd) then NavigateToSource(Offset);
   end;
 end;

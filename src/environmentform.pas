@@ -101,7 +101,7 @@ begin
         Inc(Y,42);
       end;
       Options.Text:=FHeader.Options;
-      if Names.Count=0 then Pages.ActivePage:=FAllOptions else Pages.ActivePageIndex:=0;
+      if Names.Count=0 then SelectTabPage(FAllOptions) else Pages.ActivePageIndex:=0;
     end;
   finally Groups.Free; Names.Free; FUpdating:=False; end;
   ApplyTheme(Self);
@@ -118,7 +118,7 @@ procedure TEnvironmentForm.SelectProperty(const Key:string);
 var I:Integer;
 begin
   for I:=0 to High(FFields) do if FFields[I].Key=Key then begin
-    Pages.ActivePage:=TTabSheet(FFields[I].Input.Parent.Parent); ActiveControl:=FFields[I].Input; Exit;
+    SelectTabPage(TTabSheet(FFields[I].Input.Parent.Parent)); ActiveControl:=FFields[I].Input; Exit;
   end;
 end;
 procedure TEnvironmentForm.OptionsChanged(Sender:TObject);

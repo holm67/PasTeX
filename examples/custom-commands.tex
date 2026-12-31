@@ -154,6 +154,13 @@ The length is $12\ifthenelse{\boolean{showunits}}{\,\mathrm{cm}}{}$.
 \toggletrue{showconversion}
 \iftoggle{showconversion}{This equals $120\,\mathrm{mm}$.}{}
 
+\newcommand{\quotient}[2]{\ifinner #1/#2\else\frac{#1}{#2}\fi}
+The same command gives a compact ratio $\quotient{a}{b}$ in running text
+and a stacked fraction in a display.
+\[
+  \quotient{a}{b}
+\]
+
 \ifcsname myparen\endcsname
 The earlier command is defined.
 \else
@@ -168,4 +175,11 @@ The fallback applies.
 \stepcounter{revision}
 \verb|\edef| saves the value of a counter when the command is defined.
 The first revision is \firstrevision{}, and the current revision is \therevision{}.
+
+\expandafter\def\csname status4\endcsname#1{Review complete for \textit{#1}.}
+\ifcsname status\arabic{revision}\endcsname
+  \csname status\arabic{revision}\endcsname{the methods section}
+\else
+  Review pending.
+\fi
 \end{document}

@@ -238,7 +238,7 @@ begin
     Inc(P); ReadTeXGroup(Source,P,'[',']'); if Copy(Source,P,1)='|' then Inc(P); A:=P;
   end;
   while P<=Last do begin
-    if Source[P]='%' then begin while (P<=Last) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P,Last); Continue; end;
     if Source[P]='{' then begin ReadTeXGroup(Source,P,'{','}'); Continue; end;
     if Source[P]='\' then begin
       Q:=P; Command:=ReadTeXCommand(Source,Q);
@@ -253,7 +253,7 @@ begin
   if (Count=0) or (Trim(Copy(Source,A,Last-A+1))<>'') then AddField(A-1,Last,Row,Col,-1,0,cfCell);
 end;
 function TCommutativeDiagram.Load(const Code:string; EmPoints:Double):Boolean;
-var P,A,B,Q,R,C,I,J,Start:Integer; Name,Command,Value,Key:string; F:TCommutativeField;
+var P,A,B,Q,R,C,I,J,Start:Integer; Name,Command,Value,Key:string; F:TCommutativeField; Closed:Boolean;
 begin
   Result:=False; Source:=Code; Fields:=nil; Arrows:=nil; Options:=''; Unsupported:='';
   FEmPoints:=Max(1,EmPoints);
@@ -263,8 +263,12 @@ begin
     Name:=ReadTeXGroup(Source,P,'{','}');
     if Name='tikzcd' then begin
       PackageName:='tikz-cd'; SkipTeXSpace(Source,P);
-      if Copy(Source,P,1)='[' then Options:=ReadTeXGroup(Source,P,'[',']');
-      A:=P; B:=EnvironmentEnd(Source,1,'tikzcd')-1;
+      B:=EnvironmentEnd(Source,1,'tikzcd')-1;
+      if Copy(Source,P,1)='[' then begin
+        Options:=ReadTeXGroup(Source,P,'[',']',False,@Closed,B);
+        if not Closed then Exit;
+      end;
+      A:=P;
       { Named separations mirror the package's default matrix settings. }
       I:=1;
       while I<=Length(Options) do begin
@@ -300,7 +304,7 @@ begin
   end;
   B:=Min(B,Length(Source)); P:=A; Start:=A; R:=0; C:=0;
   while P<=B do begin
-    if Source[P]='%' then begin while (P<=B) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P,B); Continue; end;
     if Source[P]='{' then begin ReadTeXGroup(Source,P,'{','}'); Continue; end;
     if Source[P]='[' then begin ReadTeXGroup(Source,P,'[',']'); Continue; end;
     if Source[P]='\' then begin

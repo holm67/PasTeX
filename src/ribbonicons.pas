@@ -96,6 +96,19 @@ var Key,Letter,Asset,Name:string; Glyph:TIcon;
   begin Bitmap.Canvas.TextOut(X*4,Y*4,Text); end;
   function Has(const Word:string):Boolean;
   begin Result:=Pos(Word,Key)>0; end;
+  procedure GridEdit(Column:Boolean);
+  var X,Y,Edge,Mark:Integer;
+  begin
+    if Has('above') or Has('before') then begin Edge:=12; Mark:=6; end
+    else begin Edge:=2; Mark:=18; end;
+    if Column then begin
+      Box(Edge,3,Edge+10,21); Line(Edge,12,Edge+10,12); X:=Mark; Y:=12;
+    end else begin
+      Box(3,Edge,21,Edge+10); Line(12,Edge,12,Edge+10); X:=12; Y:=Mark;
+    end;
+    Line(X-4,Y,X+4,Y);
+    if not Has('delete') then Line(X,Y-4,X,Y+4);
+  end;
   procedure AssignGlyph(Image:TRasterImage);
   var Normal,Strip:TLazIntfImage; Pixel,Background:TFPColor; X,Y,Gray,Edge,Side:Integer; Ink:Boolean;
   begin
@@ -303,6 +316,8 @@ begin
   else if Has('save') then begin Box(4,3,20,21); Box(8,3,16,9); Box(8,14,16,21); end
   else if Has('duplicate row') then begin Box(3,3,20,20); Line(3,8,20,8); Line(3,14,20,14); Line(7,10,16,10); Line(7,12,16,12); end
   else if Has('duplicate column') then begin Box(3,3,20,20); Line(8,3,8,20); Line(14,3,14,20); Line(10,7,10,16); Line(12,7,12,16); end
+  else if Has('insert row') or Has('delete row') then GridEdit(False)
+  else if Has('insert column') or Has('delete column') then GridEdit(True)
   else if Has('copy') then begin Box(8,7,20,21); Line(4,17,4,3); Line(4,3,16,3); end
   else if Has('paste') then begin Box(5,5,19,21); Box(9,3,15,7); Line(8,12,16,12); Line(8,16,16,16); end
   else if Has('cut') then begin
@@ -412,7 +427,8 @@ var Scratch,Output:TBitmap;
   begin
     for I:=0 to Parent.ControlCount-1 do begin
       C:=Parent.Controls[I];
-      if not IncludeHidden and not C.Visible and not (C is TTabSheet) then Continue;
+      if not IncludeHidden and not C.Visible and not (C is TTabSheet) and
+        (C.HelpKeyword<>'ribbon-content') and (C.HelpKeyword<>'ribbon-arrow') then Continue;
       if C is TSpeedButton then begin
         C.ShowHint:=True;
         if C.HelpKeyword<>'literal' then RibbonGlyph(TSpeedButton(C),Scratch,Output);

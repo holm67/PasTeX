@@ -84,9 +84,8 @@ procedure TMainForm.StatusOptionClick(Sender:TObject);
 var I:Integer; Ini:TIniFile;
 begin
   I:=TMenuItem(Sender).Tag; FStatusShow[I]:=not FStatusShow[I]; SetMenuChecked(TMenuItem(Sender),FStatusShow[I]);
-  ForceDirectories(ExtractFileDir(GetAppConfigFile(False)));
-  Ini:=TIniFile.Create(GetAppConfigFile(False));
-  try Ini.WriteBool('StatusBar',IntToStr(I),FStatusShow[I]); finally Ini.Free; end;
+  Ini:=EditSettings;
+  try Ini.WriteBool('StatusBar',IntToStr(I),FStatusShow[I]); Ini.UpdateFile; finally Ini.Free; end;
   UpdateStatusBar;
 end;
 procedure TMainForm.UpdateStatusBar;
@@ -112,8 +111,7 @@ begin
       end;
     finally FUpdatingRibbon:=WasUpdating; end;
   end;
-  if (FAddonsTab<>nil) and (Ribbon.ActivePage=FAddonsTab) then ResizeAddons(nil);
-  FStatusCache.Refresh(Document,Revision); Block:=ActiveBlock; Offset:=0; Trail:='';
+  FStatusCache.Refresh(Document,Revision,GetTickCount64+4); Block:=ActiveBlock; Offset:=0; Trail:='';
   Visual:=CurrentVisualEditor;
   if FPreambleEditing and (Visual<>nil) then begin Block:=-1; Offset:=FPreambleFields.SourceOffset(Visual.SourceCaret); end
   else if Editor.Visible then Offset:=EditorCaretOffset(Editor)
@@ -142,12 +140,13 @@ begin
   else if Trail='' then FStatusTrail.Caption:=StatusText else FStatusTrail.Caption:=Trail;
   FStatusTrail.Hint:=FStatusTrail.Caption; Metrics:='';
   if FStatusShow[1] then Metrics:=Format('Ln %d, Col %d',[Line,Column]);
-  if FStatusShow[2] then begin
+  if FStatusShow[2] and FStatusCache.WordsReady then begin
     if Metrics<>'' then Metrics:=Metrics+'  ·  '; Metrics:=Metrics+IntToStr(FStatusCache.Words)+' words';
   end;
   if FStatusShow[3] and (FPagedView<>nil) then begin
     if Metrics<>'' then Metrics:=Metrics+'  ·  ';
-    Metrics:=Metrics+Format('Page %d of %d',[FPagedView.CurrentPage,FPagedView.PageCount]);
+    if FPagedView.Paginating then Metrics:=Metrics+'Paginating…'
+    else Metrics:=Metrics+Format('Page %d of %d',[FPagedView.CurrentPage,FPagedView.PageCount]);
   end;
   if FStatusShow[3] and (FSplitView<>nil) and (FSplitView.Preview.PageCount>0) then begin
     FSplitView.Preview.ViewLocation(PDFPage,PDFX,PDFY);
@@ -169,9 +168,9 @@ begin
     finally FStatusActions.EnableAlign; end;
   end;
   SourceMode:=(FSplitView<>nil) or Editor.Visible or ((FPagedView<>nil) and Visual.CodeOnly);
-  FStatusModes[0].Down:=not SourceMode; FStatusModes[1].Down:=SourceMode;
-  FStatusModes[2].Down:=(FPagedView=nil) and (FSplitView=nil); FStatusModes[3].Down:=FPagedView<>nil;
-  FStatusModes[4].Down:=FSplitView<>nil;
+  SetButtonDown(FStatusModes[0],not SourceMode); SetButtonDown(FStatusModes[1],SourceMode);
+  SetButtonDown(FStatusModes[2],(FPagedView=nil) and (FSplitView=nil)); SetButtonDown(FStatusModes[3],FPagedView<>nil);
+  SetButtonDown(FStatusModes[4],FSplitView<>nil);
   Percent:=PreviewScalePercent; WasUpdating:=FUpdatingZoom; FUpdatingZoom:=True;
   try StatusZoom.Position:=Percent; StatusZoomLabel.Caption:=IntToStr(Percent)+'%';
   finally FUpdatingZoom:=WasUpdating; end;

@@ -20,19 +20,26 @@ type
     Space:TPageSpace;
   end;
   TPageLineSpaces=array of TPageLineSpace;
+  TPageFlex=record Stretch,Shrink:Word; end;
   TPageLine=record
-    Top,Bottom,SourceOffset,EditorSpace,Slide:Integer;
+    Top,Bottom,SourceOffset,EditorSpace:Integer;
     { InkOffset is relative to Top. A zero ascent marks unmeasured ink. }
     BreakPenalty,InkOffset:SmallInt;
-    Ascent:Word;
+    Ascent,Slide:Word;
     BoundaryOnly,KeepWithNext:Boolean;
     procedure MeasureInk(InkTop,Baseline:Integer);
+    function PageBottom(MaxDepth:Integer):Integer; inline;
+    procedure AddFlex(const Amount:TPageFlex);
+    case Flexible:Boolean of
+      False:(RepeatHead,RepeatFoot:Word);
+      True:(Flex:TPageFlex);
   end;
   TPageLines=array of TPageLine;
   TPageShifts=array of Integer;
 const
   PageEjectPenalty=-10000;
   PageClearPenalty=-10001;
+procedure ScalePageLines(var Lines:TPageLines; Factor:Double);
 function PaginateLines(const Lines:TPageLines; Height,FirstRoom,BodyHeight,Gap:Integer;
   out Shifts:TPageShifts; const Spaces:TPageLineSpaces; const TrailingSpace:TPageSpace; TopSkip:Integer=0):Integer; overload;
 function PaginateLines(const Lines:TPageLines; Height,FirstRoom,BodyHeight,Gap:Integer;
@@ -40,10 +47,44 @@ function PaginateLines(const Lines:TPageLines; Height,FirstRoom,BodyHeight,Gap:I
 function SamePageShifts(const A,B:TPageShifts):Boolean;
 function PageSpaceBefore(const Spaces:TPageLineSpaces; Line:Integer):TPageSpace;
 function PageLineInset(const Line:TPageLine; const Space:TPageSpace; Origin,TopSkip:Integer; First,AtTop:Boolean):Integer;
-function PageLineLimit(const Lines:TPageLines; First,Room,BodyHeight:Integer; CanDefer:Boolean;
-  FollowingHeight:Integer=0):Integer;
+function PlacePageSlice(const Lines:TPageLines; var Shifts:TPageShifts; Shift,First,Room,BodyHeight:Integer;
+  CanDefer:Boolean;
+  FollowingHeight:Integer=0; MaxDepth:Integer=0):Integer;
+function SplitColumns(const Lines:TPageLines; First,Count,Height,TopSkip,MaxDepth:Integer;
+  Balance:Boolean; var Shifts,Ends:TPageShifts):Integer;
 implementation
-uses Math;
+uses Math,TeXLineBreak;
+function TPageLine.PageBottom(MaxDepth:Integer):Integer;
+begin
+  { TeX carries the last box depth separately until the next item. }
+  Result:=Bottom;
+  if Ascent>0 then Result:=Max(Result-MaxDepth,Min(Result,Int64(Top)+InkOffset+Ascent));
+end;
+procedure TPageLine.AddFlex(const Amount:TPageFlex);
+begin
+  Flexible:=True;
+  Flex.Stretch:=Min(High(Word),Flex.Stretch+Amount.Stretch);
+  Flex.Shrink:=Min(High(Word),Flex.Shrink+Amount.Shrink);
+end;
+procedure ScalePageLines(var Lines:TPageLines; Factor:Double);
+var I:Integer;
+begin
+  if Factor=1 then Exit;
+  Lines:=Copy(Lines);
+  for I:=0 to High(Lines) do with Lines[I] do begin
+    Top:=Round(Top*Factor); Bottom:=Round(Bottom*Factor);
+    EditorSpace:=Round(EditorSpace*Factor);
+    if Flexible then begin
+      Flex.Stretch:=Min(High(Word),Round(Flex.Stretch*Factor));
+      Flex.Shrink:=Min(High(Word),Round(Flex.Shrink*Factor));
+    end else begin
+      RepeatHead:=Min(High(Word),Round(RepeatHead*Factor));
+      RepeatFoot:=Min(High(Word),Round(RepeatFoot*Factor));
+    end;
+    InkOffset:=EnsureRange(Round(InkOffset*Factor),Low(SmallInt),High(SmallInt));
+    if Ascent<>0 then Ascent:=EnsureRange(Round(Ascent*Factor),1,High(Word));
+  end;
+end;
 procedure TPageSpace.Append(Pixels:Integer; Starred:Boolean; SourceOffset:Integer);
 begin
   Inc(Natural,Pixels);
@@ -83,7 +124,8 @@ end;
 function PageLineInset(const Line:TPageLine; const Space:TPageSpace; Origin,TopSkip:Integer; First,AtTop:Boolean):Integer;
 begin
   Result:=Space.Advance(AtTop,TopSkip);
-  if AtTop and (Line.Ascent>0) then begin
+  if not Line.Flexible and (Line.RepeatHead>0) then Inc(Result,Line.RepeatHead)
+  else if AtTop and (Line.Ascent>0) then begin
     { Start from the measured ink, after dropping preceding vertical glue. }
     Dec(Result,Line.InkOffset);
     if not Space.ProtectedSkip then Inc(Result,Max(0,TopSkip-Line.Ascent));
@@ -96,33 +138,102 @@ begin
   for I:=0 to High(A) do if A[I]<>B[I] then Exit(False);
   Result:=True;
 end;
-function PageLineLimit(const Lines:TPageLines; First,Room,BodyHeight:Integer; CanDefer:Boolean;
-  FollowingHeight:Integer):Integer;
-var I,Legal,BestPenalty,Penalty:Integer; Bottom:Int64;
-begin
-  I:=First; Legal:=First; BestPenalty:=10000;
-  Bottom:=Int64(Lines[First].Top)+Room;
-  while (I<Length(Lines)) and (Lines[I].Bottom<=Bottom) do begin
-    Inc(I);
-    Penalty:=Lines[I-1].BreakPenalty;
-    if Penalty<=PageEjectPenalty then Exit(I);
-    if (I=Length(Lines)) and (FollowingHeight>0) and
-       (Int64(Lines[I-1].Bottom)+FollowingHeight>Bottom) then begin Dec(I); Break; end;
-    if Lines[I-1].KeepWithNext then Continue;
-    if (Penalty<10000) and (Penalty<=BestPenalty) then begin Legal:=I; BestPenalty:=Penalty; end;
+function PlacePageSlice(const Lines:TPageLines; var Shifts:TPageShifts; Shift,First,Room,BodyHeight:Integer;
+  CanDefer:Boolean;
+  FollowingHeight,MaxDepth:Integer):Integer;
+var I,Legal,BestPenalty,Penalty,Stretch,Shrink,Used,Compression,Cost,BestCost:Integer;
+    Bottom,Over:Int64; HasFlex:Boolean;
+  function Excess(const Line:TPageLine):Int64; inline;
+  begin
+    Result:=Line.PageBottom(MaxDepth)-Bottom;
   end;
-  if I=Length(Lines) then Exit(I);
-  { On a partially filled page, defer a short paragraph or an isolated
-    first line when every fitting boundary carries a positive penalty. }
-  if CanDefer and ((Legal=First) or ((BestPenalty>0) and
-     ((I=First+1) or (Lines[High(Lines)].Bottom-Lines[First].Top<=BodyHeight)))) then Exit(First);
-  if Legal>First then Exit(Legal);
-  { An unbreakable group larger than the page still has to make progress. }
-  Result:=Max(First+1,I);
+  function FindBreak:Integer;
+  begin
+    I:=First; Legal:=First; BestPenalty:=10000; BestCost:=MaxInt;
+    Stretch:=0; Shrink:=0; HasFlex:=False;
+    while I<Length(Lines) do begin
+      if Lines[I].Flexible then begin
+        HasFlex:=True;
+        if I>First then begin
+          Inc(Stretch,Lines[I].Flex.Stretch); Inc(Shrink,Lines[I].Flex.Shrink);
+        end;
+      end;
+      Over:=Excess(Lines[I]); if Over>Shrink then Break;
+      Inc(I); Penalty:=Lines[I-1].BreakPenalty;
+      if Penalty<=PageEjectPenalty then Exit(I);
+      if (I=Length(Lines)) and (FollowingHeight>0) and
+         (Int64(Lines[I-1].Bottom)+FollowingHeight>Bottom+Shrink) then begin Dec(I); Break; end;
+      if Lines[I-1].KeepWithNext or (Penalty>=10000) then Continue;
+      if not Lines[I-1].Flexible then Inc(Over,Lines[I-1].RepeatFoot);
+      if Over>Shrink then Continue;
+      if HasFlex then begin
+        if Over>0 then Cost:=TeXBadness(Over,Shrink) else Cost:=TeXBadness(-Over,Stretch);
+        { Infinite badness discards a finite penalty. A tie favors the
+          later row, as in TeX's page builder. }
+        if Cost>=10000 then Cost:=100000 else Inc(Cost,Penalty);
+        if (Cost>BestCost) or ((Legal>First) and (BestPenalty<=0) and (Penalty>0)) then Continue;
+        BestCost:=Cost;
+      end else if Penalty>BestPenalty then Continue;
+      Legal:=I; BestPenalty:=Penalty;
+    end;
+    if I=Length(Lines) then Exit(I);
+    if CanDefer and ((Legal=First) or ((BestPenalty>0) and
+       ((I=First+1) or (Lines[High(Lines)].Bottom-Lines[First].Top<=BodyHeight)))) then Exit(First);
+    if Legal>First then Exit(Legal);
+    { An unbreakable group larger than the page still has to make progress. }
+    Result:=Max(First+1,I);
+  end;
+begin
+  Bottom:=Int64(Lines[First].Top)+Room;
+  Result:=FindBreak;
+  if Result<=First then Exit;
+  Compression:=0;
+  if Shrink>0 then begin
+    Shrink:=0;
+    for I:=First+1 to Result-1 do if Lines[I].Flexible then Inc(Shrink,Lines[I].Flex.Shrink);
+    Compression:=EnsureRange(Excess(Lines[Result-1]),0,Shrink);
+  end;
+  Used:=0;
+  for I:=First to Result-1 do begin
+    Shifts[I]:=Shift;
+    if Compression>0 then begin
+      if (I>First) and Lines[I].Flexible then Inc(Used,Lines[I].Flex.Shrink);
+      Dec(Shifts[I],Round(Compression*(Used/Shrink)));
+    end;
+  end;
+end;
+function SplitColumns(const Lines:TPageLines; First,Count,Height,TopSkip,MaxDepth:Integer;
+  Balance:Boolean; var Shifts,Ends:TPageShifts):Integer;
+var Lo,Hi,Mid:Integer;
+  function Split(Target:Integer):Integer;
+  var I,Offset:Integer;
+  begin
+    Result:=First;
+    for I:=0 to High(Ends) do begin
+      if Result<Length(Lines) then begin
+        with Lines[Result] do Offset:=Max(0,TopSkip-Ascent)-InkOffset;
+        Result:=PlacePageSlice(Lines,Shifts,Offset-Lines[Result].Top,Result,
+          Target-Offset,Height,False,0,MaxDepth);
+      end;
+      Ends[I]:=Result;
+    end;
+  end;
+begin
+  SetLength(Shifts,Length(Lines)); SetLength(Ends,EnsureRange(Count,1,20));
+  Result:=Split(Height);
+  if not Balance or (Result<Length(Lines)) or (First>=Result) then Exit;
+  { Balance the last group at legal vertical breaks, keeping explicit
+    column breaks and the same penalties and display glue as page view. }
+  Lo:=Max(1,TopSkip); Hi:=Height;
+  while Lo<Hi do begin
+    Mid:=Lo+(Hi-Lo) div 2;
+    if Split(Mid)<Length(Lines) then Lo:=Mid+1 else Hi:=Mid;
+  end;
+  Result:=Split(Hi);
 end;
 function PaginateLines(const Lines:TPageLines; Height,FirstRoom,BodyHeight,Gap:Integer;
   out Shifts:TPageShifts; const Spaces:TPageLineSpaces; const TrailingSpace:TPageSpace; TopSkip:Integer):Integer;
-var I,Shift,Boundary,Start,Limit,First,Origin,Y,Cursor:Integer; HasContent:Boolean;
+var Shift,Boundary,Start,Limit,First,Origin,Y,Cursor:Integer; HasContent:Boolean;
     Space:TPageSpace;
 begin
   SetLength(Shifts,Length(Lines)); Boundary:=FirstRoom; Cursor:=0; First:=0; Origin:=0;
@@ -143,10 +254,9 @@ begin
     Space:=PageSpaceBefore(Spaces,Start);
     Y:=Cursor+PageLineInset(Lines[Start],Space,Origin,TopSkip,Start=First,not HasContent);
     Shift:=Y-Lines[Start].Top;
-    Limit:=PageLineLimit(Lines,Start,Boundary-Y,BodyHeight,HasContent);
-    for I:=Start to Limit-1 do Shifts[I]:=Shift;
+    Limit:=PlacePageSlice(Lines,Shifts,Shift,Start,Boundary-Y,BodyHeight,HasContent);
     if Limit=Length(Lines) then begin
-      HasContent:=True;
+      Shift:=Shifts[Limit-1]; HasContent:=True;
       Break;
     end;
     Cursor:=Boundary+Gap; Inc(Boundary,Gap+BodyHeight);

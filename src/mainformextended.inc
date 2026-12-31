@@ -48,7 +48,7 @@ begin
     QuickAccessBar.Top:=0; Ribbon.Top:=QuickAccessBar.Height; FileTabs.Top:=Ribbon.Top+Ribbon.Height;
   end;
   finally EnableAlign; end;
-  FFocusExit.Down:=FFocusMode; SetMenuChecked(TMenuItem(FindComponent('FocusModeMenu')),FFocusMode);
+  SetButtonDown(FFocusExit,FFocusMode); SetMenuChecked(TMenuItem(FindComponent('FocusModeMenu')),FFocusMode);
   LayoutCards(nil); UpdateStatusBar;
 end;
 procedure TMainForm.PagedViewClick(Sender:TObject);
@@ -68,7 +68,7 @@ begin
     FPagedView.OnSourceLink:=@VisualLinkClick;
     FPagedView.PopupMenu:=EditPopup;
     FPagedView.ReadOnly:=PluginSourceActive;
-    FPagedView.ConfigureSourceFont(Editor.Font); FPagedView.Load(Document.Source,DocumentDirectory,Engine.Text,Document.History);
+    FPagedView.ConfigureSourceFont(Editor.Font); LoadPagedDocument;
     UpdateLinkedBoundaries;
   end;
   FPagedView.SetZoom(FPreviewPercent,FFitWidth,FFitPage); FPagedView.Visible:=True;
@@ -194,50 +194,75 @@ begin
     Form.Free;
   finally D.Free; end;
 end;
+function TMainForm.ImportDocument(const SourcePath,Destination:string):string;
+var Ext,Input,OutputPath,Media,Temp,Token,Converted,DiskKey:string; ID:TGUID;
+  procedure Run(const Title,Tool,Directory:string; const Args:array of string);
+  var Job:TToolJob;
+  begin
+    Job:=TToolJob.Create;
+    try
+      Job.Add(Tool,Directory,Args);
+      if not RunToolJob(Self,Job,Title) then raise Exception.Create(Job.ErrorText+#10+Copy(Job.Output,1,1500));
+    finally Job.Free; end;
+  end;
+begin
+  if DocumentFileID(SourcePath)=DocumentFileID(Destination) then
+    raise Exception.Create('Choose a different file for the converted document.');
+  CheckWriteTarget(Destination);
+  DiskKey:=''; if FileExists(Destination) then DiskKey:=SourceFingerprint(ReadTeXSourceFile(Destination));
+  if CreateGUID(ID)<>0 then raise Exception.Create('Cannot create an import file.');
+  Token:='pastex-import-'+GUIDToString(ID);
+  OutputPath:=ExtractFilePath(Destination)+'.'+Token+'.tex';
+  if FileExists(OutputPath) then raise Exception.Create('The temporary file already exists.');
+  Ext:=LowerCase(ExtractFileExt(SourcePath)); Input:=SourcePath; Temp:=''; Converted:='';
+  Result:='Converted to LaTeX';
+  try
+    if (Ext='.doc') or (Ext='.odt') or (Ext='.rtf') then begin
+      Temp:=IncludeTrailingPathDelimiter(GetTempDir(False))+Token;
+      if not CreateDir(Temp) then begin Temp:=''; RaiseLastOSError; end;
+      Run('Convert document','libreoffice',ExtractFileDir(SourcePath),
+        ['-env:UserInstallation='+FilenameToURI(Temp+DirectorySeparator+'profile'),
+         '--headless','--convert-to','docx','--outdir',Temp,SourcePath]);
+      Input:=IncludeTrailingPathDelimiter(Temp)+ChangeFileExt(ExtractFileName(SourcePath),'.docx');
+      if not FileExists(Input) then raise Exception.Create('Check the LibreOffice DOCX conversion filters.');
+    end;
+    if Ext='.lyx' then
+      Run('Import LyX','lyx',ExtractFileDir(SourcePath),['--export-to','latex',OutputPath,SourcePath])
+    else if FindTool('pandoc')<>'' then begin
+      Media:=ChangeFileExt(ExtractFileName(Destination),'-media');
+      if DirectoryExists(ExtractFilePath(Destination)+Media) or FileExists(ExtractFilePath(Destination)+Media) then
+        Media:=Media+'-'+GUIDToString(ID);
+      Run('Import document','pandoc',ExtractFileDir(Destination),['--from=docx','--to=latex',
+        '--standalone','--extract-media='+Media,'--output='+OutputPath,Input]);
+    end else Converted:=WordToTeX(Input,Result);
+    if FileExists(OutputPath) then Converted:=ReadTeXSourceFile(OutputPath);
+    if Trim(Converted)='' then raise Exception.Create('The converter returned an empty document.');
+    { Tool jobs process window events. Check the destination again after conversion. }
+    CheckWriteTarget(Destination);
+    if ((DiskKey='') and FileExists(Destination)) or not MatchesSavedFile(Destination,DiskKey,Converted) then
+      raise Exception.Create('The destination changed during conversion. Choose another file.');
+    SaveTextFile(Destination,Converted);
+  finally
+    if FileExists(OutputPath) then DeleteFile(OutputPath);
+    if Temp<>'' then DeleteDirectory(Temp,False);
+  end;
+end;
 procedure TMainForm.ImportDocumentClick(Sender:TObject);
-var D:TOpenDialog; Save:TSaveDialog; Job:TToolJob; Lines:TStringList; SourcePath,Destination,Ext,Temp,Input,Report:string; G:TGUID; Entry:TSearchRec;
+var D:TOpenDialog; Save:TSaveDialog; SourcePath,Destination,Report:string;
 begin
   FinishInput;
-  D:=TOpenDialog.Create(Self); Save:=TSaveDialog.Create(Self); Job:=TToolJob.Create; Lines:=TStringList.Create; Temp:='';
+  D:=TOpenDialog.Create(Self); Save:=TSaveDialog.Create(Self);
   try
-  try
-    D.Filter:='Importable documents|*.doc;*.docx;*.odt;*.rtf;*.lyx'; if not D.Execute then Exit; SourcePath:=ExpandFileName(D.FileName);
-    Save.Filter:='LaTeX document|*.tex'; Save.DefaultExt:='tex'; Save.FileName:=ChangeFileExt(SourcePath,'.tex'); Save.Options:=[ofOverwritePrompt,ofPathMustExist]; if not Save.Execute then Exit;
-    Destination:=ExpandFileName(Save.FileName); if SameFileName(SourcePath,Destination) then raise Exception.Create('Choose a different destination; the original document must be preserved.');
-    Ext:=LowerCase(ExtractFileExt(SourcePath)); Input:=SourcePath; Report:='Converted to LaTeX';
-    if Ext='.lyx' then begin
-      Job.Add('lyx',ExtractFileDir(SourcePath),['--export-to','latex',Destination,SourcePath]);
-      if not RunToolJob(Self,Job,'Import LyX') then raise Exception.Create(Job.ErrorText+#10+Copy(Job.Output,1,1500));
-    end else begin
-      if (Ext='.doc') or (Ext='.odt') or (Ext='.rtf') then begin
-        CreateGUID(G); Temp:=IncludeTrailingPathDelimiter(GetTempDir(False))+'pastex-import-'+GUIDToString(G); ForceDirectories(Temp);
-        Job.Add('libreoffice',ExtractFileDir(SourcePath),['-env:UserInstallation='+FilenameToURI(Temp+DirectorySeparator+'profile'),
-          '--headless','--convert-to','docx','--outdir',Temp,SourcePath]);
-        if not RunToolJob(Self,Job,'Convert document') then raise Exception.Create(Job.ErrorText+#10+Copy(Job.Output,1,1500));
-        Input:=IncludeTrailingPathDelimiter(Temp)+ChangeFileExt(ExtractFileName(SourcePath),'.docx');
-        if not FileExists(Input) then raise Exception.Create('LibreOffice did not produce a DOCX file. Check the installed conversion filters.');
-        FreeAndNil(Job); Job:=TToolJob.Create;
-      end;
-      if FindTool('pandoc')<>'' then begin
-        Job.Add('pandoc',ExtractFileDir(Destination),['--from=docx','--to=latex','--standalone',
-          '--extract-media='+ChangeFileExt(ExtractFileName(Destination),'-media'),'--output='+Destination,Input]);
-        if not RunToolJob(Self,Job,'Import document') then raise Exception.Create(Job.ErrorText+#10+Copy(Job.Output,1,1500));
-      end else begin Lines.Text:=WordToTeX(Input,Report); Lines.SaveToFile(Destination); end;
-    end;
-    if not FileExists(Destination) then raise Exception.Create('The converter did not create a TeX file');
-    LoadDocument(Destination); StatusText:=Report;
-    if Pos('omitted',Report)>0 then MessageDlg(Report,mtInformation,[mbOK],0);
-  except on E:Exception do MessageDlg(E.Message,mtError,[mbOK],0); end;
-  finally
-    if Temp<>'' then begin
-      if FindFirst(IncludeTrailingPathDelimiter(Temp)+'*',faAnyFile,Entry)=0 then begin
-        repeat if (Entry.Attr and faDirectory)=0 then DeleteFile(IncludeTrailingPathDelimiter(Temp)+Entry.Name); until FindNext(Entry)<>0; FindClose(Entry);
-      end;
-      { LibreOffice's isolated profile is confined to this temporary directory. }
-      DeleteDirectory(Temp,False);
-    end;
-    Job.Free; Lines.Free; Save.Free; D.Free;
-  end;
+    D.Filter:='Importable documents|*.doc;*.docx;*.odt;*.rtf;*.lyx'; if not D.Execute then Exit;
+    SourcePath:=ExpandFileName(D.FileName);
+    Save.Filter:='LaTeX document|*.tex'; Save.DefaultExt:='tex'; Save.FileName:=ChangeFileExt(SourcePath,'.tex');
+    Save.Options:=[ofOverwritePrompt,ofPathMustExist]; if not Save.Execute then Exit;
+    Destination:=ExpandFileName(Save.FileName);
+    try
+      Report:=ImportDocument(SourcePath,Destination); LoadDocument(Destination); StatusText:=Report;
+      if Pos('omitted',Report)>0 then MessageDlg(Report,mtInformation,[mbOK],0);
+    except on E:Exception do MessageDlg(E.Message,mtError,[mbOK],0); end;
+  finally Save.Free; D.Free; end;
 end;
 procedure TMainForm.ExportProjectClick(Sender:TObject);
 var D:TSaveDialog; Zip:TZipper; Root,Destination:string; Total:Int64; Count:Integer;

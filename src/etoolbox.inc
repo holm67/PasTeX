@@ -20,7 +20,7 @@ begin
   while P<=Length(Source) do begin
     case Source[P] of
       '%':begin
-        while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P);
+        P:=TeXLineEnd(Source,P);
         SkipTeXSpace(Source,P);
       end;
       ' ',#9,#10,#13:begin Inc(N); Result[N]:=' '; SkipTeXSpace(Source,P); end;

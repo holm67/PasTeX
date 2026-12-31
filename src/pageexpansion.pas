@@ -7,12 +7,79 @@ type
   TExpandedPageLines=array of TPageLines;
   TPageGap=record Position,Height,Page:Integer; end;
   TPageGaps=array of TPageGap;
+  TPagePart=record
+    Top,Offset,Height:Integer;
+    Right:Boolean;
+  end;
+  TPageParts=array of TPagePart;
+  TColumnProjection=record
+    Starts,ToSheet:TPageShifts;
+  end;
+procedure ProjectColumns(const Slots:TPageSlots; const SheetTops,SlotTops:TPageShifts;
+  var PageExtra:TPageShifts; out Projection:TColumnProjection);
+procedure ProjectParagraph(var Block:TPageBlock; First,Last:Integer; const Slots:TPageSlots;
+  const Projection:TColumnProjection; out Parts:TPageParts);
 { Add editor-only space without changing the collapsed document's page breaks. }
 procedure ExpandPageSources(var Blocks:TPageBlocks; const Expanded:TExpandedPageLines;
-  Pitch,PageCount:Integer; out PageExtra:TPageShifts);
+  const SheetTops:array of Integer; out PageExtra:TPageShifts);
 procedure InsertPageGaps(var Blocks:TPageBlocks; var Gaps:TPageGaps; var PageExtra:TPageShifts);
 implementation
 uses Math;
+procedure ProjectColumns(const Slots:TPageSlots; const SheetTops,SlotTops:TPageShifts;
+  var PageExtra:TPageShifts; out Projection:TColumnProjection);
+var I,J,Added:Integer; SlotExtra:TPageShifts;
+begin
+  Projection:=Default(TColumnProjection);
+  if Length(Slots)=High(SheetTops) then Exit;
+  SlotExtra:=PageExtra; PageExtra:=nil; SetLength(PageExtra,High(SheetTops));
+  SetLength(Projection.Starts,Length(Slots)); SetLength(Projection.ToSheet,Length(Slots));
+  Added:=0;
+  for I:=0 to High(Slots) do begin
+    J:=Slots[I].Sheet;
+    Projection.Starts[I]:=SlotTops[I]+Added; Inc(Added,SlotExtra[I]);
+    PageExtra[J]:=Max(PageExtra[J],SlotExtra[I]);
+  end;
+  Added:=0;
+  for I:=0 to High(Slots) do begin
+    J:=Slots[I].Sheet;
+    if (I>0) and not Slots[I].Right then Inc(Added,PageExtra[J-1]);
+    Projection.ToSheet[I]:=SheetTops[J]+Added-Projection.Starts[I];
+  end;
+end;
+
+procedure ProjectParagraph(var Block:TPageBlock; First,Last:Integer; const Slots:TPageSlots;
+  const Projection:TColumnProjection; out Parts:TPageParts);
+var I,J,N,Start,Finish,Mid:Integer;
+begin
+  Parts:=nil;
+  First:=EnsureRange(First,0,High(Slots)); Last:=EnsureRange(Last,First,High(Slots));
+  if (Block.Kind=pkColumn) and ((First<>Last) or Slots[First].Right) then begin
+    SetLength(Parts,Last-First+1); J:=First; N:=0;
+    Parts[0].Right:=Slots[J].Right; Parts[0].Top:=Block.Top+Projection.ToSheet[J];
+    Finish:=0;
+    if Last>First then for I:=0 to High(Block.Lines) do begin
+      with Block.Lines[I] do begin
+        Start:=Top+Block.Shifts[I];
+        Mid:=Block.Top+Start+(Bottom-Top) div 2;
+        if (J<Last) and (Mid>=Projection.Starts[J+1]) then begin
+          { Every continuation shares the same draft, selection and history.
+            Cut only the visible strip at the natural line boundary. }
+          Parts[N].Height:=Max(1,Finish-Parts[N].Offset);
+          repeat Inc(J) until (J=Last) or (Mid<Projection.Starts[J+1]);
+          Inc(N); Parts[N].Right:=Slots[J].Right;
+          Parts[N].Offset:=Max(0,Start);
+          if not Flexible then Dec(Parts[N].Offset,Min(Parts[N].Offset,Integer(RepeatHead)));
+          Parts[N].Top:=Block.Top+Parts[N].Offset+Projection.ToSheet[J];
+        end;
+        Finish:=Bottom+Block.Shifts[I]+EditorSpace;
+        if not Flexible then Inc(Finish,RepeatFoot);
+      end;
+    end;
+    Parts[N].Height:=Max(1,Block.Height-Parts[N].Offset);
+    SetLength(Parts,N+1);
+  end;
+  Inc(Block.Top,Projection.ToSheet[First]);
+end;
 procedure InsertPageGaps(var Blocks:TPageBlocks; var Gaps:TPageGaps; var PageExtra:TPageShifts);
 var Order,Totals:TPageShifts; Original:TPageGaps; I,J,K,Before,After,Y:Integer; Base:TPageBlock;
   function ShiftAt(Position:Integer):Integer;
@@ -46,20 +113,40 @@ begin
   end;
 end;
 procedure ExpandPageSources(var Blocks:TPageBlocks; const Expanded:TExpandedPageLines;
-  Pitch,PageCount:Integer; out PageExtra:TPageShifts);
-type TBand=record Position,Height,Total:Integer; end;
+  const SheetTops:array of Integer; out PageExtra:TPageShifts);
+type TBand=record Position,Height,Total,Block,Line:Integer; end;
      TMapping=record Line,First,Bottom,Added,Before:TPageShifts; end;
 var Bands:array of TBand; Maps:array of TMapping; Band:TBand;
-    I,J,K,N,Y,Top,Height,Extra:Integer; Base:TPageBlock; SameLines,HasSpace:Boolean;
-  function ShiftAt(Position:Integer):Integer;
+    I,J,K,N,Y,Top,Height,Extra,Before:Integer; Base:TPageBlock; SameLines,HasSpace:Boolean;
+  function SheetAt(Position:Integer):Integer;
+  var R,M:Integer;
+  begin
+    Result:=0; R:=High(SheetTops);
+    while Result+1<R do begin
+      M:=(Result+R) div 2;
+      if SheetTops[M]<=Position then Result:=M else R:=M;
+    end;
+  end;
+  function LinePosition(Index:Integer):Integer; inline;
+  begin
+    { Adjacent ink rectangles can overlap. Compare line centres, breaking
+      ties in source order for commands with zero printed height. }
+    with Base.Lines[Index] do
+      Result:=Base.Top+Base.Shifts[Index]+Top+(Bottom-Top) div 2;
+  end;
+  function ShiftAt(Position,Index:Integer):Integer;
   var L,R,K:Integer;
   begin
     L:=0; R:=Length(Bands);
-    while L<R do begin K:=(L+R) div 2; if Bands[K].Position<=Position then L:=K+1 else R:=K; end;
+    while L<R do begin
+      K:=(L+R) div 2;
+      if (Bands[K].Position<Position) or ((Bands[K].Position=Position) and
+         ((Bands[K].Block<I) or ((Bands[K].Block=I) and (Bands[K].Line<Index)))) then L:=K+1 else R:=K;
+    end;
     Result:=0; if L>0 then Result:=Bands[L-1].Total;
   end;
 begin
-  PageExtra:=nil; SetLength(PageExtra,PageCount); Bands:=nil; Maps:=nil;
+  PageExtra:=nil; SetLength(PageExtra,Max(0,High(SheetTops))); Bands:=nil; Maps:=nil;
   for I:=0 to Min(High(Blocks),High(Expanded)) do begin
     if (Length(Expanded[I])=0) or (Length(Blocks[I].Lines)=0) then Continue;
     Base:=Blocks[I]; SameLines:=Length(Expanded[I])=Length(Base.Lines); HasSpace:=False;
@@ -90,9 +177,9 @@ begin
     for J:=0 to High(Base.Lines) do if Maps[I].First[J]<>MaxInt then begin
       Extra:=Max(0,Maps[I].Bottom[J]-Maps[I].First[J]-(Base.Lines[J].Bottom-Base.Lines[J].Top))+Maps[I].Added[J];
       if Extra=0 then Continue;
-      Y:=Base.Top+Base.Lines[J].Bottom+Base.Shifts[J]; N:=Length(Bands); SetLength(Bands,N+1);
-      Bands[N].Position:=Y; Bands[N].Height:=Extra;
-      if PageCount>0 then Inc(PageExtra[EnsureRange((Y-1) div Max(1,Pitch),0,PageCount-1)],Extra);
+      Y:=LinePosition(J); N:=Length(Bands); SetLength(Bands,N+1);
+      Bands[N].Position:=Y; Bands[N].Height:=Extra; Bands[N].Block:=I; Bands[N].Line:=J;
+      if Length(PageExtra)>0 then Inc(PageExtra[SheetAt(Y)],Extra);
     end;
   end;
   if Length(Bands)=0 then Exit;
@@ -104,20 +191,19 @@ begin
   Extra:=0;
   for I:=0 to High(Bands) do begin Inc(Extra,Bands[I].Height); Bands[I].Total:=Extra; end;
   for I:=0 to High(Blocks) do begin
-    Base:=Blocks[I]; Top:=Base.Top+ShiftAt(Base.Top); Height:=Base.Height+ShiftAt(Base.Top+Base.Height)-ShiftAt(Base.Top);
+    Base:=Blocks[I]; Before:=ShiftAt(Base.Top,0); Top:=Base.Top+Before;
+    Height:=Base.Height+ShiftAt(Base.Top+Base.Height,MaxInt)-Before;
     Blocks[I].Top:=Top;
     if (I<=High(Expanded)) and (Length(Maps[I].Line)>0) then begin
       Blocks[I].Lines:=Expanded[I]; Blocks[I].Shifts:=nil; SetLength(Blocks[I].Shifts,Length(Expanded[I]));
       for J:=0 to High(Expanded[I]) do begin
         K:=Maps[I].Line[J]; Y:=Base.Top+Base.Lines[K].Top+Base.Shifts[K];
-        Blocks[I].Shifts[J]:=Y+ShiftAt(Y)-Top-Maps[I].First[K]+Maps[I].Before[J];
+        Blocks[I].Shifts[J]:=Y+ShiftAt(LinePosition(K),K)-Top-Maps[I].First[K]+Maps[I].Before[J];
       end;
     end else begin
       Blocks[I].Shifts:=Copy(Base.Shifts);
-      for J:=0 to High(Base.Lines) do begin
-        Y:=Base.Top+Base.Lines[J].Top+Base.Shifts[J];
-        Inc(Blocks[I].Shifts[J],ShiftAt(Y)-ShiftAt(Base.Top));
-      end;
+      for J:=0 to High(Base.Lines) do
+        Inc(Blocks[I].Shifts[J],ShiftAt(LinePosition(J),J)-Before);
     end;
     for J:=0 to High(Blocks[I].Lines) do Height:=Max(Height,Blocks[I].Lines[J].Bottom+Blocks[I].Shifts[J]+Blocks[I].Lines[J].EditorSpace+2);
     Blocks[I].Height:=Height;

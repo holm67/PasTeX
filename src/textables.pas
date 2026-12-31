@@ -13,6 +13,8 @@ type
   TTableRowOrder=array of Integer;
   TTableRuleStyle=record
     Kind,Width,Trims,Above,Below,Gap,Directives:string;
+    Count:Integer;
+    Segments:array of Integer;
   end;
   TTableRule=class
     Style:TTableRuleStyle;
@@ -47,9 +49,10 @@ type
     Rows:TObjectList;
     Columns:TStringList;
     Vertical,Horizontal:array of Integer;
-    Prefix,Suffix,Environment,WidthSpec:string;
+    Prefix,Suffix,Environment,WidthSpec,Placement:string;
     BodyStart,BodyEnd:Integer;
     HasFirstHead,HasLastFoot:Boolean;
+    SectionRules:array of TTableRuleStyle;
     function RuleStyle(Boundary:Integer):TTableRuleStyle;
     constructor Create;
     destructor Destroy; override;
@@ -77,6 +80,7 @@ type
     procedure SetCellBorders(TopRow,LeftCol,BottomRow,RightCol,Side,Count:Integer);
     procedure SetHorizontalStyle(Boundary,Style:Integer);
     function HorizontalStyle(Boundary:Integer):Integer;
+    function VisibleSection(Section:Integer):Boolean; inline;
     function VisualRows:TTableRowOrder;
   end;
 function ReadTableSpan(const Source:string):TTableSpan;
@@ -171,6 +175,7 @@ var Rule:TTableRule;
 begin
   Rule:=RuleAt(Boundary);
   if Rule=nil then Result:=Default(TTableRuleStyle) else Result:=Rule.Style;
+  if (Result.Kind<>'') and (RuleCount(Boundary)=0) then Result.Kind:='';
 end;
 const
   MaxTableCells=1024*1024;
@@ -196,8 +201,8 @@ var Pending:string; Remaining:Int64;
           if Length(Vertical)<=Columns.Count then SetLength(Vertical,2*Length(Vertical));
         end;
         '*':begin
-          N:=StrToInt64Def(Trim(ReadTeXGroup(Part,P,'{','}')),1);
-          Value:=ReadTeXGroup(Part,P,'{','}');
+          N:=StrToInt64Def(Trim(ReadTeXArgument(Part,P)),1);
+          Value:=ReadTeXArgument(Part,P);
           if N>MaxColumns then Exit;
           if N>0 then for I:=1 to Integer(N) do if not Append(Value,Depth+1) then Exit;
         end;
@@ -206,7 +211,7 @@ var Pending:string; Remaining:Int64;
           if (C='<') and (Columns.Count>0) then Columns[Columns.Count-1]:=Columns[Columns.Count-1]+Value
           else Pending:=Pending+Value;
         end;
-        '%':while (P<=Length(Part)) and not (Part[P] in [#10,#13]) do Inc(P);
+        '%':P:=TeXLineEnd(Part,P);
         '\':begin Dec(P); ReadTeXCommand(Part,P); end;
       end;
     end;
@@ -248,9 +253,16 @@ begin
   end;
 end;
 function TTeXTable.CellColumnSpec(Row,Col:Integer):string;
+var Cells:TStringList;
 begin
-  Result:=''; if Row>=0 then Result:=CellSpan(Row,Col).Alignment;
-  if Result='' then Result:=Columns[Col];
+  if (Row>=0) and (Row<Rows.Count) then begin
+    Cells:=TTableRow(Rows[Row]).Cells;
+    if (Col>=0) and (Col<Cells.Count) and (Pos('\multicolumn',Cells[Col])>0) then begin
+      Result:=ReadTableSpan(Cells[Col]).Alignment;
+      if Result<>'' then Exit;
+    end;
+  end;
+  Result:=Columns[Col];
 end;
 function TTeXTable.ColumnAlignment(Col:Integer; Row:Integer):string;
 begin Result:=ColumnPart(CellColumnSpec(Row,Col),'a'); if Result='' then Result:='l'; end;
@@ -299,7 +311,7 @@ begin
   end;
 end;
 function TTeXTable.Load(const Source:string):Boolean;
-var P,Q,A,Depth,EnvDepth,I,N,Count,Rules,J,K,L,R,SectionStart:Integer; Cmd,Spec,Cell,Value:string; Row,OtherRow:TTableRow;
+var P,Q,A,Depth,EnvDepth,I,N,Count,Rules,J,K,L,R,SectionStart:Integer; Cmd,Spec,Cell,Value:string; Row,OtherRow:TTableRow; Closed:Boolean;
   procedure AddCell(Finish:Integer);
   var K,J:Integer; Span:TTableSpan;
   begin
@@ -356,7 +368,14 @@ var P,Q,A,Depth,EnvDepth,I,N,Count,Rules,J,K,L,R,SectionStart:Integer; Cmd,Spec,
           case Cmd of 'endfirsthead':Section:=1; 'endhead':Section:=2; 'endfoot':Section:=3; else Section:=4; end;
           for J:=SectionStart to Rows.Count-1 do TTableRow(Rows[J]).Section:=Section;
           SectionStart:=Rows.Count; Rule:=RuleAt(N,True);
-          Rule.Style.Directives:=Rule.Style.Directives+'\'+Cmd+LineEnding;
+          { Commands before a section marker belong to its closing rule.
+            A following rule on the same input line starts the next section. }
+          SectionRules[Section]:=Rule.Style;
+          SectionRules[Section].Count:=Rules;
+          SectionRules[Section].Segments:=Rule.Parts;
+          Rules:=0; Rule.Parts:=nil;
+          Rule.Style:=Default(TTableRuleStyle);
+          Rule.Style.Directives:=Trim(Copy(Source,BeginAt,Q-BeginAt))+LineEnding;
           if Section=1 then HasFirstHead:=True else if Section=4 then HasLastFoot:=True;
         end;
         else Break;
@@ -374,19 +393,21 @@ var P,Q,A,Depth,EnvDepth,I,N,Count,Rules,J,K,L,R,SectionStart:Integer; Cmd,Spec,
   end;
 begin
   InvalidateSpans(nil); Rows.Clear; FRuleDetails.Clear; Horizontal:=nil; Result:=False; P:=1;
-  SectionStart:=0; HasFirstHead:=False; HasLastFoot:=False;
+  SectionRules:=nil; SectionStart:=0; HasFirstHead:=False; HasLastFoot:=False;
   if ReadTeXCommand(Source,P)<>'begin' then Exit;
   Environment:=ReadTeXGroup(Source,P,'{','}'); if not TableEnvironment(Environment) then Exit;
+  if Environment='longtable' then SetLength(SectionRules,5);
   WidthSpec:=''; if (Environment='tabular*') or (Environment='tabularx') then WidthSpec:=ReadTeXGroup(Source,P,'{','}');
-  SkipTeXSpace(Source,P); if (P<=Length(Source)) and (Source[P]='[') then ReadTeXGroup(Source,P,'[',']');
+  Placement:=Trim(ReadTeXGroup(Source,P,'[',']'));
   SkipTeXSpace(Source,P); if (P>Length(Source)) or (Source[P]<>'{') then Exit;
-  Spec:=ReadTeXGroup(Source,P,'{','}'); if not ReadColumns(Spec) then Exit;
+  Spec:=ReadTeXGroup(Source,P,'{','}',False,@Closed);
+  if not Closed or not ReadColumns(Spec) then Exit;
   Count:=Columns.Count;
   Prefix:=Copy(Source,1,P-1); BodyStart:=P-1; BodyEnd:=EnvironmentEnd(Source,1,Environment);
   Suffix:=Copy(Source,BodyEnd,MaxInt); Depth:=0; EnvDepth:=0; BeginRow;
   try
     while P<BodyEnd do begin
-      if Source[P]='%' then begin while (P<BodyEnd) and (Source[P]<>#10) do Inc(P); Continue; end;
+      if Source[P]='%' then begin P:=TeXLineEnd(Source,P,BodyEnd-1); Continue; end;
       if Source[P]='\' then begin
         Q:=P; if SkipTeXLiteral(Source,P) then Continue;
         Cmd:=ReadTeXCommand(Source,P);
@@ -411,6 +432,8 @@ begin
       else if (Source[P]='&') and (Depth=0) and (EnvDepth=0) then begin AddCell(P); if Row.Cells.Count>=MaxColumns then Exit; A:=P+1; end;
       Inc(P);
     end;
+    { A partial rule, row option or color must not absorb the closing tag. }
+    if P>BodyEnd then Exit;
     if (Row.Cells.Count>0) or (Trim(Copy(Source,A,BodyEnd-A))<>'') or (Rows.Count=0) then begin
       AddCell(BodyEnd); Count:=Max(Count,Row.Cells.Count);
       Rows.Add(Row); Row:=nil;
@@ -435,22 +458,32 @@ begin
     FOrderedSource:=True; Result:=True;
   finally Row.Free; end;
 end;
-function TTeXTable.VisualRows:TTableRowOrder;
-var I,N,Pass,Section:Integer; Visible:Boolean;
+function TTeXTable.VisibleSection(Section:Integer):Boolean;
 begin
-  Result:=nil;
+  Result:=((Section<>2) or not HasFirstHead) and ((Section<>3) or not HasLastFoot);
+end;
+function TTeXTable.VisualRows:TTableRowOrder;
+const Position:array[0..4] of Integer=(1,0,0,2,2);
+var I,N,Pass,Section:Integer;
+begin
+  Result:=nil; SetLength(Result,Rows.Count);
+  if Environment<>'longtable' then begin
+    for I:=0 to High(Result) do Result[I]:=I;
+    Exit;
+  end;
+  N:=0;
   for Pass:=0 to 2 do for I:=0 to Rows.Count-1 do begin
     Section:=TTableRow(Rows[I]).Section;
-    Visible:=((Pass=0) and ((Section=1) or ((Section=2) and not HasFirstHead))) or
-      ((Pass=1) and (Section=0)) or ((Pass=2) and ((Section=4) or ((Section=3) and not HasLastFoot)));
-    if Visible then begin N:=Length(Result); SetLength(Result,N+1); Result[N]:=I; end;
+    if (Position[Section]<>Pass) or not VisibleSection(Section) then Continue;
+    Result[N]:=I; Inc(N);
   end;
+  SetLength(Result,N);
 end;
 procedure TTeXTable.Initialize(RowCount,ColumnCount:Integer; const Alignment:string; Lines:Boolean);
 var I,J:Integer; Row:TTableRow;
 begin
   InvalidateSpans(nil); Rows.Clear; Columns.Clear; FRuleDetails.Clear;
-  HasFirstHead:=False; HasLastFoot:=False; Environment:='tabular'; WidthSpec:='';
+  SectionRules:=nil; HasFirstHead:=False; HasLastFoot:=False; Environment:='tabular'; WidthSpec:=''; Placement:='';
   RowCount:=EnsureRange(RowCount,1,100); ColumnCount:=EnsureRange(ColumnCount,1,100);
   SetLength(Vertical,ColumnCount+1); SetLength(Horizontal,RowCount+1);
   for I:=0 to ColumnCount do Vertical[I]:=Ord(Lines);
@@ -518,9 +551,9 @@ begin
 end;
 function TTeXTable.CellSpan(Row,Col:Integer):TTableSpan;
 begin
-  Result:=ReadTableSpan('');
-  if (Row<0) or (Row>=Rows.Count) or (Col<0) or (Col>=TTableRow(Rows[Row]).Cells.Count) then Exit;
-  Result:=ReadTableSpan(TTableRow(Rows[Row]).Cells[Col]);
+  if (Row<0) or (Row>=Rows.Count) or (Col<0) or (Col>=TTableRow(Rows[Row]).Cells.Count) then
+    Result:=ReadTableSpan('')
+  else Result:=ReadTableSpan(TTableRow(Rows[Row]).Cells[Col]);
 end;
 function TTeXTable.CellContent(Row,Col:Integer):string;
 begin Result:=CellSpan(Row,Col).Content; if Result=CoveredTableCell then Result:=''; end;

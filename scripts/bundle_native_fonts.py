@@ -70,8 +70,8 @@ def math_unicode(names):
     return ''.join(rows).encode()
 
 
-def wasy_opentype(path, metrics):
-    """Pack the public-domain WASY outlines for widgets without Type 1 support."""
+def symbol_opentype(path, group, family, notice, metrics=None):
+    """Encode Type 1 slots or composed glyphs for OpenType-only widgets."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.boundsPen import BoundsPen
     from fontTools.pens.recordingPen import RecordingPen
@@ -85,12 +85,13 @@ def wasy_opentype(path, metrics):
     outlines = {'.notdef': T2CharStringPen(500, None).getCharString()}
     advances = {'.notdef': (500, 0)}
     cmap, rows = {}, []
-    for line in metrics.decode().splitlines():
-        name, font, slot, _, plan, _ = line.split('\t')
+    entries = (row.split('\t')[:6] for row in metrics.decode().splitlines()) if metrics else (
+        (slot, path.stem, slot, '', '', '') for slot in range(128))
+    for name, font, slot, _, plan, _ in entries:
         advance, *parts = plan.split(';')
         if font:
             parts = [f'{font}:{slot}:0:0']
-        if not parts or any(not part.startswith('wasy10:') for part in parts):
+        if not parts or any(not part.startswith(path.stem + ':') for part in parts):
             continue
         code = 0xE000 + len(cmap)
         glyph = f'uni{code:04X}'
@@ -105,19 +106,19 @@ def wasy_opentype(path, metrics):
         outlines[glyph] = pen.getCharString()
         advances[glyph] = width, round(bounds.bounds[0]) if bounds.bounds else 0
         cmap[code] = glyph
-        rows.append(f'wasy/{name}\t{chr(code)}\n')
+        rows.append(f'{group}/{name}\t{chr(code)}\n')
 
-    family = 'PasTeX Symbols'
+    ps_name = family.replace(' ', '') + '-Regular'
     builder = FontBuilder(1000, isTTF=False)
     builder.font.recalcTimestamp = False
     builder.font['head'].created = builder.font['head'].modified = 3818534400
     builder.setupGlyphOrder(list(outlines))
     builder.setupCharacterMap(cmap)
-    builder.setupCFF('PasTeXSymbols-Regular', dict(FullName=family, FamilyName=family), outlines, {})
+    builder.setupCFF(ps_name, dict(FullName=family, FamilyName=family), outlines, {})
     builder.setupHorizontalMetrics(advances)
     builder.setupHorizontalHeader(ascent=850, descent=-250)
-    builder.setupNameTable(dict(familyName=family, styleName='Regular', psName='PasTeXSymbols-Regular',
-                                fullName=family, copyright='Public-domain WASY outlines'))
+    builder.setupNameTable(dict(familyName=family, styleName='Regular', psName=ps_name,
+                                fullName=family, copyright=notice))
     builder.setupOS2(sTypoAscender=850, sTypoDescender=-250, usWinAscent=850, usWinDescent=250)
     builder.setupPost()
     builder.setupMaxp()
@@ -210,7 +211,7 @@ def main():
     files.update(unit_tables())
     files['hyphen.tex'] = locate('hyphen.tex').read_bytes()
     families = ('cmr cmmi cmsy cmbx cmbxti cmbxsl cmb cmu cmsltt cmvtt cmti cmsl cmtt cmss '
-                'cmssi cmssbx cmcsc cmbsy lmsy lmbsy cmmib cmex msam msbm eufm rsfs').split()
+                'cmssi cmssbx cmcsc cmbsy lmsy lmbsy cmmib cmex msam msbm eufm rsfs stmary').split()
     names = [f'{family}{size}.{ext}' for family in families
              for size in (5, 6, 7, 8, 9, 10, 12) for ext in ('tfm', 'pfb')]
     # Each family ships a different subset of the optical sizes.
@@ -233,7 +234,8 @@ def main():
         metrics = build('symbol_metrics')
         files['font-features.tsv'] = subprocess.check_output(
             [metrics, locate('fontspec-xetex.sty')], cwd=ROOT).replace(b'\r\n', b'\n')
-        files['wasysym.tsv'] = subprocess.check_output([metrics], cwd=ROOT).replace(b'\r\n', b'\n')
+        for package in ('wasysym', 'stmaryrd'):
+            files[package + '.tsv'] = subprocess.check_output([metrics, package], cwd=ROOT).replace(b'\r\n', b'\n')
         # Index option names, defaults and dependencies from the distribution.
         tex = locate('tikz.sty').parents[3]
         roots = ('generic/pgf', 'latex/pgf', 'generic/pgfplots', 'latex/pgfplots',
@@ -286,8 +288,12 @@ def main():
                 lines.append('\t'.join(('L', alias, target)))
                 symbol_names[alias[1:]] = symbol_names[target[1:]]
         files[name + '.symbols'] = ('\n'.join(lines) + '\n').encode()
-    files['pastex-symbols.otf'], wasy = wasy_opentype(locate('wasy10.pfb'), files['wasysym.tsv'])
-    files['math-unicode.tsv'] = math_unicode(symbol_names) + wasy
+    files['pastex-symbols.otf'], wasy = symbol_opentype(
+        locate('wasy10.pfb'), 'wasy', 'PasTeX Symbols', 'Public-domain WASY outlines', files['wasysym.tsv'])
+    files['pastex-supplement.otf'], stmary = symbol_opentype(
+        locate('stmary10.pfb'), 'stmary', 'PasTeX Supplement',
+        "St Mary's Road symbols by Jeremy Gibbons and Alan Jeffrey. PasTeX OpenType adaptation, LPPL.")
+    files['math-unicode.tsv'] = math_unicode(symbol_names) + wasy + stmary
     measured = set()
     shapes = font_declarations(measured)
     declarations = '\n'.join(shapes) + '\n'
@@ -344,7 +350,10 @@ def main():
     files['licenses/NOTICE.txt'] = (
         b'Computer Modern/AMS (SIL OFL), Latin Modern and Latin Modern Math (GUST Font License), RSFS and WASY retain their respective licenses.\n'
         b'WASY metrics and Type 1 outlines by Roland Waldi, Taco Hoekwater and Michael Sharpe are in the public domain.\n'
-        b'Font metadata is derived from LaTeX, AMS, unicode-math and wasysym declarations.\n'
+        b"St Mary's Road symbols by Jeremy Gibbons and Alan Jeffrey, Type 1 conversion by Taco Hoekwater.\n"
+        b"Original fonts and metrics distributed under the LPPL. Sources at https://ctan.org/pkg/stmaryrd\n"
+        b"PasTeX Supplement is an independently maintained OpenType re-encoding of stmary10 under the LPPL.\n"
+        b'Font metadata is derived from LaTeX, AMS, unicode-math, stmaryrd and wasysym declarations.\n'
         b'T1 spacing uses measurements of the European Computer Modern fonts.\n')
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as output:

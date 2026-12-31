@@ -2,7 +2,7 @@ unit AtomicFiles;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes;
+uses Classes, IniFiles;
 type
   { A staged write stays beside its destination until Commit. }
   TStagedFile=class
@@ -17,8 +17,42 @@ type
   end;
 procedure SaveTextFile(const Path,Data:string; Document:Boolean=True);
 function DocumentFileID(const Path:string):string;
+function EditSettings(Options:TIniFileOptions=[]):TIniFile;
 implementation
 uses SysUtils{$IFDEF MSWINDOWS}, Windows{$ENDIF}{$IFDEF UNIX}, BaseUnix{$ENDIF};
+
+type
+  { Only an explicit UpdateFile commits the batch. Exceptions during a
+    preference change leave the previous settings intact. }
+  TSettingsUpdate=class(TMemIniFile)
+  private
+    Closing:Boolean;
+  public
+    procedure UpdateFile; override;
+    destructor Destroy; override;
+  end;
+function EditSettings(Options:TIniFileOptions):TIniFile;
+begin
+  Result:=TSettingsUpdate.Create(GetAppConfigFile(False),Options+[ifoStripQuotes]);
+end;
+destructor TSettingsUpdate.Destroy;
+begin
+  Closing:=True;
+  inherited Destroy;
+end;
+procedure TSettingsUpdate.UpdateFile;
+var Target:string; Stage:TStagedFile;
+begin
+  if Closing or not Dirty then Exit;
+  Target:=FileName;
+  ForceDirectories(ExtractFileDir(Target));
+  Stage:=TStagedFile.Create(Target,'',False);
+  try
+    Rename(Stage.FTemporary,False);
+    try inherited UpdateFile; finally Rename(Target,False); end;
+    Stage.Commit;
+  finally Stage.Free; end;
+end;
 
 function DocumentFileID(const Path:string):string;
 {$IFDEF UNIX}var Info:Stat;{$ENDIF}

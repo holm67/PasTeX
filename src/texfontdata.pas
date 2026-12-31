@@ -2,8 +2,19 @@ unit TeXFontData;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}
 interface
-uses Classes, SysUtils;
+uses Classes, SysUtils, Contnrs;
 type
+  TTeXFace=class
+  private
+    LastUsed:QWord;
+  public
+    Name:string;
+  end;
+  TTeXFaceCache=class(TObjectList)
+    function FindFace(const Name:string):TTeXFace;
+    procedure Keep(Face:TTeXFace; const Name:string; Limit:Integer);
+    procedure TrimIdle(MaxIdle:QWord=1000);
+  end;
   PTeXMathSize=^TTeXMathSize;
   TTeXMathSize=record
     Base:Double;
@@ -61,6 +72,31 @@ function TeXTextAccent(const Command:string; const Encoding:string='OT1'):Intege
 function TeXOpticalFont(const Family:string; Points:Integer):string;
 implementation
 uses RegExpr, Math, Types, fgl, TeXFileSearch, MathCommands, BundledTeX;
+
+function TTeXFaceCache.FindFace(const Name:string):TTeXFace;
+var I:Integer;
+begin
+  { Adjacent glyphs usually share a face. Match exact names and file paths. }
+  for I:=Count-1 downto 0 do begin
+    Result:=TTeXFace(Items[I]); if Result.Name<>Name then Continue;
+    Result.LastUsed:=GetTickCount64;
+    if I<Count-1 then Move(I,Count-1);
+    Exit;
+  end;
+  Result:=nil;
+end;
+procedure TTeXFaceCache.Keep(Face:TTeXFace; const Name:string; Limit:Integer);
+begin
+  if Count>=Limit then Delete(0);
+  Face.Name:=Name; Face.LastUsed:=GetTickCount64; Add(Face);
+end;
+procedure TTeXFaceCache.TrimIdle(MaxIdle:QWord);
+var Now:QWord;
+begin
+  { Runs and glyph plans retain values, so mapped files can close between draws. }
+  Now:=GetTickCount64;
+  while (Count>0) and (Now-TTeXFace(Items[0]).LastUsed>=MaxIdle) do Delete(0);
+end;
 type TFontPaths=specialize TFPGMap<string,string>;
 var Paths:TFontPaths;
     Fonts,Symbols,SymbolClasses,Delimiters,TextAccents:TStringList;
@@ -372,7 +408,7 @@ begin
     if Size<5 then Size:=5; if Size=11 then Size:=10;
     if (Size>=17) and (Family='cmr') then Size:=17
     else if Size>12 then Size:=12;
-    if (Size>10) and ((Family='cmsy') or (Family='cmbsy') or (Family='cmmib')) then Size:=10;
+    if (Size>10) and ((Family='cmsy') or (Family='cmbsy') or (Family='cmmib') or (Family='stmary')) then Size:=10;
   end;
   Result:=Family+IntToStr(Size);
 end;

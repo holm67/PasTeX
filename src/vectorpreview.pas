@@ -26,13 +26,14 @@ type
     ['{78F5E3D4-1902-4A1C-BBD2-1ED5DD520CCA}']
     function PageCount:Integer;
   end;
+function LoadARGBPicture(Data:PByte; Stride,Width,Height:Integer; Picture:TPicture):Boolean;
 function OpenVectorDocument(const FileName:string):IVectorDocument;
 function VectorPageCount(const Document:IVectorDocument):Integer;
 function VectorPDFSupported:Boolean;
 function VectorSVGSupported:Boolean;
 function RenderSVG(const Source:string; Width,Height:Integer; Picture:TPicture):Boolean;
 implementation
-uses PlatformLibraries, Math, IntfGraphics, GraphType;
+uses PlatformLibraries, Math, GraphType;
 type TRsvgRectangle=record X,Y,Width,Height:Double; end;
      TRsvgDimensions=record Width,Height:Integer; Em,Ex:Double; end;
      TWritePNG=function(Closure,Data:Pointer; Length:Cardinal):Integer; cdecl;
@@ -215,43 +216,42 @@ begin
   try TStream(Closure).WriteBuffer(Data^,Length); Result:=0;
   except Result:=11; end;
 end;
+function LoadARGBPicture(Data:PByte; Stride,Width,Height:Integer; Picture:TPicture):Boolean;
+var Raw:TRawImage; Dest:PByte; Pixel:PLongWord; Value:LongWord; X,Y,Alpha:Integer;
+begin
+  if (Data=nil) or (Width<1) or (Height<1) or (Stride<Int64(Width)*4) or (Picture=nil) then Exit(False);
+  Raw.Init; Raw.Description.Init_BPP32_R8G8B8A8_BIO_TTB(Width,Height); Raw.CreateData(False);
+  try
+    { Cairo stores premultiplied native-endian ARGB. LCL needs straight
+      alpha; transfer pixels directly without a PNG encode/decode roundtrip. }
+    Dest:=Raw.Data;
+    for Y:=0 to Height-1 do begin
+      Pixel:=PLongWord(Data+Y*Stride);
+      for X:=0 to Width-1 do begin
+        Value:=Pixel^; Inc(Pixel); Alpha:=Value shr 24; Dest[3]:=Alpha;
+        if (Alpha=0) or (Alpha=255) then begin
+          Dest[2]:=Value and 255; Dest[1]:=(Value shr 8) and 255; Dest[0]:=(Value shr 16) and 255;
+        end else begin
+          Dest[2]:=((Value and 255)*255+Alpha div 2) div Alpha;
+          Dest[1]:=(((Value shr 8) and 255)*255+Alpha div 2) div Alpha;
+          Dest[0]:=(((Value shr 16) and 255)*255+Alpha div 2) div Alpha;
+        end;
+        Inc(Dest,4);
+      end;
+    end;
+    Picture.Bitmap.LoadFromRawImage(Raw,True);
+    Raw.Data:=nil;
+    Exit(True);
+  finally Raw.FreeData; end;
+end;
 function SurfacePicture(Surface:Pointer; Width,Height:Integer; Picture:TPicture):Boolean;
 var Stream:TMemoryStream;
-    {$IFNDEF LCLgtk3}Raw:TRawImage; Image:TLazIntfImage; Data,Dest:PByte;
-    Pixel:PLongWord; Value:LongWord; X,Y,Stride,Alpha:Integer;{$ENDIF}
 begin
-  {$IFNDEF LCLgtk3}
   if Assigned(cairo_surface_flush) and Assigned(cairo_image_surface_get_data) and
      Assigned(cairo_image_surface_get_stride) then begin
-    cairo_surface_flush(Surface); Data:=cairo_image_surface_get_data(Surface);
-    Stride:=cairo_image_surface_get_stride(Surface);
-    if (Data=nil) or (Stride<Width*4) then Exit(False);
-    Raw.Init; Raw.Description.Init_BPP32_B8G8R8A8_BIO_TTB(Width,Height); Raw.CreateData(False);
-    try
-      { Cairo stores premultiplied native-endian ARGB. LCL needs straight
-        alpha; transfer pixels directly without a PNG encode/decode roundtrip. }
-      Dest:=Raw.Data;
-      for Y:=0 to Height-1 do begin
-        Pixel:=PLongWord(Data+Y*Stride);
-        for X:=0 to Width-1 do begin
-          Value:=Pixel^; Inc(Pixel); Alpha:=Value shr 24; Dest[3]:=Alpha;
-          if (Alpha=0) or (Alpha=255) then begin
-            Dest[0]:=Value and 255; Dest[1]:=(Value shr 8) and 255; Dest[2]:=(Value shr 16) and 255;
-          end else begin
-            Dest[0]:=((Value and 255)*255+Alpha div 2) div Alpha;
-            Dest[1]:=(((Value shr 8) and 255)*255+Alpha div 2) div Alpha;
-            Dest[2]:=(((Value shr 16) and 255)*255+Alpha div 2) div Alpha;
-          end;
-          Inc(Dest,4);
-        end;
-      end;
-      Image:=TLazIntfImage.Create(Raw,False);
-      try Picture.Bitmap.LoadFromIntfImage(Image); finally Image.Free; end;
-      Exit(True);
-    finally Raw.FreeData; end;
+    cairo_surface_flush(Surface);
+    Exit(LoadARGBPicture(cairo_image_surface_get_data(Surface),cairo_image_surface_get_stride(Surface),Width,Height,Picture));
   end;
-  {$ENDIF}
-  { GTK3's native bitmap alpha handling still needs the encoded path. }
   Stream:=TMemoryStream.Create;
   try
     Result:=cairo_surface_write_to_png_stream(Surface,@WritePNG,Stream)=0;

@@ -27,7 +27,7 @@ type
     procedure Clear;
     function Hit(Root:TMathNode; const Regions:TDraftRegions; X,Y:Integer; out Offset:Integer):Boolean;
   end;
-function NearestTextStop(const Region:TDraftRegion; X:Integer):Integer;
+function NearestTextStop(const Region:TDraftRegion; X,Y:Integer):Integer;
 function HitMathField(const Regions:TDraftRegions; Fields:TMathFieldIndex;
   X,Y:Integer; out Hit,Stop:Integer):TMathNode;
 function MathSelectionRects(Root:TMathNode; Fields:TMathFieldIndex; const Regions:TDraftRegions;
@@ -44,7 +44,7 @@ type
     FScale:Double;
   public
     constructor Create(const Source,Header,XML,Positions:string; Registry:TMacroRegistry;
-      Page,Width,Height,ViewWidth:Integer; Canvas:TCanvas; Context:TTeXContext=nil; const Directory:string='');
+      Page,Width,Height,ViewWidth:Integer; Canvas:TCanvas; Context:TTeXContext=nil; const Directory:string=''; Offset:Integer=-1);
     destructor Destroy; override;
     procedure Normalize(var A,B:Integer);
     function HitOffset(X,Y:Integer):Integer;
@@ -151,7 +151,7 @@ var A,B:TMathNode; R1,C1,R2,C2,R,C,X,Y,Before:Integer; Model:TTeXTable; Span:TTa
 begin
   Result:=False; Table:=nil; Top:=0; Left:=0; Bottom:=0; Right:=0;
   if (Root=nil) or (Anchor<0) or (Focus<0) or (Anchor=Focus) then Exit;
-  A:=nil; B:=nil; Before:=MathSourceOffset(Root)-Length(Root.Prefix);
+  A:=nil; B:=nil; Before:=Root.SourceStart;
   FindCells(Root,Before);
   if (A=nil) or (B=nil) or (A=B) or (A.Parent.Parent<>B.Parent.Parent) then Exit;
   Table:=A.Parent.Parent; if Table.Kind<>mkTable then begin Table:=nil; Exit; end;
@@ -178,7 +178,7 @@ var R,C,N,P,A,Base:Integer; Row:TTableRow; S,Count:string; Model:TTeXTable;
 begin
   Model:=ReadOnlyTable(Table); Result:=nil;
   if (Model=nil) or (Top<0) or (Bottom>=Model.Rows.Count) or (Left<0) or (Right>=Model.Columns.Count) then Exit;
-  Base:=MathSourceOffset(Table)-Length(Table.Prefix); N:=0;
+  Base:=Table.SourceStart; N:=0;
   for R:=Top to Bottom do Inc(N,Max(0,Min(Right+1,TTableRow(Model.Rows[R]).Cells.Count)-Left));
   SetLength(Result,N); N:=0;
   for R:=Top to Bottom do begin
@@ -321,7 +321,7 @@ var Covered:TFieldIDs; Index:TMathFieldIndex;
       if (Field.Parent<>nil) and (Field.Parent.Kind=mkRow) then
         for J:=0 to Field.Parent.Children.Count-1 do begin
           Child:=TMathNode(Field.Parent.Children[J]);
-          if (Child.Kind=mkRaw) and (Copy(Child.Text,1,2)='\\') then
+          if Child.RowBreak then
             if MathSourceOffset(Child)<Position then RowStart:=MathSourceOffset(Child)+MathSourceLength(Child)
             else begin RowEnd:=MathSourceOffset(Child); Break; end;
         end;
@@ -404,7 +404,7 @@ begin
       Regions[K].ID:=Node.ID; Regions[K].Bounds:=R; Regions[K].DefinitionArgument:=-1;
       A:=Default(TTeXAnchor); A.ID:=Node.ID; A.IsContainer:=True;
       A.Bounds:=R; InflateRect(A.Bounds,-2,-2);
-      A.SourceStart:=MathSourceOffset(Node)-Length(Node.Prefix); A.SourceLength:=MathSourceLength(Node);
+      A.SourceStart:=Node.SourceStart; A.SourceLength:=MathSourceLength(Node);
       A.Text:=Text; A.FontName:='Latin Modern Math'; A.Color:=clBlack; A.FontHeight:=16;
       A.Baseline:=(R.Bottom-R.Top)*4 div 5;
       K:=Length(Layout.Anchors); SetLength(Layout.Anchors,K+1); Layout.Anchors[K]:=A;
@@ -417,7 +417,7 @@ var PreviousA,PreviousB:Integer; SourceIndex:TMathSourceIndex;
   procedure Expand(Node:TMathNode);
   var I,J,K,L,R,AL,AR:Integer; Arg,Base:TMathNode; Inside:Boolean;
   begin
-    L:=MathSourceOffset(Node)-Length(Node.Prefix); R:=L+MathSourceLength(Node);
+    L:=Node.SourceStart; R:=L+MathSourceLength(Node);
     if (A>=R) or (B<=L) then Exit;
     if (Node.Kind=mkGroup) and (Node.Prefix<>'') and (Node.Prefix[1] in ['^','_']) and
        (Node.Parent<>nil) and (Node.Parent.Kind=mkRow) and ((A<=L) or (B>=R)) then
@@ -433,7 +433,7 @@ var PreviousA,PreviousB:Integer; SourceIndex:TMathSourceIndex;
       if K>=0 then
       begin
         Base:=TMathNode(Node.Parent.Children[K]);
-        AL:=MathSourceOffset(Base)-Length(Base.Prefix);
+        AL:=Base.SourceStart;
         if (Base.Kind=mkText) and (UTF8Length(TrimRight(Base.Text))>1) then
           Inc(AL,Length(UTF8Copy(TrimRight(Base.Text),1,UTF8Length(TrimRight(Base.Text))-1)));
         A:=Min(A,AL);
@@ -442,7 +442,7 @@ var PreviousA,PreviousB:Integer; SourceIndex:TMathSourceIndex;
           Arg:=TMathNode(Node.Parent.Children[I]);
           if (Arg.Kind=mkText) and (Trim(Arg.Text)='') then Continue;
           if (Arg.Kind<>mkGroup) or (Arg.Prefix='') or not (Arg.Prefix[1] in ['^','_']) then Break;
-          B:=Max(B,MathSourceOffset(Arg)-Length(Arg.Prefix)+MathSourceLength(Arg));
+          B:=Max(B,Arg.SourceStart+MathSourceLength(Arg));
         end;
       end;
     end;
@@ -459,7 +459,7 @@ var PreviousA,PreviousB:Integer; SourceIndex:TMathSourceIndex;
       for I:=0 to Node.Children.Count-1 do
       begin
         Arg:=TMathNode(Node.Children[I]); AL:=MathSourceOffset(Arg);
-        AR:=AL+MathSourceLength(Arg)-Length(Arg.Prefix)-Length(Arg.Suffix);
+        AR:=AL+Arg.BodyLength;
         if (A>=AL) and (B<=AR) then Inside:=True;
       end;
       if not Inside then begin A:=Min(A,L); B:=Max(B,R); end;
@@ -506,7 +506,7 @@ var Index:TRegionIndex; SourceIndex:TMathSourceIndex; Count:Integer;
           Bounds:=Regions[I].Bounds;
           Left:=Max(Bounds.Left+2,Min(Bounds.Right,L));
           Right:=Min(Bounds.Right-2,Max(Bounds.Left,R));
-          Start:=MathSourceOffset(Node)-Length(Node.Prefix); Finish:=Start+MathSourceLength(Node);
+          Start:=Node.SourceStart; Finish:=Start+MathSourceLength(Node);
         end;
         Inc(Count);
       end;
@@ -539,37 +539,57 @@ function MathSelectionRects(Root:TMathNode; Fields:TMathFieldIndex; const Region
   A,B:Integer; Slide:Integer):TSelectionRects;
 var I,J,L,R,First,Last,Top,Left,Bottom,Right:Integer; N,Table,Row,Cell:TMathNode; Box:TRect;
     SourceIndex:TMathSourceIndex; Index:TRegionIndex; Previous:TMathNode; Start,Finish:Integer;
-  procedure AddBounds(const Bounds:TRect);
+    Columns:array of TSelectionRects;
+  procedure Merge(var Bands:TSelectionRects; const Bounds:TRect);
   var K,M,After,Count:Integer; Value:TRect;
   begin
     if Bounds.Right<=Bounds.Left then Exit;
     { The current bands are sorted and disjoint. Merge the overlapping
       interval with one move, including when a fraction bridges two bands. }
-    Value:=Bounds; K:=0; Count:=Length(Result); After:=Count;
+    Value:=Bounds; K:=0; Count:=Length(Bands); After:=Count;
     while K<After do begin
       M:=(K+After) div 2;
-      if Result[M].Bottom<=Value.Top then K:=M+1 else After:=M;
+      if Bands[M].Bottom<=Value.Top then K:=M+1 else After:=M;
     end;
-    while (After<Count) and (Result[After].Top<Value.Bottom) do begin
-      Value:=Rect(Min(Value.Left,Result[After].Left),Min(Value.Top,Result[After].Top),
-        Max(Value.Right,Result[After].Right),Max(Value.Bottom,Result[After].Bottom));
+    while (After<Count) and (Bands[After].Top<Value.Bottom) do begin
+      Value:=Rect(Min(Value.Left,Bands[After].Left),Min(Value.Top,Bands[After].Top),
+        Max(Value.Right,Bands[After].Right),Max(Value.Bottom,Bands[After].Bottom));
       Inc(After);
     end;
-    if After=K then SetLength(Result,Count+1);
-    if (After<Count) and (After<>K+1) then Move(Result[After],Result[K+1],(Count-After)*SizeOf(TRect));
-    if After>K+1 then SetLength(Result,Count-After+K+1);
-    Result[K]:=Value;
+    if After=K then SetLength(Bands,Count+1);
+    if (After<Count) and (After<>K+1) then Move(Bands[After],Bands[K+1],(Count-After)*SizeOf(TRect));
+    if After>K+1 then SetLength(Bands,Count-After+K+1);
+    Bands[K]:=Value;
+  end;
+  procedure AddBounds(const Bounds:TRect; Column:Word);
+  begin
+    if Column=0 then Merge(Result,Bounds)
+    else begin
+      if Length(Columns)<Column then SetLength(Columns,Column);
+      Merge(Columns[Column-1],Bounds);
+    end;
+  end;
+  procedure JoinColumns;
+  var K,N:Integer;
+  begin
+    if Columns=nil then Exit;
+    N:=Length(Result);
+    for K:=0 to High(Columns) do Inc(N,Length(Columns[K]));
+    SetLength(Result,N);
+    for K:=High(Columns) downto 0 do if Columns[K]<>nil then begin
+      Dec(N,Length(Columns[K])); Move(Columns[K][0],Result[N],Length(Columns[K])*SizeOf(TRect));
+    end;
   end;
   procedure AddNode(Node:TMathNode);
   var K:Integer;
   begin
     if Index.Heads=nil then Index.Build(Regions,Slide);
-    K:=-1; while Index.Next(Node.ID,K) do AddBounds(Regions[K].Bounds);
+    K:=-1; while Index.Next(Node.ID,K) do AddBounds(Regions[K].Bounds,Regions[K].Column);
   end;
   procedure IncludeGroup(Node:TMathNode);
   var K,L,R:Integer;
   begin
-    L:=MathSourceOffset(Node)-Length(Node.Prefix); R:=L+MathSourceLength(Node);
+    L:=Node.SourceStart; R:=L+MathSourceLength(Node);
     if (R<A) or (L>B) then Exit;
     if (A<=L) and (B>=R) and (Node.Kind in [mkGroup,mkOptional,mkFormula,mkTable]) and (ProseFormatName(Node)='') then
       AddNode(Node);
@@ -587,6 +607,7 @@ begin
         AddNode(Cell);
       end;
     end;
+    JoinColumns;
     if Length(Result)>1 then begin
       Box:=Result[0]; for I:=1 to High(Result) do Box:=Rect(Min(Box.Left,Result[I].Left),Min(Box.Top,Result[I].Top),Max(Box.Right,Result[I].Right),Max(Box.Bottom,Result[I].Bottom));
       SetLength(Result,1); Result[0]:=Box;
@@ -610,14 +631,13 @@ begin
     First:=Start-Regions[I].FirstChar;
     if Finish=MaxInt then Last:=Regions[I].CharCount else Last:=Finish-Regions[I].FirstChar;
     if (Last<=0) or (First>=Regions[I].CharCount) then Continue;
-    Box:=Regions[I].Bounds; L:=Regions[I].CaretX(First); R:=Regions[I].CaretX(Last);
-    AddBounds(Rect(L,Box.Top,R,Box.Bottom));
+    AddBounds(Regions[I].SelectedBounds(First,Last),Regions[I].Column);
   end;
-  IncludeGroup(Root);
+  IncludeGroup(Root); JoinColumns;
   finally SourceIndex.Free; end;
 end;
 constructor TParagraphSelection.Create(const Source,Header,XML,Positions:string; Registry:TMacroRegistry;
-  Page,Width,Height,ViewWidth:Integer; Canvas:TCanvas; Context:TTeXContext; const Directory:string);
+  Page,Width,Height,ViewWidth:Integer; Canvas:TCanvas; Context:TTeXContext; const Directory:string; Offset:Integer);
 var Previous:TTeXLayout; Draft:TParagraphDraft; Points,Size,I,J,K:Integer;
     Region:TDraftRegion; SourceIndex:TMathSourceIndex; Covered:TFieldIDs;
   function NeedsDraft:Boolean;
@@ -631,7 +651,7 @@ begin
   inherited Create; FSource:=Source; FFields:=TList.Create;
   try
     FRoot:=ParseParagraph(Source,Registry);
-    if FRoot.TeX<>Source then raise Exception.Create('Incomplete source');
+    if not FRoot.MatchesSource(Source) then raise Exception.Create('Incomplete source');
   except
     FRoot.Free; FRoot:=TMathNode.Create(mkProse,Source); FRoot.ID:=0;
   end;
@@ -656,8 +676,8 @@ begin
         Size:=Max(8,Round(Points*120*FScale/Max(1,Canvas.Font.PixelsPerInch)));
         Draft.Macros:=Registry; Draft.HeadingContext:=Header; Draft.DocumentFontSize:=Points;
         Draft.Directory:=Directory;
-        Draft.Context:=Context; Draft.ContextOffset:=Length(Header);
-        Draft.HeadingWithChapter:=(Pos('{book}',Header)>0) or (Pos('{report}',Header)>0);
+        if Offset<0 then Offset:=Length(Header);
+        Draft.Context:=Context; Draft.ContextOffset:=Offset;
         Draft.Layout(Canvas,FRoot,Max(80,ViewWidth),True,Size,Previous,Source,FScale,Points*120*FScale/72);
         J:=Length(FRegions); SetLength(FRegions,J+Length(Draft.Regions));
         for I:=0 to High(Draft.Regions) do begin
@@ -665,8 +685,13 @@ begin
           Region:=Draft.Regions[I];
           Region.Bounds:=Rect(Round(Region.Bounds.Left/FScale),Round(Region.Bounds.Top/FScale),
             Round(Region.Bounds.Right/FScale),Round(Region.Bounds.Bottom/FScale));
-          Region.Stops:=Copy(Region.Stops);
-          for K:=0 to High(Region.Stops) do Region.Stops[K]:=Round(Region.Stops[K]/FScale);
+          if Region.AxisWidth<>0 then begin
+            Region.AxisX:=EnsureRange(Round(Region.AxisX/FScale),Low(SmallInt),High(SmallInt));
+            Region.AxisY:=EnsureRange(Round(Region.AxisY/FScale),Low(SmallInt),High(SmallInt));
+          end else begin
+            Region.Stops:=Copy(Region.Stops);
+            for K:=0 to High(Region.Stops) do Region.Stops[K]:=Round(Region.Stops[K]/FScale);
+          end;
           FRegions[J]:=Region; Inc(J);
         end;
         SetLength(FRegions,J);
@@ -679,12 +704,14 @@ destructor TParagraphSelection.Destroy;
 begin FFieldIndex.Free; FRoot.Free; FFields.Free; inherited Destroy; end;
 procedure TParagraphSelection.Normalize(var A,B:Integer);
 begin NormalizeMathSelection(FRoot,A,B,FSource); end;
-function NearestTextStop(const Region:TDraftRegion; X:Integer):Integer;
-var I,Distance,Best:Integer;
+function NearestTextStop(const Region:TDraftRegion; X,Y:Integer):Integer;
+var I,Distance,Best,Width:Integer;
 begin
-  Dec(X,Region.Bounds.Left);
-  if Length(Region.Stops)=0 then
-    Exit(EnsureRange(Round(X*Double(Region.CharCount)/Max(1,Region.Bounds.Width)),0,Region.CharCount));
+  X:=Region.TextPosition(X,Y);
+  if Length(Region.Stops)=0 then begin
+    Width:=Region.AxisWidth; if Width=0 then Width:=Max(1,Region.Bounds.Width);
+    Exit(EnsureRange(Round(X*Double(Region.CharCount)/Width),0,Region.CharCount));
+  end;
   Result:=0; Best:=MaxInt;
   for I:=0 to High(Region.Stops) do begin
     Distance:=Abs(X-Region.Stops[I]);
@@ -699,7 +726,7 @@ begin
   BestDistance:=High(Int64); BestArea:=High(Int64); BestRank:=-1;
   for I:=0 to High(Regions) do begin
     R:=Regions[I].Bounds;
-    if Length(Regions[I].Stops)>0 then R.Right:=Max(R.Right,R.Left+Regions[I].Stops[High(Regions[I].Stops)]);
+    if (Regions[I].AxisWidth=0) and (Length(Regions[I].Stops)>0) then R.Right:=Max(R.Right,R.Left+Regions[I].Stops[High(Regions[I].Stops)]);
     Distance:=Max(Max(R.Left-X,0),X-R.Right)+4*Int64(Max(Max(R.Top-Y,0),Y-R.Bottom));
     if Distance>BestDistance then Continue;
     N:=Fields.Find(Regions[I].ID); if N=nil then Continue;
@@ -712,7 +739,7 @@ begin
     { A formatting brace has no ink. At a shared edge the caret belongs to
       the styled word, even when a space or comma has a smaller rectangle. }
     if (Distance=0) and (Rank>0) and (N.Kind=mkProse) and
-       (Length(Regions[I].Stops)>0) and
+       (Regions[I].AxisWidth=0) and (Length(Regions[I].Stops)>0) and
        ((X=R.Left+Regions[I].Stops[0]) or (X=R.Left+Regions[I].Stops[High(Regions[I].Stops)])) then begin
       Parent:=N.Parent;
       while (Parent<>nil) and (Parent.Kind=mkRow) do Parent:=Parent.Parent;
@@ -725,7 +752,7 @@ begin
   if Result=nil then Exit;
   Count:=UTF8Length(Result.Text); R:=Regions[Hit].Bounds;
   if Result.Kind in [mkProse,mkText] then
-    Stop:=EnsureRange(Regions[Hit].FirstChar+NearestTextStop(Regions[Hit],X),0,Count)
+    Stop:=EnsureRange(Regions[Hit].FirstChar+NearestTextStop(Regions[Hit],X,Y),0,Count)
   else if (Result.Kind<>mkTextCommand) or (X>=(R.Left+R.Right) div 2) then Stop:=Count;
 end;
 

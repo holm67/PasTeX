@@ -11,6 +11,7 @@ begin
     if FormulaBox.Visible and FormulaEditor.CanFocus then FormulaEditor.SetFocus else if Scroll.CanFocus then Scroll.SetFocus;
   end;
   FPreambleExpanded:=Value;
+  if Value then RefreshPreambleEditor;
   if not FLoading then LayoutCards(nil);
 end;
 procedure TMainForm.TogglePreamble(Sender:TObject);
@@ -84,14 +85,18 @@ begin
   { Typing updates the source projection before the deferred context refresh.
     The directory and engine can also change without changing that projection. }
   PreambleEditor.SetContext(Document.Preamble,DocumentDirectory,Engine.Text,'',False);
-  if (FPreambleFields.Source=Document.Preamble) and (FPreambleFields.WholeSource=Document.PreambleOnly) then Exit;
-  SourceCaret:=FPreambleFields.SourceOffset(PreambleEditor.SourceCaret);
-  FPreambleFields.Load(Document.Preamble,Document.PreambleOnly); WasLoading:=FLoading; FLoading:=True;
+  SourceCaret:=0;
+  if (FPreambleFields.Source<>Document.Preamble) or (FPreambleFields.WholeSource<>Document.PreambleOnly) then begin
+    if FPreambleEditing then SourceCaret:=FPreambleFields.SourceOffset(PreambleEditor.SourceCaret);
+    FPreambleFields.Load(Document.Preamble,Document.PreambleOnly);
+  end;
+  { Full-source navigation needs the offsets even while the preamble is
+    collapsed. Build the editable definitions only when the panel opens. }
+  if not (FPreambleExpanded or Document.PreambleOnly) or (PreambleEditor.Formula=FPreambleFields.Text) then Exit;
+  WasLoading:=FLoading; FLoading:=True;
   try
-    if PreambleEditor.Formula<>FPreambleFields.Text then begin
-      PreambleEditor.LoadParagraph(FPreambleFields.Text,nil);
-      Caret:=FPreambleFields.DisplayOffset(SourceCaret); PreambleEditor.SetSourceCaret(Max(0,Caret));
-    end;
+    PreambleEditor.LoadParagraph(FPreambleFields.Text,nil);
+    Caret:=FPreambleFields.DisplayOffset(SourceCaret); PreambleEditor.SetSourceCaret(Max(0,Caret));
   finally FLoading:=WasLoading; end;
 end;
 procedure TMainForm.PreambleSelected(Sender:TObject);
@@ -153,7 +158,7 @@ var Style:TTeXTextStyle; HasStyle,WasUpdating:Boolean; I,Family,Size:Integer;
   procedure SyncStyle(B:TSpeedButton; Menu:TMenuItem; const Command:string);
   begin
     B.Enabled:=HasStyle; Menu.Enabled:=HasStyle;
-    B.Down:=TextSelectionStyleActive(Selection,Command);
+    SetButtonDown(B,TextSelectionStyleActive(Selection,Command));
     SetMenuChecked(Menu,B.Down);
   end;
 begin
@@ -186,21 +191,19 @@ begin
   finally FUpdatingRibbon:=WasUpdating; end;
 end;
 procedure TMainForm.UpdateParagraphControl(const Style:string);
-var I,Index:Integer; WasUpdating:Boolean; Entry:TObject;
+var I,Index:Integer; WasUpdating:Boolean;
 begin
-  if FParagraphChoice=nil then Exit;
+  if FParagraphMenu=nil then Exit;
   Index:=-1;
-  for I:=0 to FParagraphChoice.Items.Count-1 do begin
-    Entry:=FParagraphChoice.Items.Objects[I];
-    if (Entry is TMenuItem) and (TMenuItem(Entry).Hint=Style) then begin Index:=I; Break; end;
-  end;
+  for I:=0 to FParagraphMenu.Count-1 do
+    if FParagraphMenu[I].Hint=Style then begin Index:=I; Break; end;
   if FParagraphChoice.ItemIndex=Index then Exit;
   WasUpdating:=FUpdatingRibbon; FUpdatingRibbon:=True;
   try FParagraphChoice.ItemIndex:=Index; finally FUpdatingRibbon:=WasUpdating; end;
 end;
 procedure TMainForm.FormattingAction(Sender:TObject);
 var Commenting:Boolean; Visual:TMathEditor; A,B,AO,BO,I,L,R,NewA,NewB:Integer;
-    Root:TMathNode; S,Value,Command:string;
+    Root:TMathNode; S,Value,Command:string; Formatted:TStringArray;
 begin
   FinishInput;
   Commenting:=(Sender is TMenuItem) and (TMenuItem(Sender).Hint='@comment');
@@ -208,17 +211,20 @@ begin
   if FPreambleEditing then begin if Commenting then PreambleEditor.ToggleComment; Exit; end;
   if DocumentSelectionBounds(A,AO,B,BO) and (A<>B) then begin
     if Commenting then begin ReplaceDocumentSelection(ToggleSourceComment(SelectedDocumentText)+LineEnding); Exit; end;
-    RecordVisualEdit;
+    { Read all declaration prefixes from the same source revision. }
+    SetLength(Formatted,B-A+1);
     for I:=A to B do begin
       S:=Document.Blocks[I]; L:=0; R:=Length(S); if I=A then L:=AO; if I=B then R:=BO;
-      Root:=ParseParagraph(S,FSelectionRegistry);
+      Root:=ParseParagraph(S,SelectionCommands(I));
       try
         Value:=ProseFragment(Root,S,0,L); NewA:=Length(Value);
         Value:=Value+ProseFragment(Root,S,L,R,Command); NewB:=Length(Value);
         Value:=Value+ProseFragment(Root,S,R,Length(S)); CompactProseFormatting(Value,NewA,NewB);
       finally Root.Free; end;
-      Document.Blocks[I]:=Value; if I=A then AO:=NewA; if I=B then BO:=NewB;
+      Formatted[I-A]:=Value; if I=A then AO:=NewA; if I=B then BO:=NewB;
     end;
+    RecordVisualEdit;
+    for I:=A to B do Document.Blocks[I]:=Formatted[I-A];
     BuildCards; EditBlock(B); FSelectionStartBlock:=A; FSelectionStartOffset:=AO;
     FSelectionEndBlock:=B; FSelectionEndOffset:=BO; FormulaEditor.SetSourceCaret(BO); UpdateDocumentSelection;
     Modified:=True; UpdateTitle; QueuePreview; Exit;
@@ -230,7 +236,7 @@ begin
       if not Commenting then Exit;
       A:=EditorPointOffset(Editor,Point(1,Editor.CaretY)); B:=A+Length(Editor.Lines[Editor.CaretY-1]);
     end;
-    Root:=ParseParagraph(S,FSelectionRegistry);
+    Root:=ParseParagraph(S,SelectionCommands(ActiveBlock));
     try
       Value:=ProseFragment(Root,S,0,A); NewA:=Length(Value);
       if Commenting then begin

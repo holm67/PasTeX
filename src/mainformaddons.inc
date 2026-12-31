@@ -23,7 +23,7 @@ var Catalog:TEditorAddons; Addon:TEditorAddon; I,J,K,X,Slot,CellWidth,Count:Inte
   end;
   procedure BeginGroup(const Title:string; Count:Integer);
   begin
-    Slot:=0; Group:=TPanel.Create(FAddonsRow); Group.Parent:=FAddonsRow; Group.BevelOuter:=bvNone;
+    Slot:=0; Group:=TViewportPanel.Create(FAddonsRow); Group.Parent:=FAddonsRow; Group.BevelOuter:=bvNone;
     Group.SetBounds(X,0,((Count+1) div 2)*CellWidth+4,66); Inc(X,Group.Width+8);
     LabelText:=TLabel.Create(Group); LabelText.Parent:=Group; LabelText.Caption:=Title;
     LabelText.AutoSize:=False; LabelText.Alignment:=taCenter; LabelText.Font.Size:=9;
@@ -31,21 +31,8 @@ var Catalog:TEditorAddons; Addon:TEditorAddon; I,J,K,X,Slot,CellWidth,Count:Inte
     with TBevel.Create(Group) do begin Parent:=Group; Shape:=bsRightLine; SetBounds(Group.Width-2,3,2,60); end;
   end;
   procedure CreateRow;
-  var I:Integer;
   begin
-    for I:=0 to 1 do begin
-      FAddonScroll[I]:=TActionGlyphButton.Create(FAddonsTab); FAddonScroll[I].Parent:=FAddonsTab;
-      FAddonScroll[I].Name:='AddonsScroll'+IntToStr(I); FAddonScroll[I].Width:=28;
-      FAddonScroll[I].Tag:=I; FAddonScroll[I].Flat:=True; FAddonScroll[I].ShowHint:=True;
-      if I=0 then begin FAddonScroll[I].Align:=alLeft; FAddonScroll[I].IconName:='sync-left'; FAddonScroll[I].Hint:='Previous add-on commands'; end
-      else begin FAddonScroll[I].Align:=alRight; FAddonScroll[I].IconName:='sync-right'; FAddonScroll[I].Hint:='More add-on commands'; end;
-      FAddonScroll[I].OnClick:=@ScrollAddons;
-    end;
-    FAddonsRow:=TScrollBox.Create(FAddonsTab); FAddonsRow.Name:='AddonsRibbonContent'; FAddonsRow.HelpKeyword:='ribbon-content';
-    FAddonsRow.Parent:=FAddonsTab; FAddonsRow.Align:=alClient; FAddonsRow.BorderStyle:=bsNone;
-    FAddonsRow.VertScrollBar.Visible:=False; FAddonsRow.HorzScrollBar.Visible:=False;
-    FAddonsRow.HorzScrollBar.Tracking:=True;
-    FAddonsRow.OnResize:=@ResizeAddons; FAddonsRow.OnMouseWheel:=@WheelAddons;
+    FAddonsRow:=TRibbonRow.Create(FAddonsTab,'Addons');
     X:=2; CellWidth:=110; BeginGroup('Add-ons',1); Button('Manage add-ons','Manage','configure','configure');
     Canvas.Font.Assign(FAddonsRow.Font);
   end;
@@ -57,7 +44,6 @@ begin
     if FAddonsRow<>nil then FAddonsRow.OnResize:=nil;
     FAddonsRow:=nil;
     while FAddonsTab.ControlCount>0 do FAddonsTab.Controls[0].Free;
-    FAddonScroll[0]:=nil; FAddonScroll[1]:=nil;
     for I:=0 to Catalog.Count-1 do begin
       Addon:=TEditorAddon(Catalog[I]); if not Addon.Installed or not Addon.Enabled then Continue;
       if FAddonsRow=nil then CreateRow;
@@ -86,7 +72,7 @@ begin
           B.RequiredPackage:=Entry.Get('requiresPackage','');
           if Entry.Find('items') is TJSONArray then begin
             B.Caption:=B.Caption+' ▾';
-            B.PopupMenu:=TPopupMenu.Create(B); B.PopupMenu.AutoPopup:=False; B.OnClick:=@AddonMenuClick;
+            B.PopupMenu:=TPopupMenu.Create(B); B.PopupMenu.AutoPopup:=False; B.OnClick:=@RibbonDropDown;
             for K:=0 to Actions.Objects[J].Arrays['items'].Count-1 do begin
               Item:=TMenuItem.Create(B.PopupMenu); Item.Caption:=Actions.Objects[J].Arrays['items'].Objects[K].Get('title','');
               Item.Hint:=Addon.ID+':'+Actions.Objects[J].Arrays['items'].Objects[K].Get('id',''); Item.OnClick:=@AddonActionClick; B.PopupMenu.Items.Add(Item);
@@ -96,39 +82,16 @@ begin
       end;
       Button('Configure '+Addon.Name,'Settings','configure:'+Addon.ID,'configure');
     end;
-    if (FAddonsRow=nil) and (Ribbon.ActivePage=FAddonsTab) then Ribbon.ActivePage:=HomeTab;
+    if (FAddonsRow=nil) and (Ribbon.ActivePage=FAddonsTab) then SelectTabPage(HomeTab);
     SetPageVisible(FAddonsTab,FAddonsRow<>nil);
     if FAddonsRow<>nil then begin
-      FAddonsRow.HorzScrollBar.Range:=X; ResizeAddons(nil);
+      TRibbonRow(FAddonsRow).Finish(Group);
       ApplyTheme(FAddonsTab); RefreshRibbonIcons(FAddonsTab);
     end;
     RefreshTabTheme(Ribbon);
   finally Catalog.Free; end;
   RefreshDocumentFormatMenus;
   RefreshAddonChecks;
-end;
-procedure TMainForm.ResizeAddons(Sender:TObject);
-begin
-  if FAddonsRow=nil then Exit;
-  FAddonScroll[0].Enabled:=FAddonsRow.HorzScrollBar.Position>0;
-  FAddonScroll[1].Enabled:=FAddonsRow.HorzScrollBar.Position+FAddonsRow.ClientWidth<FAddonsRow.HorzScrollBar.Range;
-end;
-procedure TMainForm.ScrollAddons(Sender:TObject);
-begin
-  FAddonsRow.HorzScrollBar.Position:=FAddonsRow.HorzScrollBar.Position+
-    IfThen(TControl(Sender).Tag=0,-1,1)*Max(100,FAddonsRow.ClientWidth div 2);
-  ResizeAddons(nil);
-end;
-procedure TMainForm.WheelAddons(Sender:TObject; Shift:TShiftState; WheelDelta:Integer; MousePos:TPoint; var Handled:Boolean);
-begin
-  FAddonsRow.HorzScrollBar.Position:=FAddonsRow.HorzScrollBar.Position-WheelDelta;
-  ResizeAddons(nil); Handled:=True;
-end;
-procedure TMainForm.AddonMenuClick(Sender:TObject);
-var P:TPoint;
-begin
-  P:=TControl(Sender).ClientToScreen(Point(0,TControl(Sender).Height));
-  TPluginActionButton(Sender).PopupMenu.PopUp(P.X,P.Y);
 end;
 procedure TMainForm.RefreshAddonChecks;
 var Model:TPreambleModel;
@@ -216,14 +179,14 @@ begin
       Visual:=CurrentVisualEditor;
     end;
     if Response.Get('texInputs','')<>'' then begin
-      Ini:=TIniFile.Create(GetAppConfigFile(False));
-      try Ini.WriteString('Plugin.'+ID,'CompileTexInputs',Response.Get('texInputs','')); finally Ini.Free; end;
+      Ini:=EditSettings;
+      try Ini.WriteString('Plugin.'+ID,'CompileTexInputs',Response.Get('texInputs','')); Ini.UpdateFile; finally Ini.Free; end;
       StatusText:='Package search path configured: '+Response.Get('texInputs',''); QueuePreview; Exit;
     end;
     if Response.Get('compileEnabled',False) or (Response.Find('packages') is TJSONArray) or (Response.Find('removePackages') is TJSONArray) then begin
       if Response.Get('compileEnabled',False) then begin
-        ForceDirectories(GetAppConfigDir(False)); Ini:=TIniFile.Create(GetAppConfigFile(False));
-        try Ini.WriteBool('Compiler','ExtensionSteps',True); Ini.WriteBool('Plugin.'+ID,'CompileEnabled',True); finally Ini.Free; end;
+        Ini:=EditSettings;
+        try Ini.WriteBool('Compiler','ExtensionSteps',True); Ini.WriteBool('Plugin.'+ID,'CompileEnabled',True); Ini.UpdateFile; finally Ini.Free; end;
       end;
       if (Response.Find('packages') is TJSONArray) or (Response.Find('removePackages') is TJSONArray) then begin
         Preamble:=TPreambleModel.Create;

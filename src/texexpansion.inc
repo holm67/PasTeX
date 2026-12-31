@@ -3,7 +3,7 @@ function TMacroRegistry.ExpandDefinitionBody(const Body:string; out Expanded:str
 const MaxSize=65536; MaxReplacements=4096;
 type
   TToken=record Text:string; Literal:Boolean; Start:Integer; end;
-  TInput=record Source:string; Position:Integer; Literal:Boolean; end;
+  TInput=record Source:string; Position:Integer; Literal,SingleToken:Boolean; end;
 var Input:array[0..63] of TInput; Count,Replacements:Integer;
     Token:TToken; Failed,WordEnd:Boolean;
   procedure DiscardFinishedInput;
@@ -12,12 +12,13 @@ var Input:array[0..63] of TInput; Count,Replacements:Integer;
       Dec(Count); Input[Count].Source:='';
     end;
   end;
-  procedure Push(const Source:string; Literal:Boolean=False);
+  procedure Push(const Source:string; Literal:Boolean=False; SingleToken:Boolean=False);
   begin
     if Source='' then Exit;
     DiscardFinishedInput;
     if (Count=Length(Input)) or (Length(Source)>MaxSize) then begin Failed:=True; Exit; end;
-    Input[Count].Source:=Source; Input[Count].Position:=1; Input[Count].Literal:=Literal; Inc(Count);
+    Input[Count].Source:=Source; Input[Count].Position:=1; Input[Count].Literal:=Literal;
+    Input[Count].SingleToken:=SingleToken; Inc(Count);
   end;
   function Next(out Item:TToken):Boolean;
   var Start:Integer;
@@ -28,9 +29,10 @@ var Input:array[0..63] of TInput; Count,Replacements:Integer;
       if (Count=0) or (Input[Count-1].Position>Length(Input[Count-1].Source)) then Exit;
       with Input[Count-1] do begin
         Start:=Position;
-        case Source[Position] of
+        if SingleToken then begin Item.Text:=Source; Position:=Length(Source)+1; end
+        else case Source[Position] of
           '%':begin
-            while (Position<=Length(Source)) and not (Source[Position] in [#10,#13]) do Inc(Position);
+            Position:=TeXLineEnd(Source,Position);
             if Copy(Source,Position,2)=#13#10 then Inc(Position,2)
             else if Position<=Length(Source) then Inc(Position);
             Continue;
@@ -125,6 +127,15 @@ var Input:array[0..63] of TInput; Count,Replacements:Integer;
     Result:=False;
     if Item.Literal or (Item.Text[1]<>'\') then Exit;
     Name:=Copy(Item.Text,2,MaxInt); Info:=Find(Name);
+    if ((Name='csname') or (Name='@nameuse')) and UsesStandardDefinition(Info) then begin
+      Inc(Replacements);
+      if (Replacements>MaxReplacements) or (Depth>=Length(Input)) then begin Failed:=True; Exit; end;
+      DiscardFinishedInput;
+      with Input[Count-1] do Failed:=not ReadIndirectName(Source,Name,Position,Self,Replacement);
+      { A constructed control sequence is one token even when it contains digits. }
+      if not Failed then Push('\'+Replacement,False,True);
+      Exit(True);
+    end;
     if DefaultSectionOutput(Name) then begin Push(SectionOutput(Name),True); Exit(True); end;
     if RegisterOutputCommand(Name) and UsesStandardDefinition(Info) then begin
       if ReadRegisterText(Name,Depth,Replacement) then Push(Replacement,True) else Failed:=True;
@@ -151,7 +162,7 @@ var Input:array[0..63] of TInput; Count,Replacements:Integer;
          (Info.PreviewName<>'') or (Info.OptionalFirst and (Info.Signature='')) then Exit;
     end else if (Name<>'noexpand') and (Name<>'unexpanded') and (Name<>'expandafter') then begin
       { Keep the original body if a primitive needs state outside this registry. }
-      if (Name='string') or (Name='meaning') or (Name='csname') or (Name='detokenize') or
+      if (Name='string') or (Name='meaning') or (Name='detokenize') or
          (Name='expanded') or (Name='input') then Failed:=True;
       Exit;
     end;
@@ -179,7 +190,8 @@ var Input:array[0..63] of TInput; Count,Replacements:Integer;
 begin
   Count:=0; Replacements:=0; Expanded:=''; Failed:=False; WordEnd:=False;
   if IntegerOutput<>nil then begin
-    Input[0].Source:=Body; Input[0].Position:=IntegerOutput^; Count:=1;
+    Input[0].Source:=Body; Input[0].Position:=IntegerOutput^;
+    Input[0].Literal:=False; Input[0].SingleToken:=False; Count:=1;
     if not Next(Token) then Exit(False);
     if DefaultSectionOutput(Copy(Token.Text,2,MaxInt)) then Expanded:=SectionOutput(Copy(Token.Text,2,MaxInt))
     else if not ReadRegisterText(Copy(Token.Text,2,MaxInt),0,Expanded) then Exit(False);

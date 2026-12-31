@@ -120,7 +120,7 @@ begin
     SourceEditor.Text:=Data; Options.Text:=Settings; FProgram.Load(Data); LoadGrid;
   finally FUpdating:=False; end;
   OptionsChanged(nil);
-  if Format.Text='function' then Pages.ActivePage:=FDataPage else Pages.ActivePage:=FSourcePage;
+  if Format.Text='function' then SelectTabPage(FDataPage) else SelectTabPage(FSourcePage);
 end;
 procedure TDiagramDataForm.LoadGrid;
 var I:Integer; WasUpdating,Allowed:Boolean;
@@ -198,7 +198,7 @@ begin
   else Settings:=SetEnvironmentOption(Settings,'format',Format.Text);
   Options.Text:=Settings;
   if Sender=Format then begin
-    if Format.Text='function' then Pages.ActivePage:=FDataPage else Pages.ActivePage:=FSourcePage;
+    if Format.Text='function' then SelectTabPage(FDataPage) else SelectTabPage(FSourcePage);
   end;
 end;
 procedure TDiagramDataForm.Browse(Sender:TObject);

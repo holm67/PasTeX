@@ -155,7 +155,7 @@ begin
 end;
 function StartResolver(const Directory:string):Boolean;
 begin
-  Resolver:=TProcess.Create(nil);
+  Resolver:=TManagedProcess.Create(nil);
   try
     Resolver.Executable:='/proc/self/exe'; Resolver.Parameters.Add(SearchArgument);
     Resolver.CurrentDirectory:=Directory; Resolver.Options:=[poUsePipes]; Resolver.Execute;

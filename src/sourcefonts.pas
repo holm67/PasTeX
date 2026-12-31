@@ -7,6 +7,7 @@ function DefaultSourceFont:string;
 procedure SourceFontNames(Dest:TStrings);
 function NormalizeSourceFont(const Name:string):string;
 function ChineseSourceFont:string;
+function EffectiveSourceFont(const Preferred:string; HasCJK:Boolean):string;
 function SourceFontForText(const Preferred,Source:string):string;
 function IsMonospaceSourceFont(const Name:string):Boolean;
 procedure SmoothSourceFont(Font:TFont);
@@ -15,7 +16,7 @@ procedure StyleSourceGutter(Editor:TSynEdit);
 implementation
 {$IF DECLARED(TSynControlFont)}{$DEFINE NativeSynFont}{$ENDIF}
 uses SysUtils, Forms, LCLType, {$IFDEF NativeSynFont}SynEditTypes,{$ELSE}SynTextDrawer,{$ENDIF}
-  UITheme, TeXUnicode, TeXFonts, NativeTeXGlyphs, Process;
+  UITheme, TeXFonts, NativeTeXGlyphs, Process, ManagedProcess, TeXUnicode;
 var MonospaceFonts:TStringList;
 type
   {$IFNDEF NativeSynFont}
@@ -170,7 +171,7 @@ begin
   if MonospaceFonts=nil then begin
     MonospaceFonts:=TStringList.Create; MonospaceFonts.Sorted:=True;
     MonospaceFonts.CaseSensitive:=False; MonospaceFonts.Duplicates:=dupIgnore; MonospaceFonts.Add('Monospace');
-    Fonts:=TStringList.Create; Checked:=TStringList.Create; Checked.Sorted:=True; Checked.Duplicates:=dupIgnore; Runner:=TProcess.Create(nil); Sample:=TBitmap.Create;
+    Fonts:=TStringList.Create; Checked:=TStringList.Create; Checked.Sorted:=True; Checked.Duplicates:=dupIgnore; Runner:=TManagedProcess.Create(nil); Sample:=TBitmap.Create;
     try
       {$IFDEF UNIX}
       { Query font metadata; measuring every installed face loads entire CJK
@@ -217,14 +218,16 @@ begin
   Result:=''; SourceFontNames(nil);
   for Name in Preferred do begin I:=MonospaceFonts.IndexOf(Name); if I>=0 then Exit(MonospaceFonts[I]); end;
 end;
-function SourceFontForText(const Preferred,Source:string):string;
-var P:Integer; FontName:string;
+function EffectiveSourceFont(const Preferred:string; HasCJK:Boolean):string;
+var FontName:string;
 begin
-  Result:=NormalizeSourceFont(Preferred); P:=1;
-  while P<=Length(Source) do if CJKCodePoint(NextUTF8CodePoint(Source,P)) then begin
-    FontName:=ChineseSourceFont; if FontName<>'' then Result:=FontName; Exit;
+  Result:=NormalizeSourceFont(Preferred);
+  if HasCJK then begin
+    FontName:=ChineseSourceFont; if FontName<>'' then Result:=FontName;
   end;
 end;
+function SourceFontForText(const Preferred,Source:string):string;
+begin Result:=EffectiveSourceFont(Preferred,ContainsCJK(Source)); end;
 finalization
   MonospaceFonts.Free;
 end.

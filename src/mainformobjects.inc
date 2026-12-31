@@ -15,10 +15,8 @@ begin
     if Code='@boxsource' then FormulaEditor.EditBoxSource
     else if Code='@boxoptions' then begin
       S:=FormulaEditor.CurrentBoxSource; if S='' then Exit;
-      if Pos('\begin{',S)=1 then begin
-        if Pos('\begin{tcolorbox}',S)=1 then ObjectTool('@environmentoptions:tcolorbox')
-        else if EditCommandDialog(Self,S,'Box arguments') then FormulaEditor.ReplaceBox(S);
-      end else if EditCommandDialog(Self,S,'Box arguments') then FormulaEditor.ReplaceBox(S);
+      if Pos('\begin{tcolorbox}',S)=1 then ObjectTool('@environmentoptions:tcolorbox')
+      else if EditCommandDialog(Self,S,'Box arguments') then FormulaEditor.ReplaceBox(S);
     end else if (Code='@pdfedit') or (Code='@pdfinsert') then begin
       if (Code='@pdfinsert') and FormulaEditor.MathActive then Exit;
       S:='\includepdf{example.pdf}';
@@ -137,7 +135,9 @@ begin
         if TheoremDialog.ShowModal=mrOK then begin
           S:=TheoremDialog.Preamble; if S=Document.Preamble then Exit;
           Caret:=FormulaEditor.SourceCaret; RecordVisualEdit; Document.Preamble:=S;
-          Modified:=True; LoadEquation; FormulaEditor.SetSourceCaret(Caret); RefreshParagraphStyles(nil); UpdateTitle; QueuePreview; SyncFullSource;
+          Modified:=True; UpdateTitle; QueuePreview;
+          if FPagedView=nil then begin LoadEquation; FormulaEditor.SetSourceCaret(Caret); end;
+          SyncFullSource;
         end;
       finally TheoremDialog.Free; end;
     end else Result:=False;

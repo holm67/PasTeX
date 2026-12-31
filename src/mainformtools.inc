@@ -119,7 +119,7 @@ begin
     ((TMenuItem(Sender).Hint='@properties') or (TMenuItem(Sender).Hint='@command')) then begin PropertiesClick(Sender); Exit; end;
   if (Sender is TMenuItem) and (TMenuItem(Sender).Hint='@formulasource') then begin
     FormulaEditor.FormulaSourceMode:=not FormulaEditor.FormulaSourceMode;
-    FormulaSourceButton.Down:=FormulaEditor.FormulaSourceMode; Exit;
+    SetButtonDown(FormulaSourceButton,FormulaEditor.FormulaSourceMode); Exit;
   end;
   if (Sender is TMenuItem) and ((TMenuItem(Sender).Hint='@clearformat') or (TMenuItem(Sender).Hint='@comment')) then begin FormattingAction(Sender); Exit; end;
   if not BodyEditing then EquationModeClick(nil);
@@ -196,12 +196,15 @@ begin
   end else if Code='@nroot' then begin
     if not FormulaEditor.MathActive then FormulaEditor.SetFormulaKind('inline',False);
     FormulaEditor.InsertTeX('\sqrt[]{}');
-  end else if Copy(Code,1,5)='@new:' then begin
+  end else if (Copy(Code,1,5)='@new:') or (Copy(Code,1,5)='@env:') then begin
     Value:=Copy(Code,6,MaxInt);
-    if Value='gathered' then begin
+    if (Value<>'inline') and (Value<>'display') and (Value<>'equation') and
+       (EquationKind(Value)<>ekEqnarray) and not FormulaEditor.UsesAMSMath then RequirePackages('amsmath');
+    if MathGridKind(Value)<>mgNone then begin
       if not FormulaEditor.MathActive then FormulaEditor.SetFormulaKind('display',True);
-      FormulaEditor.InsertTeX('\begin{gathered} \\ \end{gathered}');
-    end else FormulaEditor.SetFormulaKind(Value,True);
+      if Value='gathered' then S:=' \\ ' else S:=' & \\ & ';
+      FormulaEditor.InsertTeX('\begin{'+Value+'}'+S+'\end{'+Value+'}');
+    end else FormulaEditor.SetFormulaKind(Value,Copy(Code,1,5)='@new:');
   end else if Copy(Code,1,9)='@bodyenv:' then begin
     Value:=Copy(Code,10,MaxInt); FormulaEditor.SetParagraphAlignment(Value);
   end else if Code='@appendix' then begin
@@ -304,11 +307,6 @@ begin
       if not FormulaEditor.MathActive then FormulaEditor.SetFormulaKind('inline',False);
       FormulaEditor.WrapSelection(L+' ',R);
     finally D.Free; end;
-  end else if Copy(Code,1,5)='@env:' then begin
-    Value:=Copy(Code,6,MaxInt);
-    if Value='gathered' then FormulaEditor.InsertTeX('\begin{gathered} \\ \end{gathered}')
-    else if (Value='aligned') or (Value='cases') then FormulaEditor.InsertTeX('\begin{'+Value+'} & \\ & \end{'+Value+'}')
-    else FormulaEditor.SetFormulaKind(Value,False);
   end else if Code='@inline' then FormulaEditor.SetFormulaKind('inline',False)
   else if Code='@display' then FormulaEditor.SetFormulaKind('display',False)
   else if Code='@rename' then begin
@@ -405,6 +403,13 @@ begin
 end;
 procedure TMainForm.HistoryItemClick(Sender:TObject);
 begin NavigateHistory(TComponent(Sender).Tag>0,Abs(TComponent(Sender).Tag)); end;
+procedure TMainForm.ApplySourceAppearance;
+begin
+  ApplySourceStyle(WrappedEditor); ApplySourceStyle(PlainEditor);
+  if FFullSource<>nil then FFullSource.ApplyAppearance(FSourceFontPreference,Editor.Font.Size);
+  FormulaEditor.Invalidate;
+  if PreambleEditor<>nil then PreambleEditor.Invalidate;
+end;
 procedure TMainForm.ApplyAppearance;
 var I:Integer; WasUpdating:Boolean;
 begin
@@ -415,16 +420,13 @@ begin
   if FBodySeparator<>nil then FBodySeparator.Color:=PaperColor;
   if FPreambleToggle<>nil then FPreambleToggle.Color:=PaperColor;
   if FPreamblePanel<>nil then FPreamblePanel.Color:=PaperColor;
-  ApplySourceStyle(WrappedEditor); ApplySourceStyle(PlainEditor);
-  if FFullSource<>nil then FFullSource.ApplyAppearance(FSourceFontPreference,Editor.Font.Size);
+  ApplySourceAppearance;
   for I:=0 to High(Cards) do if Cards[I].Panel<>nil then begin
     Cards[I].Panel.Color:=PaperColor; Cards[I].Image.Invalidate;
   end;
   RefreshRibbonIcons(Ribbon); RefreshRibbonIcons(QuickAccessBar,True);
   RefreshRibbonIcons(Status);
   if SourceTools<>nil then begin ApplyTheme(SourceTools); RefreshRibbonIcons(SourceTools); end;
-  FormulaEditor.Invalidate;
-  if PreambleEditor<>nil then PreambleEditor.Invalidate;
   WasUpdating:=FUpdatingRibbon; FUpdatingRibbon:=True;
   try
   if AppearanceChoice<>nil then AppearanceChoice.ItemIndex:=Ord(AppearanceMode);
@@ -434,6 +436,11 @@ begin
   finally FUpdatingZoom:=False; end;
   finally FUpdatingRibbon:=WasUpdating; end;
 end;
+procedure WriteAppearance(Ini:TIniFile);
+begin
+  Ini.WriteInteger('Appearance','Mode',Ord(AppearanceMode));
+  Ini.WriteBool('Appearance','Dark',UITheme.DarkMode);
+end;
 procedure TMainForm.PreferencesClick(Sender:TObject);
 var D:TSettingsForm;
 begin
@@ -441,7 +448,7 @@ begin
   D:=TSettingsForm.Create(Self);
   try
     D.Appearance.ItemIndex:=Ord(AppearanceMode); D.SourceWrap.Checked:=SourceWrapMenuItem.Checked;
-    D.SourceSize.Value:=Editor.Font.Size; D.DefaultEngine.ItemIndex:=D.DefaultEngine.Items.IndexOf(Engine.Text);
+    D.SourceSize.Value:=Editor.Font.Size; D.SelectEngine(Engine.Text);
     D.SourceFont.Text:=FSourceFontPreference;
     D.RealtimeCompile.Checked:=FRealtimeCompile;
     SelectZoom(D.PreviewScale,FPreviewPercent);
@@ -450,38 +457,48 @@ begin
   finally D.Free; end;
 end;
 procedure TMainForm.ApplySettings(Sender:TObject);
-var D:TSettingsForm; Ini:TIniFile; OldEngine:string; Size:Integer; OldBuildSteps,OldRealtime:Boolean; Anchor:TPreviewAnchor;
+var D:TSettingsForm; Ini:TIniFile; OldEngine,Family:string; Size:Integer; Anchor:TPreviewAnchor;
+    SourceFontChanged,ThemeChanged,CommandsChanged,OldBuildSteps,OldRealtime:Boolean;
 begin
   if FApplyingSettings or FLoading then Exit;
   FApplyingSettings:=True;
   try
   D:=TSettingsForm(Sender); Size:=EnsureRange(D.SourceSize.Value,8,36);
-  OldBuildSteps:=ExtensionBuildEnabled;
-  Anchor:=CapturePreviewAnchor;
-  OldRealtime:=FRealtimeCompile; FRealtimeCompile:=D.RealtimeCompile.Checked;
+  OldRealtime:=FRealtimeCompile;
+  if OldRealtime<>D.RealtimeCompile.Checked then Anchor:=CapturePreviewAnchor;
+  FRealtimeCompile:=D.RealtimeCompile.Checked;
   if OldRealtime<>FRealtimeCompile then FManualPreview:=False;
   if OldRealtime and not FRealtimeCompile then ClearCompiledPreviews;
   SourceHighlight:=D.Highlighting;
   SetDiagramPreviewEnabled(D.DiagramBackend.Checked);
   SetDiagramBackend(TDiagramBackend(EnsureRange(D.DiagramRenderer.ItemIndex,0,1)));
-  SetAppearance(TAppearanceMode(EnsureRange(D.Appearance.ItemIndex,0,2)));
+  ThemeChanged:=Ord(AppearanceMode)<>D.Appearance.ItemIndex;
+  if ThemeChanged then SetAppearance(TAppearanceMode(EnsureRange(D.Appearance.ItemIndex,0,2)));
   if D.SourceWrap.Checked<>SourceWrapMenuItem.Checked then SourceWrapClick(nil);
-  WrappedEditor.ParentFont:=False; WrappedEditor.Font.Size:=Size;
-  if D.SourceFont.Text<>'' then FSourceFontPreference:=NormalizeSourceFont(D.SourceFont.Text);
-  UpdateSourceFonts;
-  if D.PreviewScale.Text='Fit Width' then SetFitWidth(False)
-  else if D.PreviewScale.Text='Fit Page' then SetFitPage
-  else if D.PreviewScale.ItemIndex>=0 then SetPreviewPercent(StrToIntDef(StringReplace(D.PreviewScale.Items[D.PreviewScale.ItemIndex],'%','',[]),100),False);
-  if PlainEditor<>nil then begin PlainEditor.ParentFont:=False; PlainEditor.Font.Size:=Size; PlainEditor.Font.Name:=WrappedEditor.Font.Name; end;
+  Family:=FSourceFontPreference;
+  if D.SourceFont.Text<>'' then Family:=NormalizeSourceFont(D.SourceFont.Text);
+  SourceFontChanged:=(Family<>FSourceFontPreference) or (Size<>WrappedEditor.Font.Size);
+  if SourceFontChanged then begin
+    FSourceFontPreference:=Family;
+    WrappedEditor.ParentFont:=False; WrappedEditor.Font.Size:=Size;
+    if PlainEditor<>nil then begin PlainEditor.ParentFont:=False; PlainEditor.Font.Size:=Size; end;
+    UpdateSourceFonts;
+  end;
+  if D.PreviewScale.Text='Fit Width' then begin if not FFitWidth then SetFitWidth(False); end
+  else if D.PreviewScale.Text='Fit Page' then begin if not FFitPage then SetFitPage; end
+  else if D.PreviewScale.ItemIndex>=0 then
+    SetPreviewPercent(StrToIntDef(StringReplace(D.PreviewScale.Text,'%','',[]),100),False);
   OldEngine:=Engine.Text;
   if (D.DefaultEngine.ItemIndex>=0) and (D.DefaultEngine.ItemIndex<D.DefaultEngine.Items.Count) then
     Engine.ItemIndex:=Engine.Items.IndexOf(D.DefaultEngine.Items[D.DefaultEngine.ItemIndex]);
-  ApplyAppearance; ApplyTheme(D); LayoutCards(nil);
-  ForceDirectories(ExtractFileDir(GetAppConfigFile(False)));
-  Ini:=TIniFile.Create(GetAppConfigFile(False));
+  if ThemeChanged then ApplyAppearance else ApplySourceAppearance;
+  if SourceFontChanged or (OldRealtime<>FRealtimeCompile) then LayoutCards(nil);
+  Ini:=EditSettings;
   try
+    OldBuildSteps:=Ini.ReadBool('Compiler','ExtensionSteps',True);
     WriteSourceHighlight(Ini);
-    Ini.WriteInteger('Appearance','Mode',Ord(AppearanceMode)); Ini.WriteBool('Appearance','Dark',UITheme.DarkMode); Ini.WriteBool('Editor','WordWrap',SourceWrapMenuItem.Checked);
+    WriteAppearance(Ini);
+    Ini.WriteBool('Editor','WordWrap',SourceWrapMenuItem.Checked);
     Ini.WriteInteger('Appearance','PreviewScale',FPreviewPercent);
     Ini.WriteBool('Appearance','FitWidth',FFitWidth);
     Ini.WriteString('Editor','FontName',FSourceFontPreference);
@@ -490,8 +507,10 @@ begin
     Ini.WriteBool('Preview','TeXDiagrams',DiagramPreviewEnabled);
     Ini.WriteBool('Preview','RealtimeCompile',FRealtimeCompile);
     Ini.WriteInteger('Preview','DiagramBackend',Ord(SelectedDiagramBackend));
+    CommandsChanged:=D.WriteCommands(Ini);
+    Ini.UpdateFile;
   finally Ini.Free; end;
-  if (OldEngine<>Engine.Text) or D.CompilerCommandChanged or (OldBuildSteps<>D.ExtensionSteps.Checked) then begin D.CompilerCommandChanged:=False; EngineChanged(nil); end;
+  if (OldEngine<>Engine.Text) or CommandsChanged or (OldBuildSteps<>D.ExtensionSteps.Checked) then EngineChanged(nil);
   if OldRealtime<>FRealtimeCompile then begin QueuePreview; RestorePreviewAnchor(Anchor); end;
   finally FApplyingSettings:=False; end;
 end;
@@ -523,8 +542,8 @@ begin
     if FPagedView<>nil then FPagedView.SetZoom(Percent,False);
     if FPagedView=nil then FormulaEditor.PreviewZoom:=Percent/100; LayoutCards(nil);
     if SaveSetting then begin
-      ForceDirectories(ExtractFileDir(GetAppConfigFile(False))); Ini:=TIniFile.Create(GetAppConfigFile(False));
-      try Ini.WriteInteger('Appearance','PreviewScale',Percent); Ini.WriteBool('Appearance','FitWidth',False); finally Ini.Free; end;
+      Ini:=EditSettings;
+      try Ini.WriteInteger('Appearance','PreviewScale',Percent); Ini.WriteBool('Appearance','FitWidth',False); Ini.UpdateFile; finally Ini.Free; end;
     end;
   finally FUpdatingZoom:=False; FUpdatingRibbon:=WasUpdating; end;
 end;
@@ -565,8 +584,8 @@ begin
     SetPreviewScroll(Scroll,0,Scroll.VertScrollBar.Position);
   finally FUpdatingRibbon:=WasUpdating; end;
   if SaveSetting then begin
-    ForceDirectories(ExtractFileDir(GetAppConfigFile(False))); Ini:=TIniFile.Create(GetAppConfigFile(False));
-    try Ini.WriteBool('Appearance','FitWidth',True); finally Ini.Free; end;
+    Ini:=EditSettings;
+    try Ini.WriteBool('Appearance','FitWidth',True); Ini.UpdateFile; finally Ini.Free; end;
   end;
 end;
 procedure TMainForm.StatusZoomChanged(Sender:TObject);
@@ -624,7 +643,7 @@ begin Styles.Free; inherited Destroy; end;
 
 procedure TMainForm.SourceSelectionChanged(Sender:TObject; Changes:TSynStatusChanges);
 var Current:TMathNode; A,B,Anchor,Caret:Integer;
-    InEquation,InTable,InTheorem,InFigure:Boolean; Header,Directory,Content,Style:string;
+    InEquation,InTable,InTheorem,InFigure:Boolean; Directory,Content,Style:string;
     Selection:TTeXTextSelection;
   procedure ContextAt(N:TMathNode);
   var J,Start:Integer;
@@ -645,20 +664,18 @@ begin
   if (Changes<>[]) and (Changes*[scCaretX,scCaretY,scSelection,scModified]=[]) then Exit;
   SyncFullSource;
   ReadEditorSelection(Editor,Anchor,Caret); A:=Min(Anchor,Caret); B:=Max(Anchor,Caret);
-  Directory:=DocumentDirectory; LoadSelectionContext(Directory);
+  Directory:=DocumentDirectory; SelectionCommands(ActiveBlock);
   Content:=Editor.Text;
   if (Changes=[]) or (FSourceParagraph=nil) or (Content<>FSourceParagraph.Content) then begin
     FreeAndNil(FSourceParagraph);
-    Header:=FEffectivePreamble+FProjectBefore+Copy(FSelectionContext.Source,Length(Document.Preamble)+1,
-      Document.SourceOffset(ActiveBlock,0)-Length(Document.Preamble));
-    try FSourceParagraph:=TSourceParagraph.Create(Content,Header,Directory,FSelectionRegistry);
+    try FSourceParagraph:=TSourceParagraph.Create(Content,FSelectionHeader,Directory,FSelectionRegistry);
     except FSourceCommandPath:=''; UpdateStatusBar; Exit; end;
   end;
   InEquation:=False; InTable:=False; InTheorem:=False; InFigure:=False;
   ContextAt(FSourceParagraph.Root);
   Current:=FSourceParagraph.FieldAt(Caret);
   Selection:=QueryTextSelectionStyle(FSourceParagraph.Fields,Current,A,B,
-    FSourceParagraph.Base,FSourceParagraph.Styles,FSelectionContext,Directory,nil,True);
+    FSourceParagraph.Base,FSourceParagraph.Styles,SelectionContext(Directory),Directory,nil,True);
   Style:=ParagraphStyleName(Current,FSelectionRegistry);
   FSourceCommandPath:=CommandPath(Current);
   UpdateFontControls(Selection); UpdateParagraphControl(Style);
@@ -681,7 +698,7 @@ end;
 procedure TMainForm.ContextPopup(Sender:TObject);
 var Item,MenuParent:TMenuItem; Visual:TMathEditor;
     Editing,Selected,Math,Table,Theorem,Generated,Properties:Boolean;
-    Command,Environment,Source,Units:string; A,B:Integer; SpaceWidth:Double; Rule:TTeXRule;
+    Command,Environment,Source,Units:string; A,B,I:Integer; SpaceWidth:Double; Rule:TTeXRule;
   procedure Add(const Caption:string; Handler:TNotifyEvent; Tag:Integer=0; const Code:string='');
   begin
     Item:=TMenuItem.Create(EditPopup); Item.Caption:=Caption; Item.OnClick:=Handler;
@@ -708,7 +725,7 @@ begin
   Editing:=BodyEditing or FPreambleEditing or ((ActiveBlock>=0) and Editor.Visible);
   Selected:=False; Generated:=False;
   if Editor.Visible then Selected:=Editor.SelAvail
-  else if Editing then begin Selected:=Length(Visual.SelectedRects)>0; Generated:=GeneratedBlock(Visual.Formula) and not Visual.CodeOnly; end;
+  else if Editing then begin Selected:=Length(Visual.SelectedRects)>0; Generated:=IsGeneratedTeXBlock(Visual.Formula) and not Visual.CodeOnly; end;
   if FPagedView<>nil then begin FPagedView.GetSourceSelection(A,B); Selected:=Selected or (A<>B); end
   else if (FSelectionStartBlock>=0) and (FSelectionStartBlock<>FSelectionEndBlock) then Selected:=True;
   if Selected then begin
@@ -771,12 +788,8 @@ begin
       Tool('Edit equation source','@formulasource'); SetMenuChecked(Item,Visual.FormulaSourceMode);
       if Visual.CanEditGrid(6) then begin
         Add('Rows and columns',nil); MenuParent:=Item;
-        Add('Insert row below',@EquationActionClick,301); Add('Delete row',@EquationActionClick,302);
-        Add('Duplicate row',@EquationActionClick,306);
-        if Visual.CanEditGrid(7) then begin
-          Add('Insert column',@EquationActionClick,304); Add('Delete column',@EquationActionClick,305);
-          Add('Duplicate column',@EquationActionClick,307);
-        end;
+        for I:=0 to High(GridLabels) do if Visual.CanEditGrid(I) then
+          Tool(GridLabels[I],'@grid:'+IntToStr(I));
         MenuParent:=EditPopup.Items;
       end;
     end else begin

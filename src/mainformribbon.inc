@@ -1,7 +1,85 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
+type
+  TRibbonRow=class(TScrollBox)
+  private
+    Arrows:array[0..1] of TActionGlyphButton;
+    Arranging:Boolean;
+    procedure MoveBy(Delta:Integer);
+    procedure Step(Sender:TObject);
+    procedure Wheel(Sender:TObject; Shift:TShiftState; Delta:Integer; MousePos:TPoint; var Handled:Boolean);
+    procedure Arrange(Sender:TObject);
+    procedure VisibleChanged; override;
+  public
+    constructor Create(Page:TTabSheet; const Prefix:string); reintroduce;
+    procedure Finish(LastGroup:TPanel);
+  end;
+
+constructor TRibbonRow.Create(Page:TTabSheet; const Prefix:string);
+var I:Integer; B:TActionGlyphButton;
+begin
+  inherited Create(Page);
+  Name:=Prefix+'RibbonContent'; HelpKeyword:='ribbon-content';
+  BorderStyle:=bsNone; VertScrollBar.Visible:=False; HorzScrollBar.Visible:=False;
+  Parent:=Page; Align:=alClient;
+  for I:=0 to 1 do begin
+    B:=TActionGlyphButton.Create(Page); Arrows[I]:=B;
+    B.Name:=Prefix+'Scroll'+IntToStr(I); B.Width:=28; B.Tag:=I; B.Flat:=True;
+    B.HelpKeyword:='ribbon-arrow'; B.Visible:=False; B.ShowHint:=True;
+    if I=0 then begin B.Align:=alLeft; B.IconName:='sync-left'; B.Hint:='Previous commands'; end
+    else begin B.Align:=alRight; B.IconName:='sync-right'; B.Hint:='More commands'; end;
+    B.Parent:=Page; B.OnClick:=@Step;
+  end;
+end;
+procedure TRibbonRow.Finish(LastGroup:TPanel);
+begin
+  LastGroup.OnChangeBounds:=@Arrange;
+  OnResize:=@Arrange; OnMouseWheel:=@Wheel; Arrange(LastGroup);
+end;
+procedure TRibbonRow.Arrange(Sender:TObject);
+var Overflow:Boolean;
+begin
+  if Arranging or (Parent=nil) or (csDestroying in Parent.ComponentState) or (csDestroying in ComponentState) then Exit;
+  Arranging:=True;
+  try
+    if Sender is TPanel then HorzScrollBar.Range:=TPanel(Sender).BoundsRect.Right+8;
+    {$IFDEF LCLgtk3}
+    { GTK resets the scroll policy when it allocates a tab. Keep the
+      viewport independent of the combined width of its groups. }
+    if HandleAllocated then TGtk3ScrollingWinControl(Handle).HScrollBarPolicy:=GTK_POLICY_EXTERNAL;
+    {$ENDIF}
+    Overflow:=Visible and (Parent.Width<HorzScrollBar.Range);
+    Arrows[0].Visible:=Overflow; Arrows[1].Visible:=Overflow;
+    if HandleAllocated then
+      HorzScrollBar.Position:=EnsureRange(HorzScrollBar.Position,0,Max(0,HorzScrollBar.Range-ClientWidth));
+    Arrows[0].Enabled:=HorzScrollBar.Position>0;
+    Arrows[1].Enabled:=HorzScrollBar.Position+ClientWidth<HorzScrollBar.Range;
+  finally Arranging:=False; end;
+end;
+procedure TRibbonRow.VisibleChanged;
+begin
+  inherited;
+  if Assigned(OnResize) then Arrange(nil);
+end;
+procedure TRibbonRow.MoveBy(Delta:Integer);
+{$IFDEF LCLgtk3}var I:Integer;{$ENDIF}
+begin
+  HorzScrollBar.Position:=EnsureRange(HorzScrollBar.Position+Delta,0,Max(0,HorzScrollBar.Range-ClientWidth));
+  Arrange(nil);
+  {$IFDEF LCLgtk3}
+  for I:=0 to ControlCount-1 do if Controls[I] is TPanel then Controls[I].Invalidate;
+  {$ENDIF}
+end;
+procedure TRibbonRow.Step(Sender:TObject);
+begin MoveBy(IfThen(TControl(Sender).Tag=0,-1,1)*Max(100,ClientWidth div 2)); end;
+procedure TRibbonRow.Wheel(Sender:TObject; Shift:TShiftState; Delta:Integer; MousePos:TPoint; var Handled:Boolean);
+begin
+  Handled:=Arrows[0].Visible;
+  if Handled then MoveBy(-Delta);
+end;
+
 procedure TMainForm.BuildRibbon;
 const GroupHeight={$IFDEF LCLgtk3}90{$ELSE}80{$ENDIF};
-var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
+var I,J,X,Slot:Integer; Row:TRibbonRow; G:TPanel; L:TLabel;
     B:TSpeedButton; C:TComboBox; MenuRoot,GroupMenu,FontItem,CrossReferences:TMenuItem; Ini:TIniFile; Separator:TBevel;
   procedure Tab(P:TTabSheet);
   var K:Integer;
@@ -20,14 +98,13 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
       if MenuRoot=nil then MenuRoot:=InsertMenu;
     end;
     for K:=0 to P.ControlCount-1 do P.Controls[K].Visible:=False;
-    Row:=TScrollBox.Create(Self); Row.HelpKeyword:='ribbon-content'; Row.Parent:=P; Row.Align:=alClient;
-    Row.BorderStyle:=bsNone; Row.VertScrollBar.Visible:=False;
-    Row.HorzScrollBar.Tracking:=True; X:=6;
+    if Row<>nil then Row.Finish(G);
+    Row:=TRibbonRow.Create(P,'Commands'); X:=6;
   end;
-  procedure Group(const Title:string; Width:Integer; Commands:TMenuItem=nil);
+  procedure Group(const Title:string; Width:Integer=90; Commands:TMenuItem=nil);
   begin
-    G:=TPanel.Create(Self); G.Parent:=Row; G.SetBounds(X,2,Width,GroupHeight);
-    G.BevelOuter:=bvNone; Inc(X,Width+8);
+    G:=TViewportPanel.Create(Self); G.Parent:=Row; G.SetBounds(X,2,Width,GroupHeight);
+    G.BevelOuter:=bvNone; Inc(X,Width+8); Slot:=0;
     Separator:=TBevel.Create(Self); Separator.Parent:=Row; Separator.Shape:=bsLeftLine;
     Separator.SetBounds(X-4,7,2,64);
     GroupMenu:=Commands;
@@ -39,7 +116,10 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
   end;
   function Button(const Title,Symbol:string; Left,Width:Integer; Event:TNotifyEvent):TSpeedButton;
   begin
-    Result:=TCommandRibbonButton.Create(Self); Result.Parent:=G; Result.SetBounds(Left,4,Width,34);
+    Result:=TCommandRibbonButton.Create(Self); Result.Parent:=G;
+    if Left>=0 then Result.SetBounds(Left,4,Width,34) else begin
+      Result.SetBounds(4+(Slot mod 2)*42,2+(Slot div 2)*30,38,28); Inc(Slot);
+    end;
     Result.Caption:=Symbol; Result.Hint:=Title; Result.ShowHint:=True; Result.Flat:=True;
     Result.OnClick:=Event;
     if Symbol<>'' then begin
@@ -51,6 +131,8 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
       end;
     end;
   end;
+  procedure InsertButton(const Title,Symbol:string; Event:TNotifyEvent; ID:Integer=0);
+  begin Button(Title,Symbol,-1,38,Event).Tag:=ID; end;
   function DefinitionButton(const Title,Symbol:string; Left,Width,ID:Integer):TSpeedButton;
   var A:TMenuItem;
   begin
@@ -65,7 +147,7 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
     Result:=TMenuItem.Create(Self); Result.Caption:=Title; Result.Hint:=Code;
     Result.OnClick:=@ToolCommandClick; Menu.Add(Result); Menu.Visible:=True;
   end;
-  procedure Action(const Title,Code,Symbol:string; Left:Integer; Width:Integer=34);
+  procedure Action(const Title,Code,Symbol:string; Left:Integer=-1; Width:Integer=34);
   var A:TMenuItem; Btn:TSpeedButton;
   begin
     A:=Command(GroupMenu,Title,Code);
@@ -84,7 +166,9 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
     Btn.Tag:=PtrInt(Item); TCommandRibbonButton(Btn).MenuCommand:=Item;
     Btn.Name:=Copy(Code,2,MaxInt)+'Button'; Btn.SetBounds(Left,33,36,26);
   end;
-  procedure Palette(const Title,Symbol,Commands:string; Left,Width:Integer);
+  function Environments(const Prefix,Extra:string):string;
+  begin Result:=Prefix+StringReplace(EquationLayouts+' '+Extra,' ','|'+Prefix,[rfReplaceAll]); end;
+  procedure Palette(const Title,Symbol,Commands:string; Left:Integer=-1; Width:Integer=38);
   var Btn:TSpeedButton; Pop:TPopupMenu; Code,LabelText:string;
   begin
     Pop:=TPopupMenu.Create(Self);
@@ -112,17 +196,18 @@ var I,J,X:Integer; Row:TScrollBox; G:TPanel; L:TLabel;
   function Choice(const Choices,Hint:string; Left,Width,ID:Integer):TComboBox;
   var Menu,A:TMenuItem; K:Integer;
   begin
-    Result:=TComboBox.Create(Self); Result.Parent:=G;
+    Result:=TRibbonChoice.Create(Self); Result.Style:=csDropDownList; Result.Parent:=G;
     if ID<=3 then Result.SetBounds(Left,1,Width,28) else Result.SetBounds(Left,7,Width,30);
     {$IFDEF LCLgtk3}
     { A fixed row height avoids repeated GTK size requests when a selection changes. }
     Result.AutoSize:=False; Result.Height:=34;
     {$ENDIF}
-    Result.Style:=csDropDownList; Result.Items.Delimiter:=';'; Result.Items.StrictDelimiter:=True;
+    Result.Items.Delimiter:=';'; Result.Items.StrictDelimiter:=True;
     Result.Items.DelimitedText:=Choices; Result.ItemIndex:=0; Result.Hint:=Hint; Result.ShowHint:=True;
     Result.Tag:=ID; Result.OnChange:=@RibbonChoice;
     if ID in [1..3] then Result.OnEnter:=@StyleChoiceEntered;
     Menu:=TMenuItem.Create(Self); Menu.Caption:=Hint; Menu.Tag:=PtrInt(Result); GroupMenu.Add(Menu); GroupMenu.Visible:=True;
+    if ID=3 then FParagraphMenu:=Menu;
     for K:=0 to Result.Items.Count-1 do begin
       A:=TMenuItem.Create(Self); A.Caption:=Result.Items[K]; A.Tag:=K; A.OnClick:=@RibbonChoiceMenu; Menu.Add(A);
     end;
@@ -163,7 +248,7 @@ begin
   FUpdatingRibbon:=True;
   try
   Ribbon.Height:=GroupHeight+{$IFDEF LCLgtk3}42{$ELSE}32{$ENDIF};
-  Tab(HomeTab);
+  Row:=nil; Tab(HomeTab);
   Group('Clipboard',112);
   MoveButton(HomeEditingPasteButton,0,'Paste'); HomeEditingPasteButton.SetBounds(0,2,42,56);
   MoveButton(HomeEditingCutButton,46,'Cut'); HomeEditingCutButton.SetBounds(46,2,30,28);
@@ -213,36 +298,37 @@ begin
   GroupMenu:=TMenuItem.Create(Self); GroupMenu.Caption:='Full document source…'; GroupMenu.OnClick:=@FullSourceClick;
   GroupMenu.ShortCut:=ShortCut(VK_U,[ssCtrl,ssShift]); ViewMenu.Add(GroupMenu);
   Tab(InsertTab);
-  Group('Lists',90);
-  RowAction('Bulleted list','@list:itemize','• ≡',4,2);
-  RowAction('Numbered list','@list:enumerate','1 ≡',46,2);
-  RowAction('Description list','@list:description','a:',4,32);
-  Group('Cross reference',90); CrossReferences:=GroupMenu;
-  RowAction('Label…','@label','',4,2); RowAction('Tag…','@tag','#',46,2);
-  RowAction('Cite a label…','@citation','↗',4,32); RowAction('Edit reference…','@editref','',46,32);
-  Group('Environment',132);
-  Action('Insert theorem…','@theorem','T+',0,38);
-  Action('Insert environment…','@environmentinsert','',44,38);
-  Action('Start appendices','@appendix','A+',88,38);
-  Group('Commands',132); Button('Define command','≔',0,38,@DefineCommandClick);
-  Button('Renew command','↻≔',44,38,@RenewCommandClick);
-  Button('Declare math operator','op',88,38,@DeclareOperatorClick);
-  Group('Notes',132);
-  B:=Button('Insert footnote','',0,36,@FootnoteClick); B.Tag:=0;
-  B:=Button('Insert footnote mark','',44,36,@FootnoteClick); B.Tag:=1;
-  B:=Button('Insert margin note','',88,36,@FootnoteClick); B.Tag:=3;
-  Group('Equation',142);
-  Action('Insert inline formula','@new:inline','x',0,38);
-  Action('Insert displayed formula','@new:display','[x]',42,42);
-  Palette('Equation environment list','','@new:equation|@new:equation*|@new:align|@new:align*|@new:gather|@new:gather*|@new:gathered|@new:eqnarray',88,48);
-  Group('Tables',90);
-  Action('Insert table…','@tableinsert','',0,38);
-  Button('Import spreadsheet data','',44,38,@ImportDataClick);
-  Group('Illustrations',90);
-  RowAction('Insert image…','@figureinsert','',4,2);
-  RowAction('Insert TikZ / PGFPlots…','@diagraminsert','',46,2);
-  RowAction('Insert figure environment','@bodyinsert:figure','',4,32);
-  RowAction('Include PDF pages…','@pdfinsert','',46,32);
+  Group('Lists');
+  Action('Bulleted list','@list:itemize','• ≡');
+  Action('Numbered list','@list:enumerate','1 ≡');
+  Action('Description list','@list:description','a:');
+  Group('Cross reference',100); CrossReferences:=GroupMenu;
+  Action('Label…','@label',''); Action('Tag…','@tag','#');
+  Action('Cite a label…','@citation','↗'); Action('Edit reference…','@editref','');
+  Group('Environment');
+  Action('Insert theorem…','@theorem','T+');
+  Action('Insert environment…','@environmentinsert','');
+  Action('Start appendices','@appendix','A+');
+  Group('Commands');
+  InsertButton('Define command','≔',@DefineCommandClick);
+  InsertButton('Renew command','↻≔',@RenewCommandClick);
+  InsertButton('Declare math operator','op',@DeclareOperatorClick);
+  Group('Notes');
+  InsertButton('Insert footnote','',@FootnoteClick);
+  InsertButton('Insert footnote mark','',@FootnoteClick,1);
+  InsertButton('Insert margin note','',@FootnoteClick,3);
+  Group('Equation');
+  Action('Insert inline formula','@new:inline','x');
+  Action('Insert displayed formula','@new:display','[x]');
+  Palette('Equation environment list','',Environments('@new:','gathered'));
+  Group('Tables');
+  Action('Insert table…','@tableinsert','');
+  InsertButton('Import spreadsheet data','',@ImportDataClick);
+  Group('Illustrations');
+  Action('Insert image…','@figureinsert','');
+  Action('Insert TikZ / PGFPlots…','@diagraminsert','');
+  Action('Insert figure environment','@bodyinsert:figure','');
+  Action('Include PDF pages…','@pdfinsert','');
   TablesTab:=TTabSheet.Create(Self); TablesTab.PageControl:=Ribbon; TablesTab.Caption:='Table';
   Tab(TablesTab);
   Group('Rows and columns',254);
@@ -272,11 +358,11 @@ begin
   Group('Caption',52);
   Action('Caption and float placement…','@floatcaption','',0,44); FigureCaptionButton:=TSpeedButton(G.Controls[G.ControlCount-1]);
   Tab(EquationTab);
-  Group('Symbols',234);
-  Action('Symbol gallery…','@symbols','α β',0,96);
-  Action('Arrows…','@arrows','⇄',100,42);
-  Action('Functions and limits…','@functions','sin',146,40);
-  Action('Insert math command…','@mathcommand','f+',190,40);
+  Group('Symbols');
+  Action('Symbol gallery…','@symbols','α β');
+  Action('Arrows…','@arrows','⇄');
+  Action('Functions and limits…','@functions','sin');
+  Action('Insert math command…','@mathcommand','f+');
   Group('Structure',244);
   RowAction('Superscript','^{}','',0,2); RowAction('Subscript','_{}','',36,2);
   RowAction('Square root','\sqrt','',72,2); RowAction('Nth root','@nroot','',108,2);
@@ -289,10 +375,12 @@ begin
   FontRow(G.Controls[G.ControlCount-1]);
   Group('Math fonts',98); Palette('Math fonts','ℝ','\mathrm|\mathit|\mathbf|\mathsf|\mathtt|\mathcal|\mathscr|\mathbb|\mathfrak',0,94);
   Group('Environments',112); Palette('Math environments','aligned',
-    '@env:align|@env:align*|@env:aligned|@env:gather|@env:gather*|@env:cases|@env:gathered|@env:eqnarray|@env:equation|@env:equation*',0,108);
-  Group('Duplicate',94);
-  Action('Duplicate row','@grid:6','',0,38); DuplicateMathRowButton:=TSpeedButton(G.Controls[G.ControlCount-1]);
-  Action('Duplicate column','@grid:7','',42,38); DuplicateMathColumnButton:=TSpeedButton(G.Controls[G.ControlCount-1]);
+    Environments('@env:','aligned gathered cases'),0,108);
+  Group('Rows and columns',148);
+  for I:=0 to 7 do begin
+    if I<6 then J:=I mod 3 else J:=3;
+    RowAction(GridLabels[I],'@grid:'+IntToStr(I),'',J*36,IfThen(I in [0,1,2,6],2,32));
+  end;
   Group('Display style',100); Action('Inline','@inline','x',0,44); Action('Displayed','@display','[x]',48,46);
   Group('Edit',48); Action('Edit this equation source','@formulasource','</>',4,38);
   FormulaSourceButton:=TSpeedButton(G.Controls[G.ControlCount-1]);
@@ -318,8 +406,8 @@ begin
   DefinitionButton('Add required argument','{#}',4,38,0);
   DefinitionButton('Add optional argument','[#]',48,38,1);
   Group('Definition',306);
-  DefinitionKind:=TComboBox.Create(Self); DefinitionKind.Parent:=G; DefinitionKind.Name:='DefinitionKind';
-  DefinitionKind.SetBounds(4,7,210,28); DefinitionKind.Style:=csDropDownList;
+  DefinitionKind:=TRibbonChoice.Create(Self); DefinitionKind.Style:=csDropDownList; DefinitionKind.Parent:=G; DefinitionKind.Name:='DefinitionKind';
+  DefinitionKind.SetBounds(4,7,210,28);
   DefinitionKind.Items.CommaText:='Define,Renew,Provide,Declare,Robust,"Math operator","Operator with limits","TeX definition"';
   DefinitionKind.Hint:='Definition form: newcommand, renewcommand, providecommand, DeclareDocumentCommand or DeclareRobustCommand'; DefinitionKind.ShowHint:=True;
   DefinitionKind.OnChange:=@DefinitionKindChanged;
@@ -376,6 +464,7 @@ begin
   Button('Add-ons and external tools','',0,36,@AddonsClick);
   Button('Check environment and dependencies','',44,36,@EnvironmentCheckClick);
   Button('About PasTeX','',88,36,@AboutClick);
+  Row.Finish(G);
   HomeTab.PageIndex:=0; InsertTab.PageIndex:=1;
   for I:=0 to Ribbon.PageCount-1 do if Ribbon.Pages[I].Caption='References' then begin Ribbon.Pages[I].PageIndex:=2; Break; end;
   TablesTab.PageIndex:=3; FiguresTab.PageIndex:=4; EquationTab.PageIndex:=5; TheoremsTab.PageIndex:=6;
@@ -429,12 +518,13 @@ begin
     SetMenuChecked(TMenuItem(FindComponent('CollapseRibbonMenu')),FRibbonCollapsed);
   finally Ini.Free; end;
   BuildQuickCatalog; UpdateRibbonVisibility; LayoutQuickAccess;
+  QuickAccessBar.OnResize:=@LayoutQuickAccess;
   StatusZoomLabel.Cursor:=crHandPoint; StatusZoomLabel.Hint:='Preview scale and fitting options'; StatusZoomLabel.ShowHint:=True; StatusZoomLabel.OnClick:=@StatusZoomClick;
   { Source tools stay next to the source editor, including an automatic-height reset. }
   B:=TSpeedButton.Create(Self); B.Parent:=SourceTools; B.SetBounds(42,2,108,28);
   B.Name:='SourceFitContent'; B.Caption:='Fit content'; B.HelpKeyword:='literal'; B.Hint:='Restore automatic source editor height';
   B.Tag:=-1; B.OnClick:=@RibbonAction;
-  Ribbon.ActivePage:=HomeTab;
+  SelectTabPage(HomeTab);
   finally FUpdatingRibbon:=False; end;
 end;
 
@@ -462,10 +552,8 @@ begin
      ((Ribbon.ActivePage=TheoremsTab) and not InTheorem) or
      ((Ribbon.ActivePage=CommandsTab) and not InDefinition) or
      ((Ribbon.ActivePage=ColorBoxesTab) and not InColorBox) or
-     ((Ribbon.ActivePage=ListingsTab) and not InListing) then Ribbon.ActivePage:=HomeTab;
+     ((Ribbon.ActivePage=ListingsTab) and not InListing) then SelectTabPage(HomeTab);
   SetPageVisible(EquationTab,InEquation); SetPageVisible(TablesTab,InTable); SetPageVisible(TheoremsTab,InTheorem);
-  DuplicateMathRowButton.Enabled:=InEquation and CurrentVisualEditor.CanEditGrid(6);
-  DuplicateMathColumnButton.Enabled:=InEquation and CurrentVisualEditor.CanEditGrid(7);
   SetPageVisible(FiguresTab,InFigure);
   FigureImageButton.Enabled:=InFigure; FigureDiagramButton.Enabled:=InFigure; FigureCaptionButton.Enabled:=InFigure;
   if InFigure and BodyEditing then begin
@@ -478,18 +566,18 @@ begin
   UpdateCommandAvailability(InEquation,InTable,InFigure,InTheorem);
   if ChangedTabs then RefreshTabTheme(Ribbon);
   if ActivateTab then begin
-    if NewDefinition then Ribbon.ActivePage:=CommandsTab
-    else if NewEquation then Ribbon.ActivePage:=EquationTab
-    else if NewTable then Ribbon.ActivePage:=TablesTab
-    else if NewFigure then Ribbon.ActivePage:=FiguresTab
-    else if NewTheorem then Ribbon.ActivePage:=TheoremsTab
-    else if NewColorBox then Ribbon.ActivePage:=ColorBoxesTab
-    else if NewListing then Ribbon.ActivePage:=ListingsTab;
+    if NewDefinition then SelectTabPage(CommandsTab)
+    else if NewEquation then SelectTabPage(EquationTab)
+    else if NewTable then SelectTabPage(TablesTab)
+    else if NewFigure then SelectTabPage(FiguresTab)
+    else if NewTheorem then SelectTabPage(TheoremsTab)
+    else if NewColorBox then SelectTabPage(ColorBoxesTab)
+    else if NewListing then SelectTabPage(ListingsTab);
   end;
 end;
 procedure TMainForm.UpdateCommandAvailability(InEquation,InTable,InFigure,InTheorem:Boolean);
 var Visual:TMathEditor; States:TTableActionStates; Command,Environment,Figure,Drawing,Float,BoxSource:string;
-    I:Integer; C:TComponent; B:TCommandRibbonButton; M:TMenuItem; Editable,SourceMode,Plain:Boolean;
+    I:Integer; C:TComponent; B:TCommandRibbonButton; M:TMenuItem; Editable,SourceMode,Plain,Rows,Columns:Boolean;
   function UsesAction(Event:TNotifyEvent):Boolean;
   begin Result:=TMethod(B.OnClick).Code=TMethod(Event).Code; end;
   function Available(const Code:string; Previous:Boolean):Boolean;
@@ -503,11 +591,11 @@ var Visual:TMathEditor; States:TTableActionStates; Command,Environment,Figure,Dr
       N:=StrToIntDef(Copy(Code,9,MaxInt),-1); Result:=False;
       if (N>=0) and (N<=7) then Result:=InTable and (SourceMode or States[14+N]);
     end else if Copy(Code,1,6)='@grid:' then begin
-      N:=StrToIntDef(Copy(Code,7,MaxInt),-1); Result:=InEquation and Visual.CanEditGrid(N);
+      N:=StrToIntDef(Copy(Code,7,MaxInt),-1); Result:=((N in [0..2,6]) and Rows) or ((N in [3..5,7]) and Columns);
     end else if Code='@properties' then Result:=Editable and ((Command<>'') or (Environment<>'') or InTable or InFigure or InTheorem)
     else if Code='@command' then Result:=Editable and (Command<>'')
-    else if Code='@editref' then Result:=Editable and ((Command='ref') or (Command='eqref') or (Command='autoref') or
-      (Command='pageref') or (Command='nameref') or (Pos('cite',Command)>0) or (Command='label') or (Command='tag'))
+    else if Code='@editref' then Result:=Editable and (IsLabelReference(Command) or IsCitationCommand(Command) or
+      (Command='label') or (Command='tag'))
     else if Code='@theoremtitle' then Result:=InTheorem
     else if Code='@figureedit' then Result:=InFigure and (Figure<>'') and (Pos('\includepdf',Figure)<>1)
     else if Code='@pdfedit' then Result:=InFigure and (Pos('\includepdf',Figure)=1)
@@ -542,6 +630,7 @@ begin
     and not InFigure and not InTheorem and (Command='') and (Environment='') and (BoxSource='');
   if Plain and FPlainCommandsCurrent then begin SyncQuickAccess; Exit; end;
   FPlainCommandsCurrent:=Plain;
+  Rows:=InEquation and Visual.CanEditGrid(6); Columns:=Rows and Visual.CanEditGrid(7);
   Figure:=''; Drawing:=''; Float:=''; FillChar(States,SizeOf(States),0);
   if InTable and not SourceMode then Visual.GetTableActions(States);
   if InFigure then begin Figure:=Visual.CurrentFigureSource; Drawing:=Visual.CurrentDiagramSource; Float:=Visual.CurrentFloatSource; end;
@@ -567,7 +656,7 @@ procedure TMainForm.RefreshDefinitionControls;
 var D:TCommandDefinition;
 begin
   ReadCommandDefinition(CurrentVisualEditor.CurrentDefinitionSource,D);
-  DefinitionSourceButton.Down:=CurrentVisualEditor.DefinitionSourceEditing;
+  SetButtonDown(DefinitionSourceButton,CurrentVisualEditor.DefinitionSourceEditing);
   FUpdatingDefinition:=True;
   try
     DefinitionKind.ItemIndex:=-1;
@@ -654,7 +743,10 @@ end;
 
 procedure TMainForm.RibbonDropDown(Sender:TObject);
 var B:TSpeedButton; P:TPoint;
-begin B:=TSpeedButton(Sender); P:=B.ClientToScreen(Point(0,B.Height)); B.PopupMenu.PopUp(P.X,P.Y); end;
+begin
+  B:=TSpeedButton(Sender); P:=B.ClientToScreen(Point(0,B.Height));
+  B.PopupMenu.PopUp(P.X,P.Y);
+end;
 procedure TMainForm.RibbonChoiceMenu(Sender:TObject);
 var C:TComboBox;
 begin
@@ -668,41 +760,46 @@ begin
 end;
 
 procedure TMainForm.RefreshParagraphStyles(Sender:TObject);
-var C:TComboBox; Names,Headings:TStringList; I:Integer; ChoiceMenu,Item:TMenuItem; PreviousChoice,Entry,Title:string;
+var C:TComboBox; Names,Headings:TStringList; Entry,Title,Styles:string; WasUpdating:Boolean;
   procedure Add(const Title,Command:string);
+  var Item:TMenuItem;
   begin
     Item:=TMenuItem.Create(Self); Item.Caption:=Title; Item.Hint:=Command; Item.Tag:=C.Items.Count;
-    Item.OnClick:=@RibbonChoiceMenu; ChoiceMenu.Add(Item); C.Items.AddObject(Title,Item);
+    Item.OnClick:=@RibbonChoiceMenu; FParagraphMenu.Add(Item); C.Items.AddObject(Title,Item);
   end;
 begin
   C:=FParagraphChoice;
-  if (C=nil) or (FormulaEditor=nil) then Exit;
-  ChoiceMenu:=nil;
-  for I:=0 to ComponentCount-1 do
-    if (Components[I] is TMenuItem) and (TMenuItem(Components[I]).Tag=PtrInt(C)) then begin ChoiceMenu:=TMenuItem(Components[I]); Break; end;
-  if ChoiceMenu=nil then Exit;
-  Names:=TStringList.Create; Headings:=TStringList.Create; FUpdatingRibbon:=True;
+  if (C=nil) or (FParagraphMenu=nil) or (FormulaEditor=nil) then Exit;
+  Names:=TStringList.Create; Headings:=TStringList.Create; WasUpdating:=FUpdatingRibbon; FUpdatingRibbon:=True;
   try
-    PreviousChoice:=C.Text;
-    if (FPagedView=nil) and (ActiveBlock<0) and (FSessions<>nil) then begin FormulaEditor.SetContext(FEffectivePreamble,DocumentDirectory,Engine.Text,'',False);
-      FormulaEditor.SetDocumentContext(Document.Blocks,-1,TOpenDocument(FSessions[FSessionIndex]).PreviewContext); end;
-    FormulaEditor.TheoremNames(Names); FormulaEditor.HeadingNames(Headings);
-    if (Pos('amsthm',Document.Preamble)>0) and (Names.IndexOf('proof')<0) then Names.Add('proof');
-    C.Items.Clear; ChoiceMenu.Clear; Add('Normal','@heading:');
-    for Entry in Headings do begin
-      Title:=Entry; Title[1]:=UpCase(Title[1]);
-      Add(Title,'@heading:\'+Entry); Add(Title+' (unnumbered)','@heading:\'+Entry+'*');
+    if not BodyEditing and (PreviewContext<>nil) then begin
+      PreviewContext.TheoremNames(Names); PreviewContext.HeadingNames(Headings);
+    end else begin
+      FormulaEditor.TheoremNames(Names); FormulaEditor.HeadingNames(Headings);
     end;
-    for Entry in Names do Add(Entry,'@theorem:'+Entry);
-    C.ItemIndex:=Max(0,C.Items.IndexOf(PreviousChoice));
-  finally FUpdatingRibbon:=False; Headings.Free; Names.Free; end;
-  UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle);
+    if (Pos('amsthm',Document.Preamble)>0) and (Names.IndexOf('proof')<0) then Names.Add('proof');
+    Styles:=Headings.Text+#0+Names.Text;
+    if Styles<>FParagraphStyles then begin
+      C.Items.BeginUpdate;
+      try
+        C.Items.Clear; FParagraphMenu.Clear; Add('Normal','@heading:');
+        for Entry in Headings do begin
+          Title:=Entry; Title[1]:=UpCase(Title[1]);
+          Add(Title,'@heading:\'+Entry); Add(Title+' (unnumbered)','@heading:\'+Entry+'*');
+        end;
+        for Entry in Names do Add(Entry,'@theorem:'+Entry);
+        FParagraphStyles:=Styles;
+      finally C.Items.EndUpdate; end;
+    end;
+  finally FUpdatingRibbon:=WasUpdating; Headings.Free; Names.Free; end;
+  if BodyEditing then UpdateParagraphControl(FormulaEditor.CurrentParagraphStyle)
+  else UpdateParagraphControl('@heading:');
 end;
 
 procedure TMainForm.RibbonChoice(Sender:TObject);
 const Sizes:array[0..9] of string=('tiny','scriptsize','footnotesize','small','normalsize','large','Large','LARGE','huge','Huge');
       Families:array[0..2] of string=('\textrm','\textsf','\texttt');
-var C:TComboBox; D:TSettingsForm; Value,Baseline,Command:string; SavedScroll,Index:Integer;
+var C:TComboBox; Ini:TIniFile; Value,Baseline,Command:string; SavedScroll,Index:Integer;
 begin
   if FUpdatingRibbon or FApplyingSettings or FLoading then Exit;
   C:=TComboBox(Sender);
@@ -712,16 +809,10 @@ begin
     Exit;
   end;
   if C.Tag=4 then begin
-    D:=TSettingsForm.Create(Self);
-    try
-      D.Appearance.ItemIndex:=Ord(AppearanceMode); D.SourceWrap.Checked:=SourceWrapMenuItem.Checked;
-      D.SourceSize.Value:=Editor.Font.Size; D.SourceFont.Text:=FSourceFontPreference;
-      D.RealtimeCompile.Checked:=FRealtimeCompile;
-      D.DefaultEngine.ItemIndex:=D.DefaultEngine.Items.IndexOf(Engine.Text);
-      SelectZoom(D.PreviewScale,FPreviewPercent);
-      D.Appearance.ItemIndex:=C.ItemIndex;
-      ApplySettings(D);
-    finally D.Free; end;
+    if (C.ItemIndex<0) or (C.ItemIndex=Ord(AppearanceMode)) then Exit;
+    SetAppearance(TAppearanceMode(C.ItemIndex)); ApplyAppearance;
+    Ini:=EditSettings;
+    try WriteAppearance(Ini); Ini.UpdateFile; finally Ini.Free; end;
     Exit;
   end;
   FinishInput;
@@ -778,11 +869,12 @@ begin
   end;
 end;
 {$I mainformquickaccess.inc}
-procedure TMainForm.LayoutQuickAccess;
+procedure TMainForm.LayoutQuickAccess(Sender:TObject);
 var X,I,ID,Needed,Available:Integer; C:TControl; Item:TMenuItem;
   procedure Place(B:TControl; Width:Integer);
   begin if B.Visible then begin B.SetBounds(X,3,Width,30); Inc(X,Width+2); end; end;
 begin
+  if csDestroying in ComponentState then Exit;
   X:=6;
   Available:=QuickAccessBar.ClientWidth;
   if FCommandSearchButton<>nil then Dec(Available,180);
@@ -814,9 +906,8 @@ begin
   try
     for I:=0 to FQuickCatalog.Count-1 do D.AddCommand(FQuickCatalog[I],Copy(FQuickCatalog[I],8,MaxInt));
     D.LoadOrder(FQuickOrder); if D.ShowModal<>mrOK then Exit; D.GetOrder(FQuickOrder);
-    ForceDirectories(ExtractFileDir(GetAppConfigFile(False))); Ini:=TIniFile.Create(GetAppConfigFile(False));
-    try
-      Ini.WriteString('QuickAccess','Order',FQuickOrder.CommaText);
+    Ini:=EditSettings;
+    try Ini.WriteString('QuickAccess','Order',FQuickOrder.CommaText); Ini.UpdateFile;
     finally Ini.Free; end;
     LayoutQuickAccess; RefreshRibbonIcons(QuickAccessBar,True);
   finally D.Free; end;

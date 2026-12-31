@@ -150,7 +150,7 @@ begin
     Result.W:=Max(Preview.W,Code.W)+8; Preview.Y:=4;
     Code.X:=4; Code.Y:=Preview.Y+Preview.H+6; Result.H:=Code.Y+Code.H+4; Result.Baseline:=Preview.Y+Preview.Baseline;
     Result.Children.Add(Preview); Result.Children.Add(Code);
-    if ShowSourceControls then AddSourceControl(Result,Preview.Y+Preview.H,MathSourceOffset(Node)-Length(Node.Prefix),True,False);
+    if ShowSourceControls then AddSourceControl(Result,Preview.Y+Preview.H,Node.SourceStart,True,False);
     Preview.X:=(Result.W-Preview.W) div 2; Exit;
   end;
   Model:=TCommutativeDiagram.Create; Result:=TDraftBox.Create; Result.ID:=Node.ID;
@@ -299,6 +299,6 @@ begin
     for I:=0 to Result.Children.Count-1 do FitBounds(TDraftBox(Result.Children[I]),0,0);
     Result.OffsetChildren(4-MinX,4-MinY);
     Result.W:=MaxX-MinX+8; Result.H:=MaxY-MinY+8; Inc(Result.Baseline,4-MinY);
-    if ShowSourceControls then AddSourceControl(Result,Result.H-4,MathSourceOffset(Node)-Length(Node.Prefix),False,False);
+    if ShowSourceControls then AddSourceControl(Result,Result.H-4,Node.SourceStart,False,False);
   finally Model.Free; end;
 end;

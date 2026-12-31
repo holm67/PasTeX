@@ -31,7 +31,10 @@ type
     FOverrides,FCache:TSourceBuffers;
     FStack:TStringList;
     FIncludeOnly,FEngine:string;
+    FShortVerbs:TSysCharSet;
     FBytes:SizeInt;
+    FChildPath:string;
+    FChildFirst,FChildAfter:Integer;
     procedure Expand(const Text,Path:string; Output:TProjectText; Links:TStrings; FollowingLine:Boolean=False; const Folders:TStringArray=nil);
   public
     Warning:string;
@@ -42,6 +45,7 @@ type
     function TryReadSource(const Path:string; out Value:string; Original:PAnsiString=nil):Boolean;
     function ReadSource(const Path:string):string;
     function Expanded(const Text,Path:string; const Preamble:string=''):string;
+    procedure ParentContext(const Root,Child:string; var Preamble:string; out Before,After:string);
     procedure LinkedFiles(const Text,Path:string; Dest:TStrings);
     class function RootFile(const Text,Path:string):string; static;
     property Engine:string read FEngine write FEngine;
@@ -49,9 +53,9 @@ type
 function ResolveTeXInput(const Name,ParentPath:string):string;
 function TeXDirective(const Text,Key:string):string;
 function MayHaveInputs(const Source:string):Boolean;
+function HasBodyInputs(const Source,Preamble:string):Boolean;
 function DocumentInputs(const Text,Path,Preamble:string; const Engine:string='pdflatex';
   const Folders:TStringArray=nil; Exists:TInputExists=nil):TTeXInputs;
-function InputNeedsSpace(const Text:string; Offset:Integer):Boolean;
 function InputEndsLine(const Text:string; After,Limit:Integer; FollowingLine:Boolean):Boolean;
 function InputBodyEnd(const Text:string; After:Integer; FollowingLine:Boolean):Integer;
 { Offset is a zero-based byte position in the containing file's source. }
@@ -60,7 +64,7 @@ function LinkedTeXInputRange(const Text:string; Offset:Integer; out First,Last:I
 function TeXHyperlinkAt(const Text:string; Offset:Integer; out Target:string; out First,Last:Integer):Boolean;
 function TeXHyperlinkDestination(const Text,Target:string):Integer;
 implementation
-uses Math, StrUtils, TeXMacros, TeXDocument, TeXDocumentMetrics, SourceRanges;
+uses Math, StrUtils, TeXMacros, TeXBibliography, TeXDocument, TeXDocumentMetrics, SourceRanges;
 constructor TProjectText.Create(const Master:string);
 begin
   inherited Create;
@@ -91,8 +95,8 @@ function InputBodyEnd(const Text:string; After:Integer; FollowingLine:Boolean):I
 begin
   { A single end of line in each file still represents one interword space. }
   Result:=After;
-  if FollowingLine and (After>0) and (Text[After]=#10) then begin
-    Dec(Result); if (Result>0) and (Text[Result]=#13) then Dec(Result);
+  if FollowingLine and (After>0) and (Text[After] in [#10,#13]) then begin
+    Dec(Result); if (Text[After]=#10) and (Result>0) and (Text[Result]=#13) then Dec(Result);
   end;
 end;
 procedure TProjectText.EndInput(BodyFirst:Integer; PageBreak,FollowingLine:Boolean);
@@ -118,20 +122,6 @@ begin
     Move(Text[First+1],Result[P],After-First); Inc(P,After-First);
   end;
 end;
-function InputNeedsSpace(const Text:string; Offset:Integer):Boolean;
-var P,A:Integer;
-begin
-  P:=Offset;
-  while (P>0) and (Text[P] in ['a'..'z','A'..'Z','@']) do Dec(P);
-  A:=P; while (P>0) and (Text[P]='\') do Dec(P);
-  Result:=(A<Offset) and Odd(A-P);
-end;
-function ReadDocumentCommand(const Text:string; var P:Integer; out Command:string):Boolean;
-begin
-  Result:=False;
-  if ReadTeXDefinition(Text,P) or SkipTeXLiteral(Text,P) then Exit;
-  Command:=ReadTeXCommand(Text,P); Result:=True;
-end;
 function MayHaveInputs(const Source:string):Boolean;
 var P,Delta:SizeInt; Q:Integer; Cmd:string;
 begin
@@ -152,15 +142,21 @@ begin
   end;
 end;
 function NextInput(const Text:string; var P:Integer; var Only:string; Collect:Boolean;
-  out First:Integer; out Spec:TTeXInputSpec):Boolean;
+  out First:Integer; out Spec:TTeXInputSpec; const ShortVerbs:TSysCharSet=[]):Boolean;
 var Depth:Integer; Command:string;
 begin
   Result:=False; Depth:=0;
   while P<=Length(Text) do begin
-    if Text[P]='%' then begin while (P<=Length(Text)) and (Text[P]<>#10) do Inc(P); Continue; end;
+    if (Text[P] in ShortVerbs) and SkipShortVerb(Text,P) then Continue;
+    if Text[P]='%' then begin P:=TeXLineEnd(Text,P); Continue; end;
     if Text[P]='{' then Inc(Depth) else if Text[P]='}' then Depth:=Max(0,Depth-1);
     if Text[P]<>'\' then begin Inc(P); Continue; end;
-    First:=P-1; if not ReadDocumentCommand(Text,P,Command) or (Depth<>0) then Continue;
+    First:=P-1;
+    if not ReadVisibleCommand(Text,P,Command) or SkipURLTarget(Text,Command,P) or (Depth<>0) then Continue;
+    if Command='end' then begin
+      if ReadTeXGroup(Text,P,'{','}')='document' then Exit;
+      Continue;
+    end;
     if Command='includeonly' then begin
       Only:=','+StringReplace(ReadTeXGroup(Text,P,'{','}'),' ','',[rfReplaceAll])+','; Continue;
     end;
@@ -169,16 +165,25 @@ begin
     end;
   end;
 end;
+function HasBodyInputs(const Source,Preamble:string):Boolean;
+var P,A:Integer; Only:string; Spec:TTeXInputSpec;
+begin
+  { Opening a master needs only the first live input. Resolve paths once
+    when the project collects its linked files. }
+  if not MayHaveInputs(Source) then Exit(False);
+  P:=Length(Preamble)+1; Only:='';
+  Result:=NextInput(Source,P,Only,True,A,Spec,ShortVerbDelimiters(Preamble));
+end;
 function ScanInputs(const Source,Path:string; var Only:string; Collect:Boolean; const Engine:string;
-  const Folders:TStringArray=nil; Exists:TInputExists=nil):TTeXInputs;
+  const Folders:TStringArray=nil; Exists:TInputExists=nil; const ShortVerbs:TSysCharSet=[]):TTeXInputs;
 var P,A,N:Integer; Spec:TTeXInputSpec; Name,Text,Parent:string; Search:TStringArray;
 begin
   if Collect then begin if not MayHaveInputs(Source) then Exit(nil); end
   else if Pos('\includeonly',Source)=0 then Exit(nil);
-  Text:=Source; if Engine<>'' then Text:=ActiveTeXSource(Source,Engine);
+  Text:=Source; if Engine<>'' then Text:=ActiveTeXSource(Source,Engine,ShortVerbs);
   Result:=nil; P:=1; N:=0; Parent:=ExtractFileDir(ExpandFileName(Path));
   Search:=Folders; if Collect and (Search=nil) then Search:=TStringArray.Create(Parent);
-  while NextInput(Text,P,Only,Collect,A,Spec) do begin
+  while NextInput(Text,P,Only,Collect,A,Spec,ShortVerbs) do begin
     if N=Length(Result) then SetLength(Result,Max(4,N*2));
     Result[N].First:=A; Result[N].After:=P-1; Result[N].Command:=Spec.Command;
     Result[N].Path:=Spec.Resolve(Parent,Search,Result[N].Folders,Exists);
@@ -201,7 +206,7 @@ function DocumentInputs(const Text,Path,Preamble:string; const Engine:string;
 var Only:string;
 begin
   Only:=''; ScanInputs(Preamble,'',Only,False,Engine);
-  Result:=ScanInputs(Text,Path,Only,True,Engine,Folders,Exists);
+  Result:=ScanInputs(Text,Path,Only,True,Engine,Folders,Exists,ShortVerbDelimiters(Preamble));
 end;
 function InputLink(const Text:string; Offset:Integer; out Name:string; out First,Last:Integer):Boolean;
 var P,A:Integer; Only:string; Spec:TTeXInputSpec;
@@ -228,10 +233,9 @@ function TeXHyperlinkAt(const Text:string; Offset:Integer; out Target:string; ou
 var P,A,Q:Integer; Command,Key:string;
 begin
   Result:=False; Target:=''; First:=-1; Last:=-1; P:=1;
-  while P<=Length(Text) do begin
-    if Text[P]='%' then begin while (P<=Length(Text)) and (Text[P]<>#10) do Inc(P); Continue; end;
-    if Text[P]<>'\' then begin Inc(P); Continue; end;
-    A:=P; if not ReadDocumentCommand(Text,P,Command) then Continue;
+  while NextTeXCommand(Text,P,Command,@A) do begin
+    if A-1>Offset then Break;
+    if Command='nolinkurl' then begin SkipURLTarget(Text,Command,P); Continue; end;
     if (Command<>'href') and (Command<>'url') and (Command<>'hyperref') and (Command<>'hyperlink') then Continue;
     Target:='';
     if Command='href' then ReadTeXGroup(Text,P,'[',']');
@@ -255,11 +259,12 @@ var P,A:Integer; Command,Key,Expected:string;
 begin
   Result:=-1; P:=1; Expected:='label'; Key:=Copy(Target,7,MaxInt);
   if Copy(Target,1,7)='anchor:' then begin Expected:='hypertarget'; Key:=Copy(Target,8,MaxInt); end;
-  while P<=Length(Text) do begin
-    if Text[P]='%' then begin while (P<=Length(Text)) and (Text[P]<>#10) do Inc(P); Continue; end;
-    if Text[P]<>'\' then begin Inc(P); Continue; end;
-    A:=P; if not ReadDocumentCommand(Text,P,Command) then Continue;
-    if (Command=Expected) and (ReadTeXGroup(Text,P,'{','}')=Key) then Exit(A-1);
+  while NextTeXCommand(Text,P,Command,@A) do begin
+    if SkipURLTarget(Text,Command,P) then Continue;
+    if Command<>Expected then Continue;
+    if Command='label' then begin
+      if ReadLabelKey(Text,P)=Key then Exit(A-1);
+    end else if ReadTeXGroup(Text,P,'{','}')=Key then Exit(A-1);
   end;
 end;
 function ResolveTeXInput(const Name,ParentPath:string):string;
@@ -305,8 +310,10 @@ var Start,BodyFirst,Limit:Integer; Value:string; Document:TTeXDocument; Inputs:T
 begin
   Start:=0; Limit:=InputBodyEnd(Text,Length(Text),FollowingLine);
   if FStack.Count>33 then Warning:='Subfile nesting exceeds 32 levels.'
-  else if Links=nil then Inputs:=ScanInputs(Text,Path,FIncludeOnly,True,FEngine,Folders,@HasBuffer)
-  else Inputs:=ScanInputs(Text,Path,FIncludeOnly,True,'',Folders,@HasBuffer);
+  else begin
+    if Links=nil then Inputs:=ScanInputs(Text,Path,FIncludeOnly,True,FEngine,Folders,@HasBuffer,FShortVerbs)
+    else Inputs:=ScanInputs(Text,Path,FIncludeOnly,True,'',Folders,@HasBuffer,FShortVerbs);
+  end;
   for Link in Inputs do begin
     if Link.Path='' then Continue;
     if Links<>nil then begin
@@ -328,12 +335,18 @@ begin
     end;
     if Output<>nil then begin
       Output.Append(Text,Start,Link.First);
-      BodyFirst:=Output.BeginInput(Link.ClearPage,InputNeedsSpace(Text,Link.First));
+      BodyFirst:=Output.BeginInput(Link.ClearPage,EndsTeXControlWord(Text,Link.First));
     end;
     FStack.Add(Link.Path);
     NextLine:=not Link.ClearPage and InputEndsLine(Text,Link.After,Limit,FollowingLine);
     try Expand(Value,Link.Path,Output,Links,NextLine,Link.Folders); finally FStack.Delete(FStack.Count-1); end;
-    if Output<>nil then Output.EndInput(BodyFirst,Link.ClearPage,NextLine);
+    if Output<>nil then begin
+      { File identity disambiguates repeated text and empty chapters. }
+      if (FChildPath<>'') and (FChildFirst<0) and (Link.Path=FChildPath) then begin
+        FChildFirst:=BodyFirst; FChildAfter:=Output.Position;
+      end;
+      Output.EndInput(BodyFirst,Link.ClearPage,NextLine);
+    end;
     Start:=Link.After;
   end;
   if Output<>nil then Output.Append(Text,Start,Limit);
@@ -342,13 +355,29 @@ function TTeXProject.Expanded(const Text,Path:string; const Preamble:string):str
 var Output:TProjectText;
 begin
   Warning:=''; if not MayHaveInputs(Text) then Exit(Text);
+  if Preamble='' then FShortVerbs:=ShortVerbDelimiters(Text) else FShortVerbs:=ShortVerbDelimiters(Preamble);
   FIncludeOnly:=''; ScanInputs(Preamble,'',FIncludeOnly,False,FEngine); FBytes:=Length(Text); FStack.Clear; FStack.Add(ExpandFileName(Path));
   Output:=TProjectText.Create(Text);
   try Expand(Text,Path,Output,nil); Result:=Output.Finish; finally Output.Free; end;
 end;
+procedure TTeXProject.ParentContext(const Root,Child:string; var Preamble:string; out Before,After:string);
+var Master:TTeXDocument; Text:string; Start,Limit:Integer;
+begin
+  Before:=''; After:=''; FChildPath:=Child; FChildFirst:=-1;
+  try Text:=Expanded(ReadSource(Root),Root); finally FChildPath:=''; end;
+  Master:=TTeXDocument.Create;
+  try
+    Master.Parse(Text); if Master.Preamble='' then Exit;
+    Preamble:=Master.Preamble; Start:=Length(Preamble); Limit:=Master.BodyEnd;
+    if (FChildFirst<Start) or (FChildAfter>Limit) then Exit;
+    Before:=Copy(Text,Start+1,FChildFirst-Start);
+    After:=Copy(Text,FChildAfter+1,Limit-FChildAfter);
+  finally Master.Free; end;
+end;
 procedure TTeXProject.LinkedFiles(const Text,Path:string; Dest:TStrings);
 begin
-  Dest.Clear; Warning:=''; FIncludeOnly:=''; FBytes:=Length(Text); FStack.Clear; FStack.Add(ExpandFileName(Path)); Expand(Text,Path,nil,Dest);
+  Dest.Clear; Warning:=''; FIncludeOnly:=''; FShortVerbs:=ShortVerbDelimiters(Text);
+  FBytes:=Length(Text); FStack.Clear; FStack.Add(ExpandFileName(Path)); Expand(Text,Path,nil,Dest);
 end;
 function TeXDirective(const Text,Key:string):string;
 var P,A,Q:Integer; Name:string;
@@ -368,7 +397,7 @@ begin
     Name:=LowerCase(Trim(Copy(Text,A,Q-A))); if Name='ts-program' then Name:='program';
     if Name<>Key then Continue;
     A:=TeXHeader(Text).BeginAt; if (A>0) and (A<P) then Exit;
-    A:=Q+1; Q:=A; while (Q<=Length(Text)) and not (Text[Q] in [#10,#13]) do Inc(Q);
+    A:=Q+1; Q:=TeXLineEnd(Text,A);
     Exit(Trim(Copy(Text,A,Q-A)));
   end;
 end;

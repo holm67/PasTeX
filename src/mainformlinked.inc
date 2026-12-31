@@ -65,7 +65,7 @@ begin
   end;
   Source:=Linked.Text; FReblockQueued:=False; Document.History.Clear;
   Document.ParseFile(Source);
-  if FPagedView<>nil then FPagedView.Load(Source,DocumentDirectory,Engine.Text,Document.History)
+  if FPagedView<>nil then LoadPagedDocument
   else BuildCards;
   UpdateLinkedBoundaries;
   QueuePreview;

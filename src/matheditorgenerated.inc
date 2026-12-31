@@ -9,7 +9,7 @@ function TMathEditor.GeneratedBounds:TRect;
   var I:Integer;
   begin
     Result:=Rect(0,0,0,0); if Box=nil then Exit; Inc(X,Box.X); Inc(Y,Box.Y);
-    if Box.Shape=16 then Exit(Rect(X,Y,X+Box.W,Y+Box.H));
+    if (Box.Shape=16) or (Box=FDraft.NativeTitle) then Exit(Rect(X,Y,X+Box.W,Y+Box.H));
     for I:=0 to Box.Children.Count-1 do begin Result:=Find(TDraftBox(Box.Children[I]),X,Y); if Result.Right>Result.Left then Exit; end;
   end;
 begin EnsureDraft; Result:=Find(FDraft.RootBox,ImageLeft,ImageTop); end;
@@ -68,7 +68,7 @@ begin
   FGeneratedFocus:=GeneratedHit(X,Y);
   if not (ssShift in Shift) or (FGeneratedAnchor<0) then FGeneratedAnchor:=FGeneratedFocus;
   FSelectionAnchor:=-1; FSelectionFocus:=-1; FSelected:=False;
-  FDragging:=True; FMouseDownPoint:=Point(X,Y); FMouseMoved:=False; MouseCapture:=True;
+  FDragging:=True; FDragPoint:=Point(X,Y); FMouseMoved:=False; MouseCapture:=True;
   Scroll:=nil; C:=Parent;
   while C<>nil do begin if C is TScrollBox then Scroll:=TScrollBox(C); C:=C.Parent; end;
   if Scroll<>nil then begin XScroll:=Scroll.HorzScrollBar.Position; YScroll:=Scroll.VertScrollBar.Position; end;

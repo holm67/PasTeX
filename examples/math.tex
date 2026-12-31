@@ -33,9 +33,9 @@ controls to change an inline formula into a display.
 \end{equation}
 Equation~\eqref{eq:gaussian} gives the Gaussian integral.
 A custom tag replaces the automatic equation number:
-\begin{equation}
+\begin{equation*}
  a^2+b^2=c^2.\tag{P}\label{eq:pythagoras}
-\end{equation}
+\end{equation*}
 Compare Equation~\eqref{eq:pythagoras} with Equation~\eqref{eq:gaussian}.
 
 \section{Symbols, relations, and arrows}
@@ -86,9 +86,8 @@ Double brackets also support fixed sizes and automatic growth:
  \llfloor x\rrfloor\quad\llceil y\rrceil\quad
  \biginterleave_{i=1}^{n} A_i.
 \]
-PasTeX includes Computer Modern, Latin Modern, AMS, RSFS, and WASY fonts.
-Install the corresponding \TeX{} packages for additional symbols such as
-\verb|\llbracket| from \texttt{stmaryrd}.
+The native preview includes the St~Mary's Road symbols.
+Load \texttt{stmaryrd} to use \verb|\llbracket| and \verb|\rrbracket|.
 Text symbols such as \verb|\phone| need \verb|\text{\phone}| inside mathematics.
 
 \section{Fractions, roots, and scripts}
@@ -317,6 +316,28 @@ An alignment uses ampersands to mark matching columns:
  (a-b)^2&=a^2-2ab+b^2
 \end{align}
 Equation~\eqref{eq:expand} links to its numbered row.
+Use \verb|subequations| to give a system one number and each row a letter.
+\begin{subequations}\label{eq:system}
+\begin{align}
+  x+y &= 3\label{eq:sum}\\
+  x-y &= 1\label{eq:difference}
+\end{align}
+\end{subequations}
+Adding \eqref{eq:sum} and \eqref{eq:difference} gives $2x=4$.
+The solution of \eqref{eq:system} is $(x,y)=(2,1)$.
+
+Use \verb|multline| to break a long equation across lines with one number.
+\begin{multline}
+  (a+b+c)^3=a^3+b^3+c^3+3a^2b+3a^2c\\
+  {}+3b^2a+3b^2c+3c^2a+3c^2b+6abc.
+\end{multline}
+Use \verb|alignat| to control the gap between pairs of columns.
+\begin{alignat*}{2}
+  u &= x+y &\qquad v &= x-y\\
+  \intertext{The inverse transformation is}
+  x &= \frac{u+v}{2} & y &= \frac{u-v}{2}.
+\end{alignat*}
+An asterisk suppresses automatic numbering.
 \begin{align*}
  e^{i\theta}&=\cos\theta+i\sin\theta\\
  \nabla\cdot\mathbf{E}&=\frac{\rho}{\varepsilon_0}\\

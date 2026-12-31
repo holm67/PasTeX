@@ -161,7 +161,7 @@ begin
   Result:=''; DesignSize:=Points; Clean:=Definition;
   P:=Pos('%',Clean);
   while P>0 do begin
-    A:=P; while (P<=Length(Clean)) and not (Clean[P] in [#10,#13]) do Inc(P);
+    A:=P; P:=TeXLineEnd(Clean,P);
     Delete(Clean,A,P-A); P:=PosEx('%',Clean,A);
   end;
   Best:=1e9;

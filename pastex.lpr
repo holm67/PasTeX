@@ -7,7 +7,7 @@ program PasTeX;
 uses
   {$IFDEF LINUX}cmem,{$ENDIF}
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  TeXFileSearch, PlatformLibraries, {$IFDEF LCLgtk3}Gtk3Interface{$ELSE}Interfaces{$ENDIF}, Forms, {$IFDEF LCLqt6}Qt6,{$ENDIF} MainForm;
+  TeXFileSearch, PlatformLibraries, {$IFDEF LCLgtk3}Gtk3Interface{$ELSE}Interfaces{$ENDIF}, Forms, MainForm{$IFDEF LCLqt6}, UITheme{$ENDIF};
 
 {$R *.res}
 
@@ -22,6 +22,6 @@ begin
   {$IFDEF LCLqt6}
   { Drain queued tab deletions while Qt's palette is still available. }
   Application.MainForm.Free;
-  QCoreApplication_sendPostedEvents(nil,QEventDeferredDelete);
+  ReleaseDeferredWidgets;
   {$ENDIF}
 end.

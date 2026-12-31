@@ -6,49 +6,110 @@ uses Classes, SysUtils;
 function StandaloneTeX(const Body:string):string;
 function WordToTeX(const FileName:string; out Report:string):string;
 implementation
-uses DOM, ArchiveXML, SpreadsheetData;
+uses DOM, ArchiveXML, Math, TeXEditing;
 function StandaloneTeX(const Body:string):string;
-var S:UnicodeString; C:WideChar; Chinese:Boolean;
 begin
-  S:=UTF8Decode(Body); Chinese:=False; for C in S do if (Ord(C)>=$2E80) and (Ord(C)<=$9FFF) then begin Chinese:=True; Break; end;
   Result:='\documentclass[12pt]{article}'+#10;
-  if Chinese then Result:='% !TeX program = xelatex'+#10+Result+'\usepackage{ctex}'+#10;
+  if puChinese in ScanPackageUses(Body) then Result:='% !TeX program = xelatex'+#10+Result+'\usepackage{ctex}'+#10;
   Result:=Result+'\usepackage[margin=1in]{geometry}'+#10+'\usepackage{amsmath,amssymb,graphicx,hyperref}'+#10+
     '\begin{document}'+#10+Body+#10+'\end{document}'+#10;
 end;
 function WordToTeX(const FileName:string; out Report:string):string;
 var Doc:TXMLDocument; Body:TDOMNode; Skipped:Integer;
-  function Convert(Node:TDOMNode):string;
-  var Child,Props,Style:TDOMNode; Name,Value,Command:string;
+  function Enabled(Props:TDOMNode; const Key:string):Boolean;
+  var Flag:TDOMNode; Value:string;
+  begin
+    Flag:=XMLChild(Props,Key); if Flag=nil then Exit(False);
+    Value:=LowerCase(XMLAttr(Flag,'val'));
+    Result:=(Value<>'0') and (Value<>'false') and (Value<>'off') and (Value<>'none');
+  end;
+  function Convert(Node:TDOMNode; InCell:Boolean=False):string; forward;
+  function ConvertTable(Table:TDOMNode):string;
+  var Row,Cell,Prop:TDOMNode; Count,Cols,Span:Integer; Text:string; Rows:TAnsiStringBuilder;
+  begin
+    Result:=''; Cols:=0; Prop:=XMLChild(Table,'tblGrid');
+    if Prop<>nil then Prop:=Prop.FirstChild;
+    while Prop<>nil do begin if XMLName(Prop)='gridCol' then Inc(Cols); Prop:=Prop.NextSibling; end;
+    Rows:=TAnsiStringBuilder.Create;
+    try
+      Row:=Table.FirstChild;
+      while Row<>nil do begin
+        if XMLName(Row)='tr' then begin
+          Cell:=Row.FirstChild; Count:=0;
+          while Cell<>nil do begin
+            if XMLName(Cell)='tc' then begin
+              if Count>0 then Rows.Append(' & ');
+              Prop:=XMLChild(XMLChild(Cell,'tcPr'),'gridSpan');
+              Span:=Max(1,StrToIntDef(XMLAttr(Prop,'val'),1));
+              if Span>1024-Count then raise Exception.Create('Word table exceeds 1,024 columns');
+              Inc(Count,Span);
+              Text:=Trim(Convert(Cell,True));
+              if Pos(#10,Text)>0 then
+                Text:='\shortstack[l]{'+StringReplace(Text,#10,'\\{}',[rfReplaceAll])+'}';
+              if Span>1 then Text:='\multicolumn{'+IntToStr(Span)+'}{l}{'+Text+'}';
+              Rows.Append(Text);
+            end;
+            Cell:=Cell.NextSibling;
+          end;
+          if Count>0 then Rows.Append(' \\'+#10);
+          Cols:=Max(Count,Cols);
+        end;
+        Row:=Row.NextSibling;
+      end;
+      if Rows.Length>0 then Result:='\begin{tabular}{'+StringOfChar('l',Cols)+'}'+#10+
+        Rows.ToString+'\end{tabular}'+#10+#10;
+    finally Rows.Free; end;
+  end;
+  function Convert(Node:TDOMNode; InCell:Boolean):string;
+  var Child,Props:TDOMNode; Name,Value,Command:string;
+    procedure Style(const Flag,Format:string);
+    begin
+      if not Enabled(Props,Flag) or (Result='') then Exit;
+      if InCell then Result:=StringReplace(Result,#10,'}'+#10+Format+'{',[rfReplaceAll]);
+      Result:=Format+'{'+Result+'}';
+    end;
   begin
     Result:=''; Name:=XMLName(Node);
-    if Name='t' then Exit(EscapeTeXText(XMLContent(Node)));
-    if (Name='drawing') or (Name='pict') then begin Inc(Skipped); Exit; end;
-    if Name='br' then Exit('\\'+#10);
-    if Name='tab' then Exit('\quad ');
-    Child:=Node.FirstChild; while Child<>nil do begin Result:=Result+Convert(Child); Child:=Child.NextSibling; end;
+    case Name of
+      't':Exit(EscapeTeXText(XMLContent(Node)));
+      'drawing','pict':begin Inc(Skipped); Exit; end;
+      'tab':Exit('\quad ');
+      'br','cr':if InCell then Exit(#10)
+                else if XMLAttr(Node,'type')='page' then Exit('\newpage{}'+#10)
+                else Exit('\leavevmode\newline{}'+#10);
+      'noBreakHyphen':Exit('\mbox{-}');
+      'softHyphen':Exit('\-');
+      'pPr','rPr','tcPr','del','moveFrom':Exit;
+      'tbl':Exit(ConvertTable(Node));
+    end;
+    Child:=Node.FirstChild;
+    while Child<>nil do begin
+      if Child.NodeType=ELEMENT_NODE then Result:=Result+Convert(Child,InCell);
+      Child:=Child.NextSibling;
+    end;
     if Name='r' then begin
       Props:=XMLChild(Node,'rPr');
-      Style:=XMLChild(Props,'b'); if (Style<>nil) and (XMLAttr(Style,'val')<>'0') then Result:='\textbf{'+Result+'}';
-      Style:=XMLChild(Props,'i'); if (Style<>nil) and (XMLAttr(Style,'val')<>'0') then Result:='\textit{'+Result+'}';
+      if Props<>nil then begin Style('b','\textbf'); Style('i','\textit'); Style('u','\underline'); end;
     end else if Name='p' then begin
-      Props:=XMLChild(Node,'pPr'); Style:=XMLChild(Props,'pStyle'); Value:=LowerCase(XMLAttr(Style,'val')); Command:='';
-      if Value='heading1' then Command:='section' else if Value='heading2' then Command:='subsection' else if Value='heading3' then Command:='subsubsection';
-      if Command<>'' then Result:='\'+Command+'{'+Trim(Result)+'}'; Result:=Result+#10+#10;
-    end else if Name='tc' then Result:=Trim(Result)+' & '
-    else if Name='tr' then begin Result:=TrimRight(Result); if Copy(Result,Length(Result)-1,2)=' &' then Delete(Result,Length(Result)-1,2); Result:=Result+' \\'+#10; end
-    else if Name='tbl' then begin
-      Props:=XMLChild(Node,'tblGrid'); Child:=nil; if Props<>nil then Child:=Props.FirstChild; Value:='';
-      while Child<>nil do begin if XMLName(Child)='gridCol' then Value:=Value+'l'; Child:=Child.NextSibling; end;
-      if Value='' then Value:='l'; Result:='\begin{tabular}{'+Value+'}'+#10+Result+'\end{tabular}'+#10+#10;
+      if InCell then Exit(Result+#10);
+      Props:=XMLChild(Node,'pPr');
+      Value:=LowerCase(XMLAttr(XMLChild(Props,'pStyle'),'val'));
+      case Value of
+        'heading1','heading 1':Command:='section';
+        'heading2','heading 2':Command:='subsection';
+        'heading3','heading 3':Command:='subsubsection';
+        else Command:='';
+      end;
+      if Command<>'' then Result:='\'+Command+'{'+Trim(Result)+'}';
+      Result:=Result+#10+#10;
     end;
   end;
 begin
-  Skipped:=0; Report:='Imported text, headings, bold/italic runs and tables. Use Pandoc for richer conversion.';
+  Skipped:=0; Report:='Imported text, headings, font styles and tables.';
   Doc:=ParseXMLText(ArchiveText(FileName,'word/document.xml'));
   try Body:=XMLChild(Doc.DocumentElement,'body'); if Body=nil then raise Exception.Create('No Word document body');
     Result:=StandaloneTeX(Convert(Body));
-    if Skipped>0 then Report:=Report+' '+IntToStr(Skipped)+' drawings were omitted; install Pandoc to extract media.';
+    if Skipped>0 then Report:=Report+' Drawings omitted: '+IntToStr(Skipped)+'. Use Pandoc to extract media.';
   finally Doc.Free; end;
 end;
 end.

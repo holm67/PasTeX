@@ -38,7 +38,16 @@ type
     procedure Bind(Root:TMathNode; const ASource:string);
     function AnchorIndex(Offset:Integer; const CurrentSource:string; Container:Boolean=False; Empty:Boolean=False):Integer;
   end;
+procedure AtomicTextStops(var Stops:TCharStops; Count,Width:Integer);
 implementation
+uses TeXMacros;
+procedure AtomicTextStops(var Stops:TCharStops; Count,Width:Integer);
+var I:Integer;
+begin
+  if Count<=0 then begin Stops:=nil; Exit; end;
+  SetLength(Stops,Count+1); Stops[0]:=0;
+  for I:=1 to Count do Stops[I]:=Width;
+end;
 function Number(E:TDOMElement; const Name:string):Double;
 var F:TFormatSettings;
 begin F:=DefaultFormatSettings; F.DecimalSeparator:='.'; Result:=StrToFloatDef(string(E.GetAttribute(UTF8Decode(Name))),0,F); end;
@@ -177,12 +186,16 @@ begin
 end;
 procedure TTeXLayout.Bind(Root:TMathNode; const ASource:string);
 var Fields:TList; I,J,K,P,Start,NextByte,N,First,Leading,Trailing,Gap,Leftmost:Integer; Node:TMathNode;
-    Wanted:string; A:TTeXAnchor; Found:Boolean;
+    Wanted,Logo:string; A:TTeXAnchor; Found:Boolean;
   function MatchGlyph(const Glyph:string):Boolean; inline;
+  const ReversedE:string='Ǝ';
   begin
     Result:=(Glyph<>'') and (NextByte+Length(Glyph)-1<=Length(Wanted)) and
       CompareMem(@Wanted[NextByte],@Glyph[1],Length(Glyph));
-    if Result then Inc(NextByte,Length(Glyph));
+    if Result then Inc(NextByte,Length(Glyph))
+    else if (Logo<>'') and (Glyph=ReversedE) and (NextByte=2) and (Copy(Wanted,1,2)='XE') then begin
+      Inc(NextByte); Result:=True;
+    end;
   end;
 begin
   Anchors:=nil; Source:=ASource; P:=0; Fields:=TList.Create;
@@ -193,11 +206,19 @@ begin
       Node:=TMathNode(Fields[I]);
       if IsLabelField(Node) then Continue;
       if Node.Kind in [mkText,mkCommand] then Continue;
-      Wanted:=Trim(Normal(Node.Text));
-      if Node.Kind=mkTextCommand then
-      begin
-        if Pos('\LaTeX',Wanted)=1 then Wanted:='LaTeX'
-        else if Pos('\TeX',Wanted)=1 then Wanted:='TeX';
+      Wanted:=Trim(Normal(Node.Text)); Logo:='';
+      if Node.Kind=mkTextCommand then Logo:=TeXLogoName(Wanted);
+      if Logo<>'' then begin
+        case Logo of
+          'LaTeXe':Wanted:='LATEX2ε';
+          'AmS':Wanted:='AMS';
+          'AmSTeX','AmSLaTeX':Wanted:='AMS-'+Copy(Logo,4,MaxInt);
+          'Xe','XeTeX','XeLaTeX':Wanted:='XE'+Copy(Logo,3,MaxInt);
+          'BibTeX':Wanted:='BIBTEX';
+          else Wanted:=Logo;
+        end;
+        Wanted:=StringReplace(Wanted,'LaTeX','LATEX',[]);
+        Wanted:=StringReplace(Wanted,'TeX','TEX',[]);
       end;
       if Wanted='' then Continue;
       Start:=P; Found:=False;
@@ -228,6 +249,10 @@ begin
         A.Bounds:=FGlyphs[K].Bounds; A.InkRight:=0; A.Baseline:=(A.Bounds.Bottom-A.Bounds.Top)*4 div 5; A.FirstChar:=First+Leading; A.CharCount:=0; A.Stops:=nil; SetLength(A.Stops,1); A.Stops[0]:=0; A.Text:='';
         while K<J do
         begin
+          { A logo can span several fonts and baselines within one source field. }
+          if Logo<>'' then begin
+            A.Bounds.Union(FGlyphs[K].Bounds); Inc(K); Continue;
+          end;
           if Abs(FGlyphs[K].Bounds.Top-A.Bounds.Top)>3 then Break;
           if (A.Text<>'') and ((FGlyphs[K].FontName<>A.FontName) or (FGlyphs[K].FontHeight<>A.FontHeight) or
              (FGlyphs[K].Style<>A.Style) or (FGlyphs[K].Color<>A.Color)) then Break;
@@ -240,6 +265,11 @@ begin
             A.Stops[A.CharCount]:=FGlyphs[K].Bounds.Right-A.Bounds.Left;
           end;
           Inc(K);
+        end;
+        if Logo<>'' then begin
+          A.Text:=Wanted; A.CharCount:=UTF8Length(Node.Text);
+          A.Baseline:=FGlyphs[Start].Bounds.Top-A.Bounds.Top+FGlyphs[Start].Bounds.Height*4 div 5;
+          AtomicTextStops(A.Stops,A.CharCount,A.Bounds.Width);
         end;
         A.InkRight:=A.Bounds.Right;
         N:=Length(Anchors); SetLength(Anchors,N+1); Anchors[N]:=A;

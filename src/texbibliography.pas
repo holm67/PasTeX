@@ -16,14 +16,21 @@ type
     Starred:Boolean;
     OptionalCount:Integer;
   end;
+  TReferenceFlag=(rfSingle,rfList,rfRange,rfPage,rfNumberOnly,rfNameOnly,rfCapital,rfLower,rfPlural);
+  TReferenceFlags=set of TReferenceFlag;
+function ReferenceFlags(const Command:string):TReferenceFlags;
+function ReadReferenceKeys(const Source,Command:string; var P:Integer):string;
+function ReadLabelKey(const Source:string; var P:Integer; Closed:PBoolean=nil; LabelType:PAnsiString=nil):string;
 function IsCitationCommand(const Command:string):Boolean;
 function IsLabelReference(const Command:string):Boolean;
 function IsPageReference(const Command:string):Boolean;
+function HasLabelReferences(const Source:string; PagesOnly:Boolean=False):Boolean;
 function HasPageReferences(const Source:string):Boolean;
 function ReferenceTitle(const Source:string):string;
 function ReadCitation(const Source:string; out Citation:TCitationSource):Boolean;
 function CitationSource(const Citation:TCitationSource):string;
 function NextBibEntry(const Source:string; var P:Integer; out Kind,Key,Body:string):Boolean;
+function ReadBibItem(const Source:string; var P:Integer; out LabelText:string; Counter:PInteger=nil):string;
 function BibSettings(const Options:string):TBibSettings;
 function NextBibDirective(const Source:string; var P:Integer; out Item:TBibDirective):Boolean;
 procedure AddBibFiles(const Resource:TBibDirective; Files:TStrings);
@@ -31,6 +38,15 @@ function ReadBibResources(const Source,Command,Directory:string; var P:Integer; 
 procedure BibliographyKeys(const Source,Directory:string; Dest:TStrings);
 implementation
 uses SysUtils, TeXMacros;
+function ReadBibItem(const Source:string; var P:Integer; out LabelText:string; Counter:PInteger):string;
+begin
+  SkipTeXSpace(Source,P);
+  { Only an unlabelled \bibitem steps the list counter. }
+  if Copy(Source,P,1)='[' then LabelText:=ReadTeXGroup(Source,P,'[',']')
+  else if Counter<>nil then begin Inc(Counter^); LabelText:=IntToStr(Counter^); end
+  else LabelText:='';
+  Result:=Trim(ReadTeXGroup(Source,P,'{','}'));
+end;
 function IsCitationCommand(const Command:string):Boolean;
 begin
   Result:=(Command='cite') or (Command='citep') or (Command='citet') or
@@ -40,23 +56,60 @@ begin
     (Command='citeauthor') or (Command='citeyear') or (Command='citeyearpar') or
     (Command='citenum');
 end;
-function IsLabelReference(const Command:string):Boolean;
+function ReferenceFlags(const Command:string):TReferenceFlags;
 begin
-  Result:=(Command='ref') or (Command='eqref') or (Command='autoref') or
-    IsPageReference(Command) or (Command='nameref') or (Command='vref') or (Command='cref') or (Command='Cref') or
-    (Command='crefrange') or (Command='Crefrange') or
-    (Command='labelcref') or (Command='namecref') or (Command='nameCref') or (Command='lcnamecref');
-end;
-function IsPageReference(const Command:string):Boolean;
-begin Result:=(Command='pageref') or (Command='cpageref') or (Command='Cpageref'); end;
-function HasPageReferences(const Source:string):Boolean;
-var P:Integer; Command:string;
-begin
-  Result:=False; if Pos('pageref',Source)=0 then Exit; P:=1;
-  while NextTeXCommand(Source,P,Command) do begin
-    if IsPageReference(Command) then Exit(True);
+  case Command of
+    'ref','vref','eqref','autoref','nameref':Result:=[rfSingle];
+    'pageref':Result:=[rfSingle,rfPage];
+    'cref':Result:=[rfList];
+    'Cref':Result:=[rfList,rfCapital];
+    'crefrange':Result:=[rfRange];
+    'Crefrange':Result:=[rfRange,rfCapital];
+    'labelcref':Result:=[rfList,rfNumberOnly];
+    'cpageref':Result:=[rfList,rfPage];
+    'Cpageref':Result:=[rfList,rfCapital,rfPage];
+    'cpagerefrange':Result:=[rfRange,rfPage];
+    'Cpagerefrange':Result:=[rfRange,rfCapital,rfPage];
+    'labelcpageref':Result:=[rfList,rfNumberOnly,rfPage];
+    'namecref':Result:=[rfNameOnly];
+    'nameCref':Result:=[rfNameOnly,rfCapital];
+    'lcnamecref':Result:=[rfNameOnly,rfLower];
+    'namecrefs':Result:=[rfNameOnly,rfPlural];
+    'nameCrefs':Result:=[rfNameOnly,rfPlural,rfCapital];
+    'lcnamecrefs':Result:=[rfNameOnly,rfPlural,rfLower];
+    else Result:=[];
   end;
 end;
+function IsLabelReference(const Command:string):Boolean;
+begin Result:=ReferenceFlags(Command)<>[]; end;
+function IsPageReference(const Command:string):Boolean;
+begin Result:=rfPage in ReferenceFlags(Command); end;
+function ReadReferenceKeys(const Source,Command:string; var P:Integer):string;
+begin
+  if (P<=Length(Source)) and (Source[P]='*') then Inc(P);
+  Result:=ReadTeXGroup(Source,P,'{','}');
+  if rfRange in ReferenceFlags(Command) then Result:=Result+','+ReadTeXGroup(Source,P,'{','}');
+end;
+function ReadLabelKey(const Source:string; var P:Integer; Closed:PBoolean; LabelType:PAnsiString):string;
+var Kind:string;
+begin
+  Kind:=ReadTeXGroup(Source,P,'[',']');
+  if LabelType<>nil then LabelType^:=Trim(Kind);
+  Result:=ReadTeXGroup(Source,P,'{','}',False,Closed);
+end;
+function HasLabelReferences(const Source:string; PagesOnly:Boolean):Boolean;
+var P:Integer; Command:string;
+begin
+  Result:=False;
+  if PagesOnly then begin if Pos('pageref',Source)=0 then Exit; end
+  else if Pos('ref',Source)=0 then Exit;
+  P:=1;
+  while NextTeXCommand(Source,P,Command) do
+    if PagesOnly then begin if IsPageReference(Command) then Exit(True); end
+    else if IsLabelReference(Command) then Exit(True);
+end;
+function HasPageReferences(const Source:string):Boolean;
+begin Result:=HasLabelReferences(Source,True); end;
 function ReferenceTitle(const Source:string):string;
 var P,A,Q:Integer; Command:string;
 begin
@@ -67,7 +120,8 @@ begin
     Q:=P; if SkipTeXLiteral(Result,Q) then begin P:=Q; Continue; end;
     A:=P; Command:=ReadTeXCommand(Result,P);
     if (Command='label') or (Command='index') then begin
-      ReadTeXGroup(Result,P,'{','}'); Delete(Result,A,P-A); P:=A;
+      if Command='label' then ReadLabelKey(Result,P) else ReadTeXGroup(Result,P,'{','}');
+      Delete(Result,A,P-A); P:=A;
     end;
   end;
 end;
@@ -100,7 +154,7 @@ var A,Depth:Integer; Closing:Char; Quoted:Boolean;
 begin
   Result:=False; Key:='';
   while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if Source[P]<>'@' then begin Inc(P); Continue; end;
     Inc(P); A:=P; while (P<=Length(Source)) and (Source[P] in ['a'..'z','A'..'Z']) do Inc(P);
     Kind:=LowerCase(Copy(Source,A,P-A)); SkipTeXSpace(Source,P);
@@ -215,9 +269,8 @@ begin
     {$IFDEF UNIX}Files.CaseSensitive:=True;{$ENDIF}
     P:=1;
     while NextTeXCommand(Source,P,Cmd) do begin
-      if Cmd='bibitem' then begin
-        ReadTeXGroup(Source,P,'[',']'); AddKey(Trim(ReadTeXGroup(Source,P,'{','}')));
-      end else ReadBibResources(Source,Cmd,Directory,P,Files);
+      if Cmd='bibitem' then AddKey(ReadBibItem(Source,P,Body))
+      else ReadBibResources(Source,Cmd,Directory,P,Files);
     end;
     for Path in Files do if FileExists(Path) then begin
       try Text.LoadFromFile(Path); except on E:EFOpenError do Continue; on E:EReadError do Continue; end;

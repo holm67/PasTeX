@@ -4,7 +4,7 @@ unit DiagramPreview;
 interface
 uses Classes, SysUtils, Graphics, VectorPreview;
 type TDiagramBackend=(dbCachedTeX,dbNative);
-function DiagramPreviewEnabled:Boolean;
+function DiagramPreviewEnabled(const Source:string=''):Boolean;
 procedure SetDiagramPreviewEnabled(Value:Boolean);
 function SelectedDiagramBackend:TDiagramBackend;
 procedure SetDiagramBackend(Value:TDiagramBackend);
@@ -30,7 +30,7 @@ type TDiagramEntry=class
   Ready,Cancelled,Native:Boolean;
   destructor Destroy; override;
 end;
-var Entries:TObjectList; Worker:TRenderThread; Current:TDiagramEntry;
+var NativeDepth:Integer; Entries:TObjectList; Worker:TRenderThread; Current:TDiagramEntry;
     Enabled:Boolean; Backend:TDiagramBackend; Revision:QWord; CheckedEngine:string; CompilerPresent:Boolean;
 destructor TDiagramEntry.Destroy;
 begin Inputs.Free; Picture.Free; inherited Destroy; end;
@@ -57,8 +57,8 @@ begin
     end;
   finally Lines.Free; end;
 end;
-function DiagramPreviewEnabled:Boolean;
-begin Result:=Enabled; end;
+function DiagramPreviewEnabled(const Source:string):Boolean;
+begin Result:=Enabled or IsLaTeXPicture(Source); end;
 function DiagramPreviewRevision:QWord;
 begin Result:=Revision; end;
 function SelectedDiagramBackend:TDiagramBackend;
@@ -73,7 +73,7 @@ begin
   if not Value then ClearDiagramPreviews;
 end;
 function IsDiagramSource(const Source:string):Boolean;
-begin Result:=DiagramPackage(Source)<>''; end;
+begin Result:=(DiagramPackage(Source)<>'') or IsLaTeXPicture(Source); end;
 function DiagramPackage(const Source:string):string;
 var P:Integer; Command,Name:string;
 begin
@@ -98,7 +98,7 @@ var P,A,Q:Integer; Command:string;
 begin
   Result:=Preamble; P:=1;
   while P<=Length(Result) do begin
-    if Result[P]='%' then begin while (P<=Length(Result)) and (Result[P]<>#10) do Inc(P); Continue; end;
+    if Result[P]='%' then begin P:=TeXLineEnd(Result,P); Continue; end;
     Q:=P; if ReadTeXDefinition(Result,Q) then begin P:=Q; Continue; end;
     if Result[P]<>'\' then begin Inc(P); Continue; end;
     A:=P; Command:=ReadTeXCommand(Result,P);
@@ -112,7 +112,7 @@ begin
   if DiagramPackage(Source)='xy' then Header:=Header+'\RequirePackage{xy}\xyoption{all}'+LineEnding
   else if DiagramPackage(Source)='tikz-cd' then Header:=Header+'\RequirePackage{tikz-cd}'+LineEnding
   else if DiagramPackage(Source)='circuitikz' then Header:=Header+'\RequirePackage{circuitikz}'+LineEnding
-  else Header:=Header+'\RequirePackage{tikz}'+LineEnding;
+  else if not IsLaTeXPicture(Source) then Header:=Header+'\RequirePackage{tikz}'+LineEnding;
   if DiagramNeedsPlots(Source) then Header:=Header+'\RequirePackage{pgfplots}'+LineEnding;
   Result:=FormulaDocument(Header,Source,'',False,False,True);
 end;
@@ -143,8 +143,9 @@ function RequestDiagramPreview(const Preamble,Source,Directory,Engine,Site:strin
 var I:Integer; E,Found,Previous:TDiagramEntry; Name:string; UseNative:Boolean;
 begin
   Result:=False; Pending:=False; PDF:=nil;
-  if not Enabled or not IsDiagramSource(Source) or (Length(Source)>256*1024) or (Length(Preamble)>256*1024) then Exit;
-  UseNative:=Backend=dbNative;
+  if NativeDepth>=3 then Exit;
+  if not DiagramPreviewEnabled(Source) or not IsDiagramSource(Source) or (Length(Source)>DiagramSourceLimit) or (Length(Preamble)>DiagramSourceLimit) then Exit;
+  UseNative:=(Backend=dbNative) or IsLaTeXPicture(Source);
   if not UseNative then begin
     if Engine+#0+Directory<>CheckedEngine then begin
       CheckedEngine:=Engine+#0+Directory;
@@ -170,16 +171,21 @@ begin
     Found:=TDiagramEntry.Create; Found.Source:=Source; Found.Preamble:=Preamble;
     Found.Directory:=Directory; Found.Engine:=Engine; Found.Site:=Site; Found.Requested:=GetTickCount64;
     Found.Native:=UseNative;
-    Entries.Add(Found);
-    if UseNative then begin
-      Found.Inputs:=TStringList.Create; Found.Inputs.NameValueSeparator:=#1; Found.Inputs.CaseSensitive:=True;
-      Found.PDF:=NativeDiagram(Preamble,Source,Directory,Found.Bytes,Engine,nil,Found.Inputs); Found.Ready:=True;
-      for I:=0 to Found.Inputs.Count-1 do begin Name:=Found.Inputs[I]; Found.Inputs[I]:=Name+#1+PreviewFileStamp(Name,True); end;
-      { Native scenes retain coordinates, never a full-size raster per zoom. }
-    end;
+    { Labels can themselves request diagrams. Cache only fully built native scenes. }
+    try
+      if UseNative then begin
+        Found.Inputs:=TStringList.Create; Found.Inputs.NameValueSeparator:=#1; Found.Inputs.CaseSensitive:=True;
+        Inc(NativeDepth);
+        try Found.PDF:=NativeDiagram(Preamble,Source,Directory,Found.Bytes,Engine,nil,Found.Inputs);
+        finally Dec(NativeDepth); end;
+        Found.Ready:=True;
+        for I:=0 to Found.Inputs.Count-1 do begin Name:=Found.Inputs[I]; Found.Inputs[I]:=Name+#1+PreviewFileStamp(Name,True); end;
+      end;
+      Entries.Add(Found);
+    except Found.Free; raise; end;
   end;
   Found.Used:=GetTickCount64; Pending:=not Found.Ready;
-  if UseNative and (Found.PDF=nil) then Previous:=nil;
+  if UseNative then Previous:=nil;
   E:=Found; if (E.PDF=nil) and (E.Picture=nil) and (Previous<>nil) then E:=Previous;
   PDF:=E.PDF;
   if (E.Picture<>nil) and (Picture<>nil) then Picture.Assign(E.Picture);

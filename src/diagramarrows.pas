@@ -132,13 +132,14 @@ var Name,Code:string; Options:TDiagramOptions; Item:TDiagramOption;
     Result[K].Points[N].X:=X; Result[K].Points[N].Y:=Y;
   end;
   procedure Curve(X1,Y1,X2,Y2,X3,Y3:Double);
-  var A:TArrowPoint; K:Integer; S,R:Double;
+  var A:TArrowPoint; I,K,N:Integer; S,R:Double;
   begin
-    A:=Result[High(Result)].Points[High(Result[High(Result)].Points)];
+    I:=High(Result); N:=High(Result[I].Points); A:=Result[I].Points[N];
+    SetLength(Result[I].Points,N+17);
     for K:=1 to 16 do begin
       S:=K/16; R:=1-S;
-      Point(R*R*R*A.X+3*R*R*S*X1+3*R*S*S*X2+S*S*S*X3,
-        R*R*R*A.Y+3*R*R*S*Y1+3*R*S*S*Y2+S*S*S*Y3);
+      Result[I].Points[N+K].X:=R*R*R*A.X+3*R*R*S*X1+3*R*S*S*X2+S*S*S*X3;
+      Result[I].Points[N+K].Y:=R*R*R*A.Y+3*R*R*S*Y1+3*R*S*S*Y2+S*S*S*Y3;
     end;
   end;
   procedure InsetPolygon;
@@ -223,14 +224,33 @@ var Name,Code:string; Options:TDiagramOptions; Item:TDiagramOption;
 begin
   Result:=nil; Code:=Ungroup(Kind); if (Code='') or (Code='none') then Exit;
   Format:=DefaultFormatSettings; Format.DecimalSeparator:='.';
-  if Compound(Result) then Exit;
+  if (Code<>'to') and (Code<>'Latex') and (Code<>'Stealth') and
+     (Code<>'latex') and (Code<>'stealth') and Compound(Result) then Exit;
   P:=Pos('[',Code); Name:=Code; Options:=nil;
   if P>0 then begin Name:=Trim(Copy(Code,1,P-1)); Options:=DiagramOptions(Copy(Code,P+1,Length(Code)-P-1)); end;
   Harpoon:=False; Swap:=False; Reversed:=False; Open:=False; Scale:=1; ScaleLength:=1; ScaleWidth:=1; Rays:=4; Arc:=180; Inset:=-1;
   PenWidth:=Weight; Separation:=0; Slant:=0; Cap:=0; Join:=0; StrokeColor:=''; FillColor:=''; WidthRatio:=2.096774; InsetRatio:=0;
   case Name of
     'LaTeX':Name:='Latex'; 'To','Computer Modern Rightarrow':Name:='cm to';
-    'Classical TikZ Rightarrow':Name:='to'; 'Rectangle':Name:='Rectangle';
+    'Classical TikZ Rightarrow':Name:='to';
+  end;
+  { The legacy PGF tips are measured from the end of the shaft. Translate
+    them so that the tip ends at the target, as for arrows.meta. }
+  if (Options=nil) and ((Name='to') or (Name='stealth') or (Name='latex')) then begin
+    U:=0.28*PixelsPerPoint+0.3*Weight; PenWidth:=0;
+    if Name='to' then begin
+      Shift:=0.75*U+0.4*Weight; PenWidth:=0.8*Weight; Cap:=1; Join:=1;
+      Path; Point(-3*U-Shift,4*U);
+      Curve(-2.75*U-Shift,2.5*U,-Shift,0.25*U,0.75*U-Shift,0);
+      Curve(-Shift,-0.25*U,-2.75*U-Shift,-2.5*U,-3*U-Shift,-4*U);
+    end else if Name='stealth' then begin
+      Shift:=5*U; Path(True); Point(0,0); Point(-8*U,4*U); Point(-Shift,0); Point(-8*U,-4*U);
+    end else begin
+      Shift:=9*U; Path(True); Point(0,0);
+      Curve(-2.6667*U,0.5*U,-7*U,2*U,-10*U,3.75*U);
+      Point(-10*U,-3.75*U); Curve(-7*U,-2*U,-2.6667*U,-0.5*U,0,0);
+    end;
+    Result[0].ShaftInset:=Shift; Exit;
   end;
   { Computer Modern tip dimensions and curves follow PGF arrows.meta. }
   L:=1.6*PixelsPerPoint+2.2*Weight; W:=2.096774*L;

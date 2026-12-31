@@ -4,6 +4,7 @@ unit TeXStyles;
 interface
 uses Classes, SysUtils, TeXMacros, TeXSectioning, MathSpacing, TeXTextStyle, TeXDimensions;
 type
+  TTheoremSpacing=(thmList,thmPackage,thmClass);
   THeadingFormat=record
     Shape,Format,LabelCode,Separator,BeforeCode,AfterCode:string;
     NameBefore,NameAfter,NumberCode:string;
@@ -38,6 +39,7 @@ type
     FBaseText:TTeXTextStyle;
     FNumberDepth:Integer;
     FHasChapters,FIndentFirst:Boolean;
+    FTheoremSpacing:TTheoremSpacing;
     FExpansionBudget,FTextDepth:Integer;
     procedure ReleaseRegistry;
     procedure OwnRegistry;
@@ -63,7 +65,9 @@ type
     function Text(const Code,Counter,Number:string):string;
     function Caption(const Kind,Number:string):string;
     function Name(const Command,Default:string):string;
+    function BibliographyTitle:string;
     property HasChapters:Boolean read FHasChapters;
+    property TheoremSpacing:TTheoremSpacing read FTheoremSpacing;
     property NumberDepth:Integer read FNumberDepth;
   end;
 function TeXStyleDimension(const Value:string; Em:Double):Double;
@@ -164,13 +168,9 @@ begin
   end;
 end;
 procedure TTeXStyles.CTeXDefaults(const Options,DocumentClass,Directory:string);
-var Source,Scheme,Base,Target,Key,Value:string; P:Integer; HeadingEnabled:Boolean;
+var Source,Scheme,Base,Target:string; P:Integer; HeadingEnabled:Boolean;
 begin
-  HeadingEnabled:=Pos('ctex',DocumentClass)=1; P:=1;
-  while P<=Length(Options) do begin
-    SplitTeXOption(NextTeXListItem(Options,P),Key,Value);
-    if Key='heading' then HeadingEnabled:=Value<>'false';
-  end;
+  HeadingEnabled:=CTeXHeadings(Options,Pos('ctex',DocumentClass)=1);
   Scheme:='plain'; if CTeXChineseScheme(Options) then Scheme:='chinese';
   if Scheme='chinese' then begin
     if not HeadingEnabled and (DocumentClass<>'ctexbeamer') then FIndentFirst:=True;
@@ -210,7 +210,7 @@ var P,Q,I,Number:Integer; Cmd,Target,Value,Option,Shape,Path,Imported,Base,Numbe
 begin
   if Depth>12 then Exit; P:=1;
   while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if Source[P]<>'\' then begin Inc(P); Continue; end;
     Q:=P;
     if ReadTeXDefinition(Source,Q) then begin
@@ -288,8 +288,12 @@ begin
     while Items<=Length(Value) do begin
       Base:=NextTeXListItem(Value,Items);
       if Base='indentfirst' then FIndentFirst:=True;
-      if ((Cmd='documentclass') or (Cmd='LoadClass')) and
-        ((Base='book') or (Base='report') or (Base='ctexbook') or (Base='ctexrep')) then FHasChapters:=True;
+      if IsPackageCommand(Cmd) and (Base='amsthm') and (FTheoremSpacing=thmList) then FTheoremSpacing:=thmPackage;
+      if (Cmd='documentclass') or (Cmd='LoadClass') then
+        case Base of
+          'amsart','amsbook','amsproc':FTheoremSpacing:=thmClass;
+          'book','report','ctexbook','ctexrep':FHasChapters:=True;
+        end;
       Path:=Trim(Base); if (Path='') or (Pos('\',Path)>0) then Continue;
       if ExtractFileExt(Path)='' then
         if (Cmd='documentclass') or (Cmd='LoadClass') then Path:=Path+'.cls'
@@ -340,7 +344,8 @@ begin
     ReleaseRegistry;
     FRegistry:=Registry.Clone; FRegistryOwner:=TStyleRegistry.Create(FRegistry);
   end;
-  FHasChapters:=FRegistry.Sections.Chapters or (FRegistry.Find('chapter')<>nil); FNumberDepth:=3-Ord(FHasChapters); FIndentFirst:=False;
+  FHasChapters:=FRegistry.Sections.Chapters or (FRegistry.Find('chapter')<>nil); FNumberDepth:=3-Ord(FHasChapters);
+  FIndentFirst:=False; FTheoremSpacing:=thmList;
   for I:=0 to High(FHeadings) do begin
     H:=Default(THeadingFormat); H.Shape:='hang'; H.Format:='\normalfont\bfseries'; H.LabelCode:='\the'+SectionNames[I]; H.NumberCode:=H.LabelCode; H.Separator:='1em';
     H.IndentAfter:=(I=0) and FHasChapters;
@@ -422,7 +427,7 @@ begin
   FHeadings:=Other.FHeadings; FStarred:=Other.FStarred; FNames.Assign(Other.FNames);
   FNumberFormats:=Other.FNumberFormats; FNumberRevision:=Other.FNumberRevision;
   FDirectory:=Other.FDirectory; FBaseText:=Other.FBaseText; FReadBytes:=Other.FReadBytes; FHasChapters:=Other.FHasChapters; FNumberDepth:=Other.FNumberDepth;
-  FIndentFirst:=Other.FIndentFirst;
+  FIndentFirst:=Other.FIndentFirst; FTheoremSpacing:=Other.FTheoremSpacing;
   if CopyImports then FVisited.Assign(Other.FVisited) else FVisited.Clear;
   ReleaseRegistry; FRegistry:=Other.FRegistry; FRegistryOwner:=Other.FRegistryOwner;
   if FRegistryOwner<>nil then FRegistryOwner.Retain;
@@ -457,6 +462,11 @@ begin
   for I:=0 to High(SectionNames) do if Code='\the'+SectionNames[I] then Exit(HeadingNumber(State,SectionNames[I]));
   Result:=Text(ExpandSectionCounters(Code,State,FRegistry),'','');
 end;
+function TTeXStyles.BibliographyTitle:string;
+begin
+  if FHasChapters then Result:=Name('bibname','Bibliography')
+  else Result:=Name('refname','References');
+end;
 function TTeXStyles.Name(const Command,Default:string):string;
 begin
   Result:=FNames.Values[Command]; if Result='' then Exit(Default);
@@ -468,7 +478,7 @@ begin
   Result:=''; if (Depth>16) or (Length(Code)>8192) or (FExpansionBudget<=0) then Exit;
   Dec(FExpansionBudget); P:=1;
   while (P<=Length(Code)) and (Length(Result)<8192) do begin
-    if Code[P]='%' then begin while (P<=Length(Code)) and (Code[P]<>#10) do Inc(P); Continue; end;
+    if Code[P]='%' then begin P:=TeXLineEnd(Code,P); Continue; end;
     if Code[P]<>'\' then begin Result:=Result+Code[P]; Inc(P); Continue; end;
     A:=P; Command:=ReadTeXCommand(Code,P);
     if Command='the'+Counter then begin Result:=Result+Number; SkipTeXSpace(Code,P); Continue; end;

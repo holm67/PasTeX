@@ -24,7 +24,10 @@ type
     procedure Cancel;
   end;
 implementation
-uses SysUtils, StrUtils {$IFDEF UNIX}, BaseUnix{$ENDIF};
+uses SysUtils, StrUtils {$IFDEF UNIX}, BaseUnix{$ENDIF}{$IFDEF LINUX}, DynLibs{$ENDIF};
+{$IFDEF LINUX}
+var CloseFrom:procedure(First:Integer); cdecl;
+{$ENDIF}
 constructor TProcessOutput.Create(Capacity:SizeInt; const Initial:string);
 begin
   inherited Create;
@@ -67,8 +70,16 @@ begin
   {$IFDEF UNIX}OnForkEvent:=@AfterFork;{$ENDIF}
 end;
 procedure TManagedProcess.AfterFork(Sender:TObject);
+{$IFDEF UNIX}var Limit:TRLimit; I:Integer;{$ENDIF}
 begin
-  {$IFDEF UNIX}if fpSetSid<0 then fpExit(127);{$ENDIF}
+  {$IFDEF UNIX}
+  if fpSetSid<0 then fpExit(127);
+  { The standard streams are connected. Inheriting other handles would
+    prolong file locks and keep unrelated jobs' pipes open. }
+  {$IFDEF LINUX}if Assigned(CloseFrom) then begin CloseFrom(3); Exit; end;{$ENDIF}
+  if (fpGetRLimit(RLIMIT_NOFILE,@Limit)=0) and (Limit.rlim_cur<=High(Integer)) then
+    for I:=3 to Integer(Limit.rlim_cur)-1 do fpClose(I);
+  {$ENDIF}
 end;
 function TManagedProcess.Capture(var Log:string; Capacity:SizeInt; TimeoutMS:QWord; CombineErrors:Boolean):SizeInt;
 var Buffer:array[0..8191] of Byte; Received:SizeInt; Started:QWord; Captured:TProcessOutput;
@@ -143,4 +154,8 @@ begin
   {$ENDIF}
   if Running then Terminate(1); WaitOnExit;
 end;
+{$IFDEF LINUX}
+initialization
+  Pointer(CloseFrom):=GetProcedureAddress(NilHandle,'closefrom');
+{$ENDIF}
 end.

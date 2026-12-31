@@ -15,6 +15,7 @@ type
 function ReadCommandDefinition(const Source:string; out Definition:TCommandDefinition):Boolean;
 procedure SetArgumentType(var Arg:TDefinitionArgument; Optional:Boolean; const Value:string);
 function DefinitionParameterCount(const Body:string):Integer;
+function ExtendDefinitionArguments(var Arguments:TDefinitionArguments; Count:Integer; Optional:Boolean=False):Boolean;
 function DefinitionArgumentsSource(const Source:string; const Arguments:TDefinitionArguments):string;
 function DefinitionDeleteArgument(const Source:string; Index:Integer):string;
 function DefinitionMoveArgument(const Source:string; Index,Destination:Integer):string;
@@ -38,7 +39,7 @@ var P:Integer;
 begin
   Result:=0; P:=1;
   while P<=Length(Body) do begin
-    if Body[P]='%' then begin while (P<=Length(Body)) and not (Body[P] in [#10,#13]) do Inc(P); Continue; end;
+    if Body[P]='%' then begin P:=TeXLineEnd(Body,P); Continue; end;
     if Body[P]='\' then begin
       if not SkipTeXLiteral(Body,P) then ReadTeXCommand(Body,P);
       Continue;
@@ -67,7 +68,7 @@ var P,A,I,Arguments,SignatureStart:Integer; Command,Value:string; GlobalDefiniti
 begin
   Result:=False; Definition:=Default(TCommandDefinition); P:=1;
   Command:=ReadTeXDefinitionCommand(Source,P,GlobalDefinition);
-  if not ((Command='def') or (Command='gdef') or (Command='edef') or (Command='xdef') or
+  if not (IsPrimitiveDefinition(Command) or
     (Command='newcommand') or (Command='renewcommand') or (Command='providecommand') or
     (Command='DeclareRobustCommand') or (Command='DeclareMathOperator') or
     IsDocumentCommand(Command)) then Exit;
@@ -78,8 +79,9 @@ begin
   Inc(P); Definition.NameStart:=P-1; A:=P;
   while (P<=Length(Source)) and (Source[P] in ['a'..'z','A'..'Z','@']) do Inc(P);
   if P=A then Exit; Definition.NameEnd:=P-1; Definition.Name:=Copy(Source,A,P-A);
+  if Definition.Name='csname' then Exit;
   if Copy(Source,P,1)='}' then Inc(P); SkipTeXSpace(Source,P);
-  if (Command='def') or (Command='gdef') or (Command='edef') or (Command='xdef') then begin
+  if IsPrimitiveDefinition(Command) then begin
     Delimited:=ReadPrimitiveParameters(Source,P,Arguments);
     Definition.Signature:=Copy(Source,Definition.NameEnd+1,P-Definition.NameEnd-1);
     if Delimited then Value:=StripTeXComments(Definition.Signature);
@@ -120,8 +122,8 @@ begin
     while Length(Definition.Arguments)<Arguments do Add('m','','m');
   end;
   SkipTeXSpace(Source,P); if Copy(Source,P,1)<>'{' then Exit;
-  Definition.BodyStart:=P; Definition.Body:=ReadTeXGroup(Source,P,'{','}'); Definition.BodyEnd:=P-2;
-  Result:=(P<=Length(Source)+1) and (Copy(Source,P-1,1)='}');
+  Definition.BodyStart:=P; Definition.Body:=ReadTeXGroup(Source,P,'{','}',False,@Result);
+  if Result then Definition.BodyEnd:=P-2;
 end;
 function DefinitionArgumentsSource(const Source:string; const Arguments:TDefinitionArguments):string;
 var D:TCommandDefinition; I,Optional:Integer; Head,Spec,Command:string; AllRequired:Boolean;
@@ -154,7 +156,7 @@ begin
   AllRequired:=True; Optional:=-1;
   for I:=0 to High(Arguments) do if Arguments[I].Kind<>'m' then begin AllRequired:=False; if Optional=-1 then Optional:=I else Optional:=-2; end;
   Command:=D.Command;
-  if AllRequired and ((Command='def') or (Command='gdef') or (Command='edef') or (Command='xdef')) then begin
+  if AllRequired and IsPrimitiveDefinition(Command) then begin
     Head:=Copy(Source,1,D.NameEnd);
     if Length(Arguments)>=Length(D.Arguments) then begin
       Head:=Head+D.Signature;
@@ -165,7 +167,7 @@ begin
       Head:=Head+'#'+IntToStr(Length(Arguments))+D.Arguments[High(D.Arguments)].Closing;
     end;
   end else if (Pos('DocumentCommand',Command)=0) and (AllRequired or ((Optional=0) and (Arguments[0].Kind='O'))) and
-      not ((Command='def') or (Command='gdef') or (Command='edef') or (Command='xdef')) then begin
+      not IsPrimitiveDefinition(Command) then begin
     Head:='\'+Command; if D.Starred then Head:=Head+'*'; Head:=Head+'{\'+D.Name+'}';
     if Length(Arguments)>0 then Head:=Head+'['+IntToStr(Length(Arguments))+']';
     if Optional=0 then Head:=Head+'['+Arguments[0].DefaultValue+']';
@@ -173,7 +175,7 @@ begin
     if Pos('DocumentCommand',Command)=0 then begin
       if Command='renewcommand' then Command:='RenewDocumentCommand'
       else if (Command='providecommand') then Command:='ProvideDocumentCommand'
-      else if (Command='def') or (Command='gdef') or (Command='edef') or (Command='xdef') then Command:='DeclareDocumentCommand'
+      else if IsPrimitiveDefinition(Command) then Command:='DeclareDocumentCommand'
       else Command:='NewDocumentCommand';
     end;
     Spec:=''; I:=0;
@@ -214,14 +216,21 @@ begin
   if D.Starred and (D.Command<>'DeclareMathOperator') then Kind:=Kind+'*';
   Result:=DefinitionArgumentsSource('\'+Kind+'{\'+D.Name+'}{'+D.Body+'}',D.Arguments);
 end;
-function DefinitionEnsureArguments(const Source:string; Minimum:Integer):string;
-var D:TCommandDefinition; I,N:Integer;
+function ExtendDefinitionArguments(var Arguments:TDefinitionArguments; Count:Integer; Optional:Boolean):Boolean;
+var First,I:Integer;
 begin
-  Result:=Source; if not ReadCommandDefinition(Source,D) then Exit;
-  N:=Length(D.Arguments); if Minimum<=N then Exit; if Minimum>9 then Minimum:=9;
-  SetLength(D.Arguments,Minimum);
-  for I:=N to Minimum-1 do begin D.Arguments[I].Kind:='m'; D.Arguments[I].Spec:='m'; end;
-  Result:=DefinitionArgumentsSource(Source,D.Arguments);
+  First:=Length(Arguments); if Count>9 then Count:=9;
+  Result:=Count>First;
+  if not Result then Exit;
+  SetLength(Arguments,Count);
+  for I:=First to Count-1 do SetArgumentType(Arguments[I],Optional,'');
+end;
+function DefinitionEnsureArguments(const Source:string; Minimum:Integer):string;
+var D:TCommandDefinition;
+begin
+  Result:=Source;
+  if ReadCommandDefinition(Source,D) and ExtendDefinitionArguments(D.Arguments,Minimum) then
+    Result:=DefinitionArgumentsSource(Source,D.Arguments);
 end;
 function RemapParameters(const Code:string; const Map:array of Integer):string;
 var I,P,N:Integer;
@@ -229,7 +238,7 @@ begin
   Result:=''; P:=1;
   while P<=Length(Code) do begin
     if Code[P]='%' then begin
-      I:=P; while (P<=Length(Code)) and not (Code[P] in [#10,#13]) do Inc(P);
+      I:=P; P:=TeXLineEnd(Code,P);
       Result:=Result+Copy(Code,I,P-I); Continue;
     end;
     if Code[P]='\' then begin

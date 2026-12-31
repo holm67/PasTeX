@@ -8,7 +8,7 @@
 \setlength{\emergencystretch}{1em}
 \title{PasTeX User's Guide}
 \author{PasTeX contributors}
-\date{Version 0.10.0-rc.4 (release candidate)}
+\date{Version 0.10.0-rc.5 (release candidate)}
 \begin{document}
 \maketitle
 \tableofcontents
@@ -67,9 +67,11 @@ Source editor to edit the current paragraph as \LaTeX{}. Selections stay
 synchronized with Full document source across paragraphs.
 
 Press Ctrl+Alt+P for Paged layout. PasTeX uses the paper size and margins
-to reflow text across pages. It supports single-column floats, page numbers,
-marks, and \texttt{fancyhdr} fields and rules. The status bar shows the
+to reflow text across pages and columns. Page numbers, floats, running
+heads and \texttt{fancyhdr} rules follow the document layout. The status bar shows the
 caret's page while the caret is visible and follows the view as you scroll.
+In a long document, you can start editing while the status bar shows
+\emph{Paginating}. The page count appears when the layout settles.
 Press Ctrl+R to check final pagination in the compiled PDF.
 
 Hover over an equation and click the plus sign to show its source. A
@@ -120,23 +122,25 @@ Beamer support is experimental. Use Ctrl+R to verify theme templates, notes,
 zoom hyperlinks and automatic frame breaks in the compiled presentation.
 
 \subsection{Import and exchange documents}
-Use Insert, Spreadsheet data, to read XLSX, ODS, Gnumeric, CSV or TSV. Choose
-a sheet and an optional range such as \texttt{B2:D20}. Inspect the grid, then
-insert a table. Import reads cached spreadsheet values into a LaTeX table.
+Choose Insert, Spreadsheet data and open an XLSX, ODS, Gnumeric, CSV or TSV
+file. Select a worksheet, then drag across cells or type a range such as
+\texttt{B2:D20}. Select all restores the full sheet. Choose Insert table to
+copy the saved cell values into a LaTeX table.
 
 File, Import document, converts Word, ODT, RTF or LyX to a new \texttt{.tex} file.
 Pandoc preserves richer DOCX content and extracts media when installed. The
-built-in DOCX reader imports text, headings, bold/italic runs and simple tables.
+built-in DOCX reader imports headings, styled text and tables with column spans.
 Legacy Word, ODT and RTF require LibreOffice. LyX requires its own executable.
 The original file stays intact. Check converted content before publishing.
 
 \subsection{Tools and shortcuts}
 File, Export project ZIP, packages the source and assets in the document folder.
 
-Settings, Options, \TeX{}, configures each engine's executable and arguments.
-Use \texttt{\{source\}} for the generated source and \texttt{\{output\}} for
-its temporary directory, then Save compile command. Restore defaults resets
-the fields.
+Open \textbf{Settings, Options, \TeX{}} and choose an engine. Enter the
+executable and one argument per line. Use \texttt{\{source\}} for the generated
+file and \texttt{\{output\}} for its temporary directory. You can switch
+engines while editing. \textbf{Apply} saves all changes. \textbf{Restore
+defaults} resets the selected engine.
 
 In \textbf{Tools} choose \textbf{Keyboard shortcuts}. Search by command or
 key, select the command, press the desired keys in the shortcut field, and
@@ -149,11 +153,19 @@ Escape leaves focus mode.
 Insert, Notes, adds a footnote, a separate footnote mark/text pair or a margin
 note. Edit note text and mathematics directly in instant preview. The continuous
 view places editable notes below their paragraph. Compiled pages use \TeX{}'s
-footnote and margin placement. See \texttt{text-formatting.tex}.
+footnote and margin placement. A \texttt{minipage} has its own lettered notes.
+To refer to a numbered note, put its label inside the note, as in
+\texttt{text-formatting.tex}.
+\begin{verbatim}
+We filtered the sample.\footnote{\label{note:filter}%
+The filter had 5-micron pores.}
+See note~\ref{note:filter}.
+\end{verbatim}
 
 \subsection{Understand the previews}
 Native preview draws text and equations as you type. PasTeX includes
-Computer Modern, Latin Modern, AMS, RSFS and WASY fonts. To use native preview
+Computer Modern, Latin Modern, AMS, RSFS, WASY and St~Mary's Road fonts.
+To use native preview
 throughout continuous view, clear \emph{Compile continuous preview automatically}
 in Settings, Preview. Choose Refresh preview to compile once.
 
@@ -193,7 +205,10 @@ The \texttt{secnumdepth} counter controls numbering. Value 5 includes
 \verb|\paragraph| and \verb|\subparagraph|, as shown in \texttt{text-formatting.tex}.
 \item Choose a list on the Insert tab. Press Enter for the next item.
 With \texttt{enumitem}, set labels, starting numbers, margins and spacing in
-the list options or with \verb|\setlist|.
+the list options or with \verb|\setlist|. Use \verb|[resume]| to continue
+numbering in a later list. Use \verb|[resume*]| to carry over the formatting
+as well. Place \verb|\label{step}| after \verb|\item| to refer to that
+step with \verb|\ref{step}|.
 \end{enumerate}
 
 Try nested styles, alignment, literal code and escaped symbols in
@@ -231,10 +246,16 @@ delete the selection. Inside its argument, Backspace deletes text normally.
 Empty superscripts and subscripts disappear when the caret leaves them.
 \item Use the symbol galleries for Greek letters, arrows, operators, functions,
 accents and math alphabets. Labelled arrows have editable argument fields.
-\item For aligned equations, choose an environment from Insert. Enter and the
-context menu add/remove rows. The Equation tab and context menu duplicate the
-current row or column. Column actions are disabled for fixed-column environments
-such as gather and cases.
+\item Choose \textbf{Insert} and open the equation environment list.
+Use \texttt{align} to line up equal signs, \texttt{alignat} to control
+the space between column pairs, or \texttt{multline} to split one numbered
+equation. Press Enter to add a row. On the \textbf{Equation} tab, use
+\textbf{Rows and columns} to insert, delete or duplicate a row or column.
+Each label stays with its original equation. The examples in
+\texttt{examples/math.tex} include a system numbered with \texttt{subequations}.
+For long equations, load \texttt{amsmath} and put \verb|\allowdisplaybreaks|
+in the preamble. In \texttt{align}, use \verb|\displaybreak\\| to start
+the next row on a new page or \verb|\\*| to keep two rows together.
 \end{enumerate}
 
 For an inline matrix, choose \textbf{Matrix} on the Equation tab. Select square
@@ -349,6 +370,11 @@ Engine tests such as \verb|\ifxetex|, \verb|\ifluatex| and \verb|\ifpdftex|
 select their active branch while preserving the source. Nested \verb|\else|
 and \verb|\fi| are supported. \verb|\protect| preserves normal typesetting.
 
+Use \verb|\ifvmode|, \verb|\ifhmode| and \verb|\ifmmode| to test for vertical,
+horizontal and math mode. The example in \texttt{custom-commands.tex} uses
+\verb|\ifinner| so that \verb|\quotient{a}{b}| gives a slash in inline math
+and a stacked fraction in a display.
+
 Native preview uses the selected font's outlines and HarfBuzz shaping for
 kerning, ligatures and common OpenType features, including small capitals and
 old-style numbers. It also applies numeric scale and word-space settings.
@@ -367,7 +393,35 @@ For a fixed width, try \verb|\hbox to 8em{Left\hfil Right}|.
 Stack lines with \verb|\vbox{\hbox{Top}\hbox{Bottom}}|.
 Use \verb|\vtop| to align the first line with adjacent text.
 
-Open \texttt{text-formatting.tex} to try columns and rules. Set the width,
+With \texttt{graphicx}, try \verb|\rotatebox[origin=c]{90}{Axis}| and
+click a letter in the rotated label to edit it. Use
+\verb|\resizebox{\linewidth}{!}{...}| to fit a table to the line.
+The exclamation mark preserves its proportions. The starred form
+\verb|\resizebox*| measures height including the depth below the baseline.
+
+For two-column articles, add \texttt{twocolumn} to the document class
+options. Text flows from the left column to the right. Drag across the
+column break to select a passage. Use \verb|\newpage| for the next column
+and \verb|\clearpage| to place pending floats and start a new sheet.
+Use \texttt{figure*} or \texttt{table*} for a float that spans both columns.
+
+To change the layout within a document, start a two-column page with an
+optional full-width heading and return to one column on a new page.
+\begin{verbatim}
+\twocolumn[{\centering\Large Results\par}\vspace{12pt}]
+Observations.\newpage Analysis.
+\onecolumn
+Conclusions.
+\end{verbatim}
+
+For a passage that shares the page with ordinary paragraphs, choose
+\texttt{multicols} in the environment dialog. The editor adds the
+\texttt{multicol} package. In \texttt{text-formatting.tex}, change
+\verb|\begin{multicols}{2}| to \verb|\begin{multicols}{3}| and remove
+\verb|\columnbreak| to balance the glossary across three columns.
+Use \texttt{multicols*} to fill each column in turn.
+
+For independent columns, set the width,
 height and alignment of each \texttt{minipage}. Click a rule to choose
 \verb|\hrule|, \verb|\rule| or \verb|\hdashrule| and adjust its dimensions.
 Choosing a dashed rule adds the \texttt{dashrule} package.
@@ -429,6 +483,11 @@ $\operatorname{distance}(A,B)$. The adjacent style file defines both forms
 with \verb|\DeclareOption|. The example also uses \verb|\edef| to record a
 counter value before advancing the counter.
 
+In \emph{Captured counter values}, edit the argument of
+\verb|\csname status4\endcsname| to change the section name. Set the
+initial revision to 4. When the counter advances, \verb|\ifcsname| looks
+for \texttt{status5} and displays \emph{Review pending}.
+
 In the same example, compare \verb|\basisvector{e}| with
 \verb|\basisvector*[i]{e}|. The signature \verb|s o m| accepts a star, an
 optional index and a required letter. The star selects the arrow through
@@ -462,8 +521,22 @@ updates its references. Click an existing reference to choose a different target
 Ctrl+hover underlines a link. Ctrl+click follows it in either continuous or paged layout.
 Use \verb|\pageref| for a target's native page number and \verb|\nameref| for its
 heading. Page references update when the native layout changes.
+With \texttt{cleveref}, \verb|\cref{a,b}| lists two targets and
+\verb|\Crefrange{a}{b}| names a range. The label \verb|\label[lemma]{a}|
+assigns the type \emph{lemma} to a single target.
 
-Open References, Bibliography and use Browse to select one or more database files.
+For a short bibliography, enter the works directly in the document.
+The argument \verb|{Lab}| sets the label width. The custom label
+\verb|[Lab]| leaves the next numeric label at~1.
+\begin{verbatim}
+See \cite{notes,data}.
+\begin{thebibliography}{Lab}
+\bibitem[Lab]{notes} Laboratory notes, 2024.
+\bibitem{data} Field measurements, 2025.
+\end{thebibliography}
+\end{verbatim}
+
+For a database, open References, Bibliography and choose Browse.
 Choose a backend and a style. Use the citation dialog to select entries
 and add page numbers or notes. See \texttt{references.tex} for a BibTeX example.
 
@@ -502,7 +575,9 @@ borders. The first cell retains the original text.
 entries. An edit across a merged area first separates the affected cells.
 \item Apply borders to a selection or open \emph{Table lines} to change a
 rule across the table. Use table properties for column formats and
-\texttt{longtable} options.
+\texttt{longtable} options. Page view repeats the headings and footers
+of a long table. Press the down arrow in the last row on a page to edit
+the next row on the following page.
 \end{enumerate}
 
 In \texttt{tables-and-figures.tex}, duplicate the shaded header row of
@@ -515,20 +590,51 @@ such as \verb+*{5}{c|}c+, diagonal headers and \texttt{booktabs} rules.
 Choose \emph{Insert image}, select a file and enter a size and unit.
 Inside an empty figure, this adds the image to the existing figure.
 Use the Figure tab to edit its caption, label and placement.
-To keep images in a project folder, set the search path in the preamble.
-This example fits the second page of a PDF within the specified dimensions
-and preserves its aspect ratio.
+Native preview reserves space for large images as they load.
+
+For wide tables, load \texttt{pdflscape}. In \texttt{tables-and-figures.tex},
+\verb|\begin{landscape}| starts a wider page and \verb|\end{landscape}|
+restores the original orientation.
+
+Load \texttt{graphicx} and \texttt{caption} in the preamble. This example
+searches two folders for a PDF and places its second page in the text.
+The list of figures uses the short title \emph{Results}.
 \begin{verbatim}
 \graphicspath{{figures/}{plots/}}
-\includegraphics[page=2,width=\linewidth,height=5cm,
-                 keepaspectratio]{results.pdf}
+\begin{center}
+  \includegraphics[page=2,width=\linewidth,height=5cm,
+                   keepaspectratio]{results.pdf}
+  \captionof{figure}[Results]{Results by sample size}
+\end{center}
 \end{verbatim}
+
+In Image settings, clear \emph{Floating figure} to insert an image in
+a text line. Select \emph{Lock aspect ratio} to preserve the proportions
+when both dimensions are given. A positive angle rotates counterclockwise.
+The order of the options matters. For example,
+\verb|width=3cm,angle=90| makes the rotated image 3\,cm tall, while
+\verb|angle=90,width=3cm| makes it 3\,cm wide. Use
+\verb|trim=1cm 0 1cm 0,clip| to crop one centimeter from each side.
 
 Open \texttt{pdf-pages.tex} and click an included page to change its file
 or page range. Use \verb|-| for all pages, \verb|2,4-6| for selected pages
 or \verb|3-1| for descending order. Choose \emph{Include PDF pages} to
 insert another range. If a page is unavailable, click its file label
 to select a different file or page.
+
+\subsection{Line drawings}
+Choose \emph{Insert environment}, select \texttt{picture} and set the canvas
+size to \verb|(160,60)|. Coordinates start at the lower left. Each unit is
+one point by default. Expand the source to change a coordinate or a label.
+For example, the first box starts at $(4,16)$ and the arrow is 44 units long.
+\begin{center}
+\begin{picture}(160,60)
+  \put(4,16){\framebox(54,24){$x$}}
+  \put(58,28){\vector(1,0){44}}
+  \put(80,34){\makebox(0,0)[b]{$f$}}
+  \put(102,16){\framebox(54,24){$f(x)$}}
+\end{picture}
+\end{center}
 
 \subsection{TikZ and PGFPlots}
 Open \texttt{tikz-plots.tex}, click a drawing and open its drawing editor.
@@ -587,6 +693,11 @@ check the saved text. The master retains the import command. Click
 [hide] or [show] on a separator to fold or unfold a file. Ctrl+click the
 name to open it in a tab. Switch off \emph{Subfiles in place} on the
 View tab to edit the commands.
+
+Open \texttt{subfiles/methods.tex} separately. Both views use the master
+preamble for \verb|\pair{x+y}| and count the introduction as section~1.
+The source editor shows the chapter beginning with its own
+\verb|\documentclass[main.tex]{subfiles}| declaration.
 
 The \texttt{import} package takes a directory and a filename. An import
 starts at the master directory. A subimport extends the current directory.
@@ -664,6 +775,15 @@ Open the files in \texttt{examples/} to try these techniques in complete documen
 \end{verbatim}
 \result 50\%, \$5, A\&B, \#1, file\_name, \{group\}.
 \textless{}tag\textgreater{} and \textbackslash{}.
+
+Write \verb+\verb|\alpha|+ to print the command \verb+\alpha+ literally.
+The \texttt{ltxdoc} class also accepts \verb+|\alpha|+. To use this
+shorthand with another class, add the following lines to the preamble.
+\begin{verbatim}
+\usepackage{shortvrb}
+\MakeShortVerb{\|}
+\end{verbatim}
+Edit the text between the bars directly in the visual editor.
 
 \subsection{Matrices, delimiters and operators}
 \begin{verbatim}

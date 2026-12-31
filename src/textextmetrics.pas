@@ -15,6 +15,8 @@ function DrawWidgetRun(Canvas:TCanvas; X,Top:Integer; const Glyphs:TMathGlyphInd
 {$ENDIF}
 implementation
 uses Math, LazUTF8
+  {$IFDEF LCLgtk2}, Gtk2Def, Pango{$ENDIF}
+  {$IFDEF LCLgtk3}, Gtk3Objects, LazPango1{$ENDIF}
   {$IFDEF LCLwin32}, Windows, TeXUnicode{$ENDIF}
   {$IFDEF LCLqt5}, QtObjects, Qt5{$ENDIF}{$IFDEF LCLqt6}, QtObjects, Qt6{$ENDIF};
 {$IFDEF LCLwin32}
@@ -136,11 +138,10 @@ end;
 function TeXTextWidth(Canvas:TCanvas; const Text:string):Integer;
 begin Result:=TeXTextExtent(Canvas,Text).cx; end;
 {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
-function QtSourceStops(Canvas:TCanvas; const Text:string; Width:Integer; var Stops:array of Integer):Boolean;
+function NativeSourceStops(Canvas:TCanvas; const Text:string; Width:Integer; var Stops:array of Integer):Boolean;
 var Wide:WideString; Layout:QTextLayoutH; Line:QTextLineH; P,I:Integer;
 begin
   Result:=False;
-  if (Length(Text)<8) or (Pos(#9,Text)>0) then Exit;
   Wide:=UTF8Decode(Text); if Wide='' then Exit;
   Canvas.TextExtent('M');
   Layout:=QTextLayout_Create(@Wide,TQtDeviceContext(Canvas.Handle).font.FHandle);
@@ -167,11 +168,47 @@ begin
   finally QTextLine_destroy(Line); QTextLayout_destroy(Layout); end;
 end;
 {$ENDIF}
+{$IF DEFINED(LCLgtk2) OR DEFINED(LCLgtk3)}
+function NativeSourceStops(Canvas:TCanvas; const Text:string; Width:Integer; var Stops:array of Integer):Boolean;
+var Layout:PPangoLayout; Iter:PPangoLayoutIter; Area,Cluster:TPangoRectangle; I,Previous,Offset:Integer;
+begin
+  Result:=False;
+  { TextExtent prepares the same Pango layout as TextOut. Walk it once in
+    source order, falling back for lines with reordered characters. }
+  Canvas.TextExtent(Text);
+  {$IFDEF LCLgtk2}
+  Layout:=TGtkDeviceContext(Canvas.Handle).GetFont^.GDIFontObject;
+  {$ELSE}
+  Layout:=TGtk3DeviceContext(Canvas.Handle).CurrentFont.Layout;
+  {$ENDIF}
+  if Layout=nil then Exit;
+  Iter:=pango_layout_get_iter(Layout); if Iter=nil then Exit;
+  try
+    I:=0; Previous:=-1;
+    repeat
+      Offset:=pango_layout_iter_get_index(Iter);
+      if (Offset<=Previous) or (I>=High(Stops)) then Exit;
+      Previous:=Offset;
+      Inc(I);
+      pango_layout_iter_get_char_extents(Iter,@Area);
+      pango_layout_iter_get_cluster_extents(Iter,nil,@Cluster);
+      { The iterator divides a grapheme equally among its code points.
+        Use actual cursor positions for combining marks and ligatures. }
+      if Area.Width<>Cluster.Width then pango_layout_index_to_pos(Layout,Offset,@Area);
+      Stops[I]:=(Int64(Area.x)+Area.Width+PANGO_SCALE div 2) div PANGO_SCALE;
+      if (Stops[I]<Stops[I-1]) or (Stops[I]>Width) then Exit;
+    until not pango_layout_iter_next_char(Iter);
+    if (I<>UTF8Length(Text)) or (Abs(Stops[I]-Width)>1) then Exit;
+    for Offset:=I to High(Stops) do Stops[Offset]:=Width;
+    Result:=True;
+  finally pango_layout_iter_free(Iter); end;
+end;
+{$ENDIF}
 procedure SourceTextStops(Canvas:TCanvas; const Text:string; Width:Integer; var Stops:array of Integer);
 var I,P:Integer;
 begin
-  {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
-  if QtSourceStops(Canvas,Text,Width,Stops) then Exit;
+  {$IF DEFINED(LCLgtk2) OR DEFINED(LCLgtk3) OR DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
+  if (Length(Text)>=8) and (Pos(#9,Text)=0) and NativeSourceStops(Canvas,Text,Width,Stops) then Exit;
   {$ENDIF}
   P:=1;
   for I:=1 to High(Stops) do begin

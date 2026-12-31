@@ -2,13 +2,17 @@ unit FormulaRender;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils;
+uses Classes, SysUtils, TeXEditing;
+type TPreviewStopCheck=function:Boolean;
+procedure WriteParagraphDocument(Output:TStream; const Preamble:string; Blocks:TStrings; Needed:TPackageUses;
+  const BeforeBody,AfterBody,Engine:string; Stop:TPreviewStopCheck=nil; ActiveIndex:Integer=-1;
+  const EditedSource:string=''; Instrumented:Boolean=False);
 function FormulaDocument(const Preamble, Formula, Environment: string; DisplayMath, Instrumented:Boolean; Paragraph:Boolean=False):string;
 function ParagraphDocument(const Preamble:string; Blocks:TStrings; ActiveIndex:Integer;
   const EditedSource:string; Instrumented:Boolean; const BeforeBody:string=''; const AfterBody:string='';
   const Engine:string='pdflatex'):string;
 implementation
-uses Math, MathModel, ParagraphModel, TeXMacros, TeXEditing, TeXTables, TeXDocumentMetrics, TeXSectioning;
+uses Math, MathModel, ParagraphModel, TeXMacros, TeXTables, TeXDocumentMetrics, TeXSectioning;
 { preview.sty unboxes the last line if the preview ends in horizontal mode.
   End paragraphs first so their final line keeps its TeX glue setting. }
 const FinishParagraph='\ifhmode\par\fi';
@@ -32,7 +36,7 @@ begin
   if Header.BeginAt>0 then Delete(Result,Header.BeginAt,Header.Size-Header.BeginAt+1);
   if Header.ClassAt=0 then Result:='\documentclass{article}'+LineEnding+'\usepackage{amsmath,amssymb}'+LineEnding+Result;
   Result:=Result+LineEnding+'\usepackage[active,tightpage]{preview}'+LineEnding+
-    '\setlength\PreviewBorder{6pt}'+LineEnding+
+    '\setlength\PreviewBorder{'+IntToStr(PreviewBorderPoints)+'pt}'+LineEnding+
     { preview.sty resets paragraph settings before boxing each card. }
     '\newlength\PasTeXParagraphIndent'+LineEnding+
     '\newdimen\PasTeXStartIndent'+LineEnding+
@@ -177,7 +181,7 @@ var P,A,Depth:Integer; Name,Command:string;
 begin
   Result:=''; P:=1; Depth:=0;
   while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if Source[P]='{' then Inc(Depth) else if Source[P]='}' then Depth:=Max(0,Depth-1);
     if Source[P]<>'\' then begin Inc(P); Continue; end;
     if SkipTeXLiteral(Source,P) then Continue;
@@ -201,52 +205,62 @@ begin
     ExportName(Name+' code'); ExportName(Name+' defaults');
   end;
 end;
+procedure WriteParagraphDocument(Output:TStream; const Preamble:string; Blocks:TStrings; Needed:TPackageUses;
+  const BeforeBody,AfterBody,Engine:string; Stop:TPreviewStopCheck; ActiveIndex:Integer;
+  const EditedSource:string; Instrumented:Boolean);
+var I:Integer; S,Context,Header,MacroExports:string; Root:TMathNode; Registry:TMacroRegistry; CTeX:Boolean;
+  procedure Append(const Value:string);
+  begin if Value<>'' then Output.WriteBuffer(Value[1],Length(Value)); end;
+begin
+  Needed:=Needed+ScanPackageUses(BeforeBody)+ScanPackageUses(AfterBody);
+  Header:=SyncRequiredPackages(Preamble,Engine,Needed); CTeX:=DocumentUsesCTeX(Header);
+  Append(PreviewHeader(Header,Instrumented)); Append('\begin{document}'+LineEnding);
+  Append(BeforeBody); Append(LineEnding+'\PasTeXSaveParagraph'+LineEnding);
+  Registry:=nil;
+  try
+    if Instrumented then begin Registry:=TMacroRegistry.Create; Context:=Header+BeforeBody; end;
+    for I:=0 to Blocks.Count-1 do begin
+      if Assigned(Stop) and Stop() then Exit;
+      if I=ActiveIndex then S:=EditedSource else S:=Blocks[I];
+      MacroExports:=ExportParagraphMacros(S);
+      if Instrumented then begin
+        Root:=nil;
+        try
+          try
+            Registry.Load(Context,GetCurrentDir,Engine); Root:=ParseParagraph(S,Registry);
+            if I<>ActiveIndex then S:=InstrumentParagraph(Root);
+          except end;
+        finally Root.Free; end;
+        if I=ActiveIndex then Context:=Context+EditedSource else Context:=Context+Blocks[I];
+        Append('\def\PasTeXBlock{'+IntToStr(I+1)+'}%'+LineEnding);
+      end;
+      { A strut before a heading would enter horizontal mode and break titlesec/ctex. }
+      Append('\begin{preview}\PasTeXRestoreParagraph\PasTeXNotesBegin'+LineEnding);
+      Append(ParagraphStart(S,CTeX)); Append(S); Append(LineEnding); Append(MacroExports);
+      Append('\PasTeXExportReferences'+FinishParagraph+'\PasTeXSaveParagraph\PasTeXNotesEnd%'+LineEnding+'\end{preview}'+LineEnding);
+    end;
+    Append(AfterBody); Append(LineEnding+'\end{document}'+LineEnding);
+  finally Registry.Free; end;
+end;
+
 function ParagraphDocument(const Preamble:string; Blocks:TStrings; ActiveIndex:Integer;
   const EditedSource:string; Instrumented:Boolean; const BeforeBody,AfterBody,Engine:string):string;
-var I:Integer; S,Context,Header,MacroExports:string; Root:TMathNode; Registry:TMacroRegistry; Needed:TPackageUses;
-    Buffer:TMemoryStream; CTeX:Boolean;
-  procedure Append(const Value:string);
-  begin if Value<>'' then Buffer.WriteBuffer(Value[1],Length(Value)); end;
+var Buffer:TMemoryStream; I:Integer; Needed:TPackageUses;
 begin
-  Registry:=nil; if Instrumented then Registry:=TMacroRegistry.Create;
-  Buffer:=TMemoryStream.Create;
-  try
-  Needed:=ScanPackageUses(BeforeBody)+ScanPackageUses(AfterBody);
+  Needed:=[];
   for I:=0 to Blocks.Count-1 do
     if I=ActiveIndex then Needed:=Needed+ScanPackageUses(EditedSource)
     else Needed:=Needed+ScanPackageUses(Blocks[I]);
-  Header:=SyncRequiredPackages(Preamble,Engine,Needed); CTeX:=DocumentUsesCTeX(Header);
-  if Instrumented then Context:=Header+BeforeBody;
-  Append(PreviewHeader(Header,Instrumented)+'\begin{document}'+LineEnding+
-    BeforeBody+LineEnding+'\PasTeXSaveParagraph'+LineEnding);
-  for I:=0 to Blocks.Count-1 do
-  begin
-    if I=ActiveIndex then S:=EditedSource else S:=Blocks[I];
-    MacroExports:=ExportParagraphMacros(S);
-    if Instrumented then begin
-      Root:=nil;
-      try
-      try
-        Registry.Load(Context,GetCurrentDir,Engine); Root:=ParseParagraph(S,Registry);
-        if I<>ActiveIndex then S:=InstrumentParagraph(Root);
-      except end;
-      finally Root.Free; end;
-      if I=ActiveIndex then Context:=Context+EditedSource else Context:=Context+Blocks[I];
-    end;
-    if Instrumented then Append('\def\PasTeXBlock{'+IntToStr(I+1)+'}%'+LineEnding);
-    { Keep vertical mode until the source starts its own paragraph. A strut
-      before a heading enters horizontal mode and breaks titlesec/ctex. }
-    Append('\begin{preview}\PasTeXRestoreParagraph\PasTeXNotesBegin'+LineEnding+ParagraphStart(S,CTeX)+S+LineEnding+
-      MacroExports+'\PasTeXExportReferences'+FinishParagraph+'\PasTeXSaveParagraph\PasTeXNotesEnd%'+LineEnding+'\end{preview}'+LineEnding);
-  end;
-  Append(AfterBody+LineEnding+'\end{document}'+LineEnding);
-  SetLength(Result,Buffer.Size); if Result<>'' then Move(Buffer.Memory^,Result[1],Length(Result));
-  finally Buffer.Free; Registry.Free; end;
+  Buffer:=TMemoryStream.Create;
+  try
+    WriteParagraphDocument(Buffer,Preamble,Blocks,Needed,BeforeBody,AfterBody,Engine,nil,ActiveIndex,EditedSource,Instrumented);
+    SetLength(Result,Buffer.Size); if Result<>'' then Move(Buffer.Memory^,Result[1],Length(Result));
+  finally Buffer.Free; end;
 end;
 function FormulaDocument(const Preamble,Formula,Environment:string; DisplayMath,Instrumented:Boolean; Paragraph:Boolean):string;
 var OpenMath,CloseMath,Setup,Finish:string;
 begin
-  Result:=PreviewHeader(SyncPackages(Preamble,Formula),Instrumented);
+  Result:=PreviewHeader(SyncRequiredPackages(Preamble,'pdflatex',ScanPackageUses(Formula)),Instrumented);
   OpenMath:='$'; CloseMath:='$';
   if Environment<>'' then
   begin OpenMath:='\begin{'+Environment+'}'; CloseMath:='\end{'+Environment+'}'; end

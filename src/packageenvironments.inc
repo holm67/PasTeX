@@ -1,4 +1,91 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
+function TParagraphDraft.MultipleColumns(Node:TMathNode; Size,Width:Integer; out Skip,Depth:Integer):TDraftBox;
+var D:TParagraphDraft; Paper:TDocumentMeasurements; Cols,Gap,Rule,H,First,After,TopSkip:Integer;
+    I,J,K,P,Col,Line,MaxDepth,Room,LastRow:Integer; OptionalSize:string; Body:TMathNode; Row:TPageRow; Part:TDraftBox;
+    Targets:array of TColumnBox; Target:TColumnBox; Ends,Shifts:TPageShifts; Step:Double; Lines:TPageLines;
+begin
+  Skip:=0; Depth:=0;
+  if (NativeBoxDepth>=16) or (Node.Children.Count=0) then Exit(DefinitionBox(Node,Size,Width));
+  Body:=TMathNode(Node.Children.Last);
+  P:=1; ReadTeXCommand(Node.Prefix,P); ReadTeXGroup(Node.Prefix,P,'{','}');
+  Cols:=EnsureRange(StrToIntDef(Trim(ReadTeXGroup(Node.Prefix,P,'{','}')),2),2,20);
+  Paper:=DocumentMeasurements(HeadingContext,TeXEngine);
+  Skip:=Round(Paper.MultiColumnSep*FPointPixels);
+  Gap:=EnsureRange(Round(Paper.Lengths.Values[lmColumnSep]/ScaledPointsPerPoint*FPointPixels),0,Width div Cols);
+  Step:=(Width+Gap)/Cols; Rule:=0;
+  if Paper.ColumnRule>0 then Rule:=Min(Gap,Max(1,Round(Paper.ColumnRule*FPointPixels)));
+  H:=Max(1,Round(Paper.Height*FPointPixels)); TopSkip:=Round(FTextStyle.Points*FPointPixels);
+  MaxDepth:=Max(1,TopSkip div 2);
+  D:=TParagraphDraft.Create; Inc(NativeBoxDepth);
+  try
+    InheritDraft(D); D.SuppressParagraphIndent:=False; D.PageLayout:=True;
+    D.FLineWidth:=Max(1,Round(Step)-Gap);
+    D.Layout(FCanvas,Body,D.FLineWidth+20,True,FMathBaseSize,nil,FSource,FScale,MeasureEm(FMathBaseSize));
+    Lines:=D.PageLines;
+    Result:=TDraftBox.Create; Result.W:=Width; Result.ID:=Node.ID; First:=0;
+    if Length(Lines)=0 then begin
+      Part:=D.DetachRootBox; Result.Children.Add(Part); Part.X:=-10;
+      Result.H:=TopSkip; Result.Baseline:=TopSkip; Exit;
+    end;
+    Room:=H;
+    if PageLayout and not FInheritedContext then begin
+      if ColumnRoom>0 then Room:=ColumnRoom;
+      FColumnMeasure.Room:=Room; FColumnMeasure.Target:=Room;
+      FColumnMeasure.Minimum:=Round(Paper.PreMultiColumns*FPointPixels);
+      if Node.Children.Count>2 then begin
+        OptionalSize:=TMathNode(Node.Children[1]).TeX; P:=1;
+        OptionalSize:=ReadTeXGroup(OptionalSize,P,'[',']');
+        FColumnMeasure.Minimum:=Round(TeXLength(OptionalSize,Paper.Lengths,Paper.PreMultiColumns)*FPointPixels);
+      end;
+    end;
+    SetLength(Targets,Length(Lines));
+    while First<Length(Lines) do begin
+      After:=SplitColumns(Lines,First,Cols,Room,TopSkip,MaxDepth,Node.Text='multicols',Shifts,Ends);
+      Room:=H;
+      Row:=TPageRow.Create; Result.Children.Add(Row); Row.ID:=Node.ID; Row.W:=Width;
+      if (After<Length(Lines)) or ((Node.Text='multicols*') and not FInheritedContext) then
+        Row.PagePenalty:=PageEjectPenalty;
+      Row.RowStart:=Lines[First].SourceOffset; Row.StartsPageLine:=True; Row.HasInkMetric:=True;
+      Row.Baseline:=Max(TopSkip,Integer(Lines[First].Ascent)); Row.InkAbove:=Row.Baseline;
+      if First=0 then Result.Baseline:=Row.Baseline;
+      K:=First;
+      for Col:=0 to High(Ends) do begin
+        if K=Ends[Col] then Break;
+        Target:=TColumnBox.Create; Row.Children.Add(Target); Target.Number:=Col+1;
+        Target.X:=Round(Col*Step); Target.W:=D.FLineWidth;
+        for J:=K to Ends[Col]-1 do Targets[J]:=Target;
+        K:=Ends[Col];
+      end;
+      LastRow:=First; First:=After;
+    end;
+    { Move the original boxes, retaining the fields, glyph runs and hit
+      positions used for typing, selection and source disclosure. }
+    for I:=0 to D.FRoot.Children.Count-1 do begin
+      Line:=EnsureRange(D.FPageGroups[I],0,High(Targets)); Target:=Targets[Line];
+      Part:=TDraftBox(D.FRoot.Children.Transfer(I,Target.Children));
+      Dec(Part.X,10); Inc(Part.Y,Shifts[Line]);
+      if not (Part.VerticalBoundary or Part.VerticalAdjustment) then
+        Target.H:=Max(Target.H,Part.Y+InkBottom(Part));
+    end;
+    for I:=0 to Result.Children.Count-1 do begin
+      Row:=TPageRow(Result.Children[I]); Row.Y:=Result.H; Row.H:=Row.Baseline;
+      for J:=0 to Row.Children.Count-1 do Row.H:=Max(Row.H,TDraftBox(Row.Children[J]).H);
+      if I=0 then begin
+        if Result.Children.Count>1 then FColumnMeasure.Extent:=MaxInt
+        else FColumnMeasure.Extent:=Row.H;
+      end;
+      Row.InkBelow:=Row.H-Row.Baseline; Inc(Result.H,Row.H);
+      if Rule>0 then for J:=1 to Cols-1 do begin
+        Part:=TDraftBox.Create; Part.Shape:=22; Part.Color:=FDefaultColor;
+        Part.X:=Round(J*Step)-(Gap+Rule) div 2; Part.W:=Rule; Part.H:=Row.H;
+        Row.Children.Add(Part);
+      end;
+    end;
+    for I:=LastRow to High(Lines) do
+      Depth:=Max(Depth,Lines[I].Top+Lines[I].InkOffset+Lines[I].Ascent+Shifts[I]);
+    Depth:=Max(0,Row.H-Depth);
+  finally Dec(NativeBoxDepth); D.Free; end;
+end;
 function TParagraphDraft.EnvironmentBox(Node:TMathNode; Size,Width:Integer):TDraftBox;
 var D:TParagraphDraft; Body,Title,Option,Field:TMathNode; B,Header:TDraftBox;
     P,I,Target,Rule,Separation,LeftPad,RightPad,TopPad,BottomPad,Top,Arc,OuterArc:Integer;

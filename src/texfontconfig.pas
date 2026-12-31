@@ -78,7 +78,7 @@ var P,Q,N:Integer; Font:TDocumentFont;
 begin
   Result:=nil; P:=1;
   while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if Source[P]<>'\' then begin Inc(P); Continue; end;
     if SkipTeXLiteral(Source,P) then Continue;
     Q:=P; if ReadTeXDefinition(Source,Q) then begin P:=Q; Continue; end;

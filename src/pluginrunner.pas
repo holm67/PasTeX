@@ -5,7 +5,7 @@ interface
 uses Classes, Forms, FPJSON, AddonModel;
 function RunPluginAction(Owner:TComponent; Addon:TEditorAddon; const Action:string; Values:TJSONObject; OpenViews:Boolean=True):TJSONObject;
 implementation
-uses SysUtils, Dialogs, Controls, Process, Base64, Math, ToolJobs, ImportForms, PluginForm, PluginDialog;
+uses SysUtils, Dialogs, Controls, Process, ManagedProcess, Base64, Math, ToolJobs, ImportForms, PluginForm, PluginDialog;
 function RunPluginAction(Owner:TComponent; Addon:TEditorAddon; const Action:string; Values:TJSONObject; OpenViews:Boolean):TJSONObject;
 var Plan,JobData,Prompt:TJSONObject; Args,Substitutions,Lines,Scripts:TStringList;
     Job:TToolJob; Command,Text,Temp,Path,Extension,Next:string; I,Step:Integer; ID:TGUID; D:TOpenDialog; P:TProcess; View:TPluginForm; Configuration:TPluginDialog;
@@ -62,7 +62,7 @@ begin
       end;
       Text:=JobData.Get('executable',Addon.Executable); Path:=JobData.Get('directory',Values.Get('directory',''));
       if JobData.Get('detached',False) and (Temp='') then begin
-        P:=TProcess.Create(nil);
+        P:=TManagedProcess.Create(nil);
         try P.Executable:=FindTool(Text); if P.Executable='' then raise Exception.Create('Executable not found: '+Text);
           P.CurrentDirectory:=Path; P.Parameters.Assign(Args); P.Options:=[poNoConsole]; P.Execute;
         finally P.Free; end;

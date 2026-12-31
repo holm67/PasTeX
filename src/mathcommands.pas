@@ -3,8 +3,15 @@ unit MathCommands;
 {$mode objfpc}{$H+}
 interface
 uses Classes, SysUtils;
-type TMathGridKind=(mgNone,mgAlign,mgGather,mgMatrix,mgSmallMatrix,mgArray,mgSubarray,mgCases);
+type
+  TMathGridKind=(mgNone,mgAlign,mgGather,mgMatrix,mgSmallMatrix,mgArray,mgSubarray,mgCases);
+  TEquationKind=(ekNone,ekInline,ekDisplay,ekEquation,ekMultline,ekAlign,ekAlignAt,
+    ekFlush,ekGather,ekEqnarray);
 const
+  RowEquations=[ekAlign,ekAlignAt,ekFlush,ekGather,ekEqnarray];
+  GridEquations=RowEquations+[ekMultline];
+  AMSDisplays='align align* alignat alignat* xalignat xalignat* xxalignat flalign flalign* '+
+    'gather gather* multline multline* subequations';
   ToolboxSwitches='newbool providebool setbool booltrue boolfalse newtoggle providetoggle settoggle toggletrue togglefalse';
   ToolboxTests:array[1..3] of string=(
     'ifbool notbool iftoggle nottoggle ifboolexpr ifboolexpe ifstrempty ifblank notblank ifnumodd '+
@@ -35,8 +42,37 @@ const
 function IsExtensibleMathArrow(const Command:string):Boolean;
 function MathCommandPackages(const Command:string):string;
 function MathGridKind(const Name:string):TMathGridKind;
+function EquationKind(const Name:string):TEquationKind;
+function NumberedEquation(Kind:TEquationKind; const Name:string):Boolean;
+function HasAlignmentCount(const Name:string):Boolean;
 procedure MathCommandNames(const Words:string; Dest:TStrings);
 implementation
+function EquationKind(const Name:string):TEquationKind;
+begin
+  case Name of
+    'math':Result:=ekInline;
+    'displaymath':Result:=ekDisplay;
+    'equation','equation*':Result:=ekEquation;
+    'align','align*','xalignat','xalignat*':Result:=ekAlign;
+    'alignat','alignat*':Result:=ekAlignAt;
+    'flalign','flalign*','xxalignat':Result:=ekFlush;
+    'gather','gather*':Result:=ekGather;
+    'multline','multline*':Result:=ekMultline;
+    'eqnarray','eqnarray*':Result:=ekEqnarray;
+    else Result:=ekNone;
+  end;
+end;
+function NumberedEquation(Kind:TEquationKind; const Name:string):Boolean;
+begin
+  Result:=(Kind in GridEquations+[ekEquation]) and (Name<>'xxalignat') and (Pos('*',Name)=0);
+end;
+function HasAlignmentCount(const Name:string):Boolean;
+begin
+  case Name of
+    'alignat','alignat*','xalignat','xalignat*','xxalignat','alignedat':Result:=True;
+    else Result:=False;
+  end;
+end;
 function MathGridKind(const Name:string):TMathGridKind;
 var Base:string;
 begin

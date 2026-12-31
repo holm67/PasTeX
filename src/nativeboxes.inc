@@ -74,11 +74,155 @@ begin
   end;
 end;
 
+procedure TParagraphDraft.TransformBox(var Body:TDraftBox; Size:Integer; const Name,Option,Second:string; Centered:Boolean);
+var XSpec,YSpec,K,V,Origin:string; SX,Units,ImageScale,RulePoints:Double; Posn,Turns,Target,W:Integer;
+    Total,Keep:Boolean; Rule:TDraftBox;
+  function Dim(const Text:string; Default:Integer=0):Integer;
+  begin Result:=BoxDimension(Text,Body,Size,FMathWidth,Default); end;
+  procedure Transform(X,Y:Double; Angle:Double=0; OX:Double=0; OY:Double=0);
+  var Layer:TGraphicBox;
+  begin
+    if (Turns>=24) or (Abs(X)*Max(Body.W,1)>65535) or (Abs(Y)*Max(Body.H,1)>65535) then Exit;
+    if (Name='includegraphics') and (Body.Shape=10) and (Angle=0) and (X>=0) and (Y>=0) then begin
+      Body.MeasureWidth(Body.NaturalWidth*X); Body.H:=Round(Body.H*Y); Body.Baseline:=Body.H; Exit;
+    end;
+    if (Angle=0) and (X=Y) and (X>0) and (X<=64) then begin
+      if X<>1 then begin Body.Scale(X); Inc(Turns); end;
+      Exit;
+    end;
+    if Angle=0 then OY:=Body.Baseline;
+    Inc(Turns);
+    Layer:=TGraphicBox.Create; Layer.Children.Add(Body); Layer.Size:=Size;
+    Layer.Shape:=GraphicBoxShape; Layer.W:=Body.W; Layer.H:=Body.H; Layer.Baseline:=Body.Baseline;
+    Layer.Transform.Layout(X,Y,Angle,OX,OY,Layer.W,Layer.H,Layer.Baseline);
+    if (Name<>'includegraphics') and (NativeBoxDepth=1) and (Turns=1) then Body.Scale(Layer.Transform.RasterScale(Body.W,Body.H));
+    Layer.HasInkMetric:=True; Layer.InkAbove:=Layer.Baseline; Layer.InkBelow:=Layer.H-Layer.Baseline;
+    Body:=Layer;
+  end;
+  procedure Resize(const X,Y,Limit:string; Full:Boolean);
+  var A,B:Double; Above:Integer;
+  begin
+    Above:=Body.Baseline; if Full then Above:=Body.H;
+    A:=1; B:=1;
+    if (X<>'!') and (Body.NaturalWidth>0) then A:=Dim(X,Body.W)/Body.NaturalWidth;
+    if (Y<>'!') and (Above>0) then B:=Dim(Y,Above)/Above;
+    if X='!' then A:=B else if Y='!' then B:=A;
+    if Limit='min' then A:=Max(1.0,Max(A,B))
+    else if Limit='max' then A:=Min(1.0,Min(A,B))
+    else if Keep then A:=Min(A,B) else begin Transform(A,B); Exit; end;
+    Transform(A,A);
+  end;
+  procedure Rotate(const Angle,Args:string; Centered:Boolean);
+  var X,Y:Double; Ch:Char; N:Integer; Key,Value:string;
+  begin
+    X:=0; Y:=Body.Baseline; Units:=360;
+    if Centered then begin X:=Body.W/2; Y:=Body.H/2; end;
+    N:=1;
+    while N<=Length(Args) do begin
+      SplitTeXOption(NextTeXListItem(Args,N),Key,Value);
+      case Key of
+        'origin':for Ch in Value do case Ch of
+          'l':X:=0; 'r':X:=Body.W;
+          't':Y:=0; 'b':Y:=Body.H; 'B':Y:=Body.Baseline;
+        end;
+        'x':X:=Dim(Value); 'y':Y:=Body.Baseline-Dim(Value);
+        'units':Units:=TeXDecimal(Value,360);
+      end;
+    end;
+    if Abs(Units)>1E-6 then Transform(1,1,Frac(TeXDecimal(Angle,0)/Units)*360,X,Y);
+  end;
+  procedure Flush;
+  begin
+    if (XSpec<>'!') or (YSpec<>'!') then Resize(XSpec,YSpec,'',Total)
+    else if ImageScale<>1 then Transform(ImageScale,ImageScale);
+    ImageScale:=1;
+    XSpec:='!'; YSpec:='!';
+  end;
+  procedure Pair;
+  var N:Integer;
+  begin
+    XSpec:=V; YSpec:=V;
+    if Copy(V,1,1)<>'{' then Exit;
+    N:=1; XSpec:=ReadTeXArgument(V,N); YSpec:=ReadTeXArgument(V,N);
+  end;
+  procedure PadBox;
+  var Layer:TDraftBox; Border,Inset:Integer;
+  begin
+    Border:=0; Inset:=0;
+    if (K='frame') or (K='fbox') then begin
+      RulePoints:=FStyles.BoxPoints(lmFrameRule,Macros);
+      if RulePoints>0 then Border:=Max(1,Round(RulePoints*FPointPixels));
+      Border:=Max(0,Dim(V,Border));
+      if K='fbox' then Inset:=Max(0,Round(FPointPixels*FStyles.BoxPoints(lmFrameSep,Macros)));
+    end else Inset:=Dim(V);
+    if Turns>=24 then Exit;
+    Inc(Turns); Inc(Inset,Border);
+    Layer:=TDraftBox.Create; Layer.Children.Add(Body); Layer.Color:=FDefaultColor;
+    Body.X:=Inset; Body.Y:=Inset;
+    Layer.W:=Body.W+2*Inset; Layer.H:=Body.H+2*Inset; Layer.Baseline:=Body.Baseline+Inset;
+    if Border>0 then Layer.SetFrame(Border);
+    Body:=Layer;
+  end;
+begin
+  Turns:=0; Keep:=False; Total:=False; ImageScale:=1;
+  case Name of
+    'scalebox':begin SX:=TeXDecimal(Option,1); Transform(SX,TeXDecimal(Second,SX)); end;
+    'reflectbox':Transform(-1,1);
+    'rotatebox':Rotate(Second,Option,Centered);
+    'adjustbox','includegraphics':begin
+      XSpec:='!'; YSpec:='!'; Posn:=1; Origin:=Second;
+      while Posn<=Length(Option) do begin
+        SplitTeXOption(NextTeXListItem(Option,Posn),K,V);
+        case K of
+          'origin':begin Origin:=V; if V='' then Origin:='c'; Continue; end;
+          'scale':if Name='includegraphics' then begin ImageScale:=TeXDecimal(V,1); Continue; end;
+          'keepaspectratio':begin Keep:=V<>'false'; Continue; end;
+          'width':begin XSpec:=V; Continue; end;
+          'height','totalheight':begin YSpec:=V; Total:=K='totalheight'; Continue; end;
+        end;
+        if (Name='includegraphics') and (K<>'angle') then Continue;
+        Flush;
+        case K of
+          'min width','max width':Resize(V,'!',Copy(K,1,3),False);
+          'min height','max height','min totalheight','max totalheight':
+            Resize('!',V,Copy(K,1,3),Pos('total',K)>0);
+          'min size','max size','min totalsize','max totalsize','scale':begin
+            Pair;
+            if K='scale' then begin SX:=TeXDecimal(XSpec,1); Transform(SX,TeXDecimal(YSpec,SX)); end
+            else Resize(XSpec,YSpec,Copy(K,1,3),Pos('total',K)>0);
+            XSpec:='!'; YSpec:='!';
+          end;
+          'reflect':Transform(-1,1);
+          'angle','rotate':Rotate(V,'origin='+Origin,Origin<>'');
+          'frame','fbox','margin','padding':PadBox;
+          'valign':case V of
+            't':Body.Baseline:=Round(0.7*ClassBaseline(DocumentFontSize)*FPointPixels);
+            'T':Body.Baseline:=0;
+            'M':Body.Baseline:=Body.H div 2;
+            'm':Body.Baseline:=Body.H div 2+Dim('1ex');
+            'c':Body.Baseline:=Body.H div 2+Round(0.25*MeasureEm(Size));
+            'b':Body.Baseline:=Body.H-Round(0.3*ClassBaseline(DocumentFontSize)*FPointPixels);
+            'B':Body.Baseline:=Body.H;
+          end;
+          'left','center','right':begin
+            Target:=Max(0,Dim(V,FMathWidth)); W:=Max(0,Target-Body.W);
+            if K='center' then W:=W div 2 else if K='left' then W:=0;
+            if Turns>=24 then Continue;
+            Inc(Turns); Rule:=TDraftBox.Create; Rule.W:=Target; Rule.H:=Body.H; Rule.Baseline:=Body.Baseline;
+            Body.X:=W; Rule.Children.Add(Body); Body:=Rule;
+          end;
+        end;
+      end;
+      Flush;
+    end;
+    else Resize(Option,Second,Copy(Name,1,3),Name[Length(Name)]='*');
+  end;
+end;
 function TParagraphDraft.NativeBox(Node:TMathNode; Size:Integer; Mode:TNativeBoxMode):TDraftBox;
 var Info:TMacroInfo; Name,Align,Value,Pattern,Key:string; Content,Field:TMathNode; State:TMacroRegistry;
     Draft:TParagraphDraft; Body,Rule,Child:TDraftBox;
     I,J,Q,Count,Period,Start,Index,W,H,Depth,Lift,Pad,Stroke,NaturalW,Target,P:Integer; Points,RulePoints:Double;
-    Segments:array of Integer; Entries:TDiagramOptions; Entry:TDiagramOption; Factor:Double; DrawFrame,OldMarks:Boolean;
+    Segments:array of Integer; Factor:Double; DrawFrame,OldMarks:Boolean;
   function HasMeasuredExtent(Box:TDraftBox):Boolean;
   var I:Integer;
   begin
@@ -230,7 +374,7 @@ begin
   if Info.PreviewAdapter='savedbox' then begin
     State:=Macros.Clone; Inc(NativeBoxDepth);
     try
-      State.ApplyDefinitions(Copy(FSource,1,Max(0,MathSourceOffset(Node)-Length(Node.Prefix))));
+      State.ApplyDefinitions(Copy(FSource,1,Max(0,Node.SourceStart)));
       Value:=State.SavedBox(Argument(0));
       if Value='' then Exit(DefinitionBox(Node,Size,FMathWidth));
       Content:=ParseParagraph(Value,State); Draft:=TParagraphDraft.Create;
@@ -398,6 +542,7 @@ begin
     Draft.FVerticalBox:=(Name='vbox') or (Name='vtop');
     Draft.SuppressParagraphIndent:=not Draft.FVerticalBox;
     Draft.HboxLayout:=(Name<>'parbox') and not Draft.FVerticalBox;
+    if Draft.HboxLayout then Draft.HideEnvironmentCaptions:=True;
     { The copied argument starts after its braces. Keep disclosure targets in
       document coordinates, including when a box contains another box. }
     Draft.FControlSourceBase:=FControlSourceBase+MathSourceOffset(Field);
@@ -406,31 +551,15 @@ begin
     Draft.Layout(FCanvas,Content,Target+20,True,FMathBaseSize,nil,FSource,FScale,MeasureEm(FMathBaseSize));
     Body:=Draft.DetachContent(-1); NaturalW:=Body.W;
     if Name='parbox' then NaturalW:=Target;
-    if (Name='minsizebox') or (Name='maxsizebox') then begin
-      Factor:=1;
-      for I:=0 to 1 do if Argument(I)<>'!' then begin
-        if I=0 then W:=Max(1,Body.W) else W:=Max(1,Body.Baseline);
-        Target:=Max(0,Dim(Argument(I),W));
-        if Name='minsizebox' then Factor:=Max(Factor,Target/W) else Factor:=Min(Factor,Target/W);
-      end;
-      Body.Scale(EnsureRange(Factor,0.01,100.0)); NaturalW:=Body.W;
-    end;
-    if Name='adjustbox' then begin
-      Entries:=DiagramOptions(Argument(0));
-      for Entry in Entries do begin
-        Factor:=1;
-        if (Entry.Name='width') or (Entry.Name='max width') or (Entry.Name='min width') then begin
-          Target:=Max(1,Dim(Entry.Value,Body.W));
-          if (Entry.Name='width') or ((Entry.Name='max width') and (Body.W>Target)) or
-            ((Entry.Name='min width') and (Body.W<Target)) then Factor:=Target/Max(1,Body.W);
-        end else if (Entry.Name='height') or (Entry.Name='totalheight') or (Entry.Name='max height') or (Entry.Name='min height') then begin
-          Target:=Max(1,Dim(Entry.Value,Body.H));
-          if (Entry.Name='height') or (Entry.Name='totalheight') or ((Entry.Name='max height') and (Body.H>Target)) or
-            ((Entry.Name='min height') and (Body.H<Target)) then Factor:=Target/Max(1,Body.H);
-        end else if Entry.Name='scale' then Factor:=StrToFloatDef(Entry.Value,1,DefaultFormatSettings);
-        Body.Scale(EnsureRange(Factor,0.01,100.0));
-      end;
-      NaturalW:=Body.W;
+    if IsGraphicBox(Name) or (Name='adjustbox') then begin
+      Key:=''; Value:='';
+      if Name<>'reflectbox' then Key:=Trim(Argument(0));
+      if Name<>'adjustbox' then Value:=Trim(Argument(1));
+      TransformBox(Body,Size,Name,Key,Value,TMathNode(Node.Children[0]).Prefix<>'');
+      Result.Children.Add(Body); Result.MeasureWidth(Body.NaturalWidth);
+      Result.H:=Body.H; Result.Baseline:=Body.Baseline;
+      Result.HasInkMetric:=True; Result.InkAbove:=Result.Baseline; Result.InkBelow:=Result.H-Result.Baseline;
+      Exit;
     end;
     Body.W:=NaturalW; H:=Body.Baseline; Depth:=Max(0,Body.H-H); W:=NaturalW;
     if (Name='makebox') or (Name='framebox') then begin
@@ -461,7 +590,6 @@ begin
     end;
     if Name='parbox' then PositionParagraphBox(Result,Body,Size,Argument(0),Argument(2),Argument(1));
     DrawFrame:=(Name='framebox') or (Name='fbox') or (Name='fcolorbox');
-    if Name='adjustbox' then for Entry in Entries do if Entry.Name='frame' then DrawFrame:=True;
     if DrawFrame or (Name='colorbox') then begin
       Pad:=Max(0,Round(Points*FStyles.BoxPoints(lmFrameSep,Macros)));
       RulePoints:=FStyles.BoxPoints(lmFrameRule,Macros);
@@ -471,18 +599,6 @@ begin
       Inc(Body.X,Pad+Stroke); Body.Y:=Pad+Stroke;
       Inc(Result.W,2*(Pad+Stroke)); Inc(Result.H,2*(Pad+Stroke)); Inc(Result.Baseline,Pad+Stroke);
       Result.SetFrame(Stroke);
-    end;
-    if Name='adjustbox' then for Entry in Entries do begin
-      if (Entry.Name='margin') or (Entry.Name='padding') then begin
-        Pad:=Dim(Entry.Value); Inc(Body.X,Pad); Inc(Body.Y,Pad);
-        Inc(Result.W,2*Pad); Inc(Result.H,2*Pad); Inc(Result.Baseline,Pad);
-      end else if (Entry.Name='center') or (Entry.Name='left') or (Entry.Name='right') then begin
-        Target:=FMathWidth; if Entry.HasValue then Target:=Dim(Entry.Value,Target);
-        W:=Max(0,Target-Result.W); if Entry.Name='center' then W:=W div 2 else if Entry.Name='left' then W:=0;
-        { Keep the frame and its content together inside the alignment box. }
-        Rule:=Result; Result:=TDraftBox.Create; Result.W:=Target; Result.H:=Rule.H; Result.Baseline:=Rule.Baseline;
-        Rule.X:=W; Result.Children.Add(Rule); Result.ID:=Node.ID; Rule.ID:=-1;
-      end;
     end;
     if Name='raisebox' then begin
       Lift:=Dim(Argument(0)); H:=Max(0,Body.Baseline+Lift); Depth:=Max(0,Body.H-Body.Baseline-Lift);

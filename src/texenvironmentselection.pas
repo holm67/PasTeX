@@ -12,7 +12,7 @@ begin
   if (A>=B) or (Pos('\begin',Source)=0) or (Pos('\end',Source)=0) then Exit;
   P:=1; Stack:=nil; Ranges:=nil;
   while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if Source[P]<>'\' then begin Inc(P); Continue; end;
     Q:=P; if ReadTeXDefinition(Source,Q) then begin P:=Q; Continue; end;
     L:=P-1; Cmd:=ReadBodyCommand(Source,P);

@@ -4,6 +4,7 @@ unit TeXTextStyle;
 interface
 uses TeXMacros, MathSpacing, TeXDimensions, TeXFontShapes, TeXFontData;
 type
+  TListFlex=record TopShrink,PartShrink,ItemStretch,ItemShrink:Byte; end;
   PTeXTextStyle=^TTeXTextStyle;
   TTeXTextStyle=record
     Encoding,Roman,Sans,Mono,DefaultFamily,Family,Series,Shape,SizeName,CJKFamily,CJKSizeScheme,CJKLineStretch:string;
@@ -32,6 +33,7 @@ procedure TextCJKGlue(const Style:TTeXTextStyle; LineWidth,Indent:Double; out St
 procedure ClearFontSizes;
 procedure SetMathSizes(out Size:TTeXMathSize; Points:Double; const Directory:string; Registry:TMacroRegistry);
 function TextScriptPoints(Points:Double; const Directory:string; Registry:TMacroRegistry=nil):Double;
+function TextListFlex(const Style:TTeXTextStyle; Depth:Integer):TListFlex;
 procedure TextListSpacing(const Style:TTeXTextStyle; Depth:Integer; const Directory:string; out Top,Between:Double; Item:PDouble=nil; Paragraph:PDouble=nil);
 function TextListPartSkip(const Style:TTeXTextStyle; Depth:Integer; const Directory:string):Double;
 procedure TextDisplaySpacing(const Style:TTeXTextStyle; ShortLine:Boolean; const Directory:string;
@@ -182,6 +184,23 @@ begin
   if Depth=1 then Result:=SizeTables[Base].Values['@listii']
   else if Depth>1 then Result:=SizeTables[Base].Values['@listiii']
   else if SizeTables[Base].Values['@list:'+Style.SizeName]<>'' then Result:=SizeTables[Base].Values['@list:'+Style.SizeName];
+end;
+function TextListFlex(const Style:TTeXTextStyle; Depth:Integer):TListFlex;
+{ Natural list lengths come from the class. The standard size files use
+  these allowances in points for topsep, partopsep and itemsep + parsep. }
+var Base:Integer;
+begin
+  Base:=EnsureRange(Round(Style.BasePoints),10,12);
+  Result.PartShrink:=1+Ord((Base=12) and (Depth<2));
+  Result.TopShrink:=1; Result.ItemShrink:=2; Result.ItemStretch:=2;
+  if Depth>1 then begin Result.ItemStretch:=1; Result.ItemShrink:=1; end
+  else if Depth=0 then begin
+    if Style.SizeName='footnotesize' then begin
+      Result.TopShrink:=1+Ord(Base>10); if Base=12 then Result.ItemStretch:=4;
+    end else if Style.SizeName='small' then begin
+      Result.TopShrink:=2+3*Ord(Base=12); if Base>10 then Result.ItemStretch:=4;
+    end else begin Result.TopShrink:=Base-6; Result.ItemStretch:=4+Ord(Base=12); end;
+  end;
 end;
 procedure TextListSpacing(const Style:TTeXTextStyle; Depth:Integer; const Directory:string; out Top,Between:Double; Item:PDouble; Paragraph:PDouble);
 const SmallTop:array[10..12] of Double=(4,6,9);
@@ -458,7 +477,7 @@ var P,Q:Integer; Command:string; Font:TDocumentFont; Assignment:TLayoutLengthAss
 begin
   P:=1;
   while P<=Length(Code) do begin
-    if Code[P]='%' then begin while (P<=Length(Code)) and (Code[P]<>#10) do Inc(P); Continue; end;
+    if Code[P]='%' then begin P:=TeXLineEnd(Code,P); Continue; end;
     if Code[P]<>'\' then begin Inc(P); Continue; end;
     if ReadDocumentFont(Code,P,Font) then Continue;
     Q:=P; if ReadTeXDefinition(Code,Q) then begin P:=Q; Continue; end;
@@ -613,7 +632,7 @@ begin
   Family('rmdefault',Result.Roman); Family('sfdefault',Result.Sans); Family('ttdefault',Result.Mono);
   Header:=TeXStylePreamble(Preamble); Declarations:=''; DocumentDefinitions:=''; P:=1; SizeExplicit:=False;
   while P<=Length(Header) do begin
-    if Header[P]='%' then begin while (P<=Length(Header)) and (Header[P]<>#10) do Inc(P); Continue; end;
+    if Header[P]='%' then begin P:=TeXLineEnd(Header,P); Continue; end;
     if Header[P]<>'\' then begin Inc(P); Continue; end;
     if ReadDocumentFont(Header,P,Font) then Continue;
     Q:=P; if ReadTeXDefinition(Header,Q) then begin DocumentDefinitions:=DocumentDefinitions+Copy(Header,P,Q-P); P:=Q; Continue; end;
@@ -671,7 +690,9 @@ begin
   else if Value='\ttdefault' then Result.Family:=Result.Mono
   else if (Value<>'') and (Pos('\',Value)=0) then Result.Family:=Value;
   Result.DefaultFamily:=Result.Family; Result.DefaultEncoding:=Result.Encoding;
-  if Result.CJKSizeScheme<>'' then Result.BasePoints:=Result.Points;
+  { CTeX sets the font in bp, while list and display glue follow the class. }
+  if Result.CJKSizeScheme='5' then Result.BasePoints:=10
+  else if Result.CJKSizeScheme='-4' then Result.BasePoints:=12;
   if Registry<>nil then begin Info:=Registry.Find('baselinestretch'); if Info<>nil then Result.Spread:=Max(0,TeXDecimal(Info.Body,Result.Spread)); end;
   { Run only declarations at top level, leaving macro definitions opaque. }
   if ApplyDeclarations then begin

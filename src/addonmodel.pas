@@ -11,9 +11,11 @@ type
   TEditorAddon=class
   private
     FHandle:TLibHandle;
+    FStamp:string;
     FCall:TPluginCall;
     FFree:TPluginFree;
     procedure OpenLibrary;
+    function ReadDescriptor:UTF8String;
   public
     ID,Name,Executable,Description,ManifestPath:string;
     Installed,Enabled:Boolean;
@@ -42,12 +44,14 @@ function ExtensionCompileSteps:TJSONArray;
 function CachedExtensionPath(const ID,Executable:string):string;
 procedure CacheExtensionPath(const ID,Executable,Path:string);
 implementation
-uses JSONUTF8, ToolJobs, IniFiles, AtomicFiles;
+uses JSONUTF8, ToolJobs, IniFiles, AtomicFiles, SourceBuffers;
 type TPluginVersion=function:LongWord; cdecl;
      TPluginDescribe=function:PChar; cdecl;
 var SyntaxRevision:LongInt=0;
     PathLock,StateLock:TRTLCriticalSection;
     KnownPaths:array of record ID,Executable,Path:string; end;
+    Descriptors:array[0..63] of record Key:string; Text:UTF8String; end;
+    NextDescriptor:Integer;
 function ExtensionRevision:QWord;
 begin Result:=InterlockedCompareExchange(SyntaxRevision,0,0); end;
 function CachedExtensionPath(const ID,Executable:string):string;
@@ -87,19 +91,43 @@ procedure TEditorAddon.OpenLibrary;
 var Version:TPluginVersion;
 begin
   if FHandle<>NilHandle then Exit;
+  if (FStamp='') or (FStamp<>PreviewFileStamp(ManifestPath)) then
+    raise Exception.Create('The plug-in file changed. Reopen the plug-in manager.');
   FHandle:=Dynlibs.LoadLibrary(ManifestPath); if FHandle=NilHandle then raise Exception.Create('Cannot load '+ManifestPath+': '+GetLoadErrorStr);
   Pointer(Version):=GetProcedureAddress(FHandle,'pastex_plugin_abi');
   Pointer(FCall):=GetProcedureAddress(FHandle,'pastex_plugin_call'); Pointer(FFree):=GetProcedureAddress(FHandle,'pastex_plugin_free');
   if not Assigned(Version) or not Assigned(FCall) or not Assigned(FFree) then begin Unload; raise Exception.Create('Missing PasTeX plug-in exports'); end;
   if Version()<>PluginABI then begin Unload; raise Exception.Create('Unsupported PasTeX plug-in ABI'); end;
 end;
-procedure TEditorAddon.LoadLibraryFile(const Path:string);
-var Describe:TPluginDescribe; Buffer:PChar; Data:TJSONData; C:Char; I:Integer; Candidate:string;
+function TEditorAddon.ReadDescriptor:UTF8String;
+var Describe:TPluginDescribe; Buffer:PChar; I:Integer; Key:string;
 begin
-  ManifestPath:=ExpandFileName(Path); OpenLibrary; Pointer(Describe):=GetProcedureAddress(FHandle,'pastex_plugin_describe');
-  if not Assigned(Describe) then raise Exception.Create('Missing plug-in descriptor export');
-  Buffer:=Describe(); if Buffer=nil then raise Exception.Create('Empty plug-in descriptor');
-  try Data:=ParseJSONUTF8(UTF8String(Buffer)); finally FFree(Buffer); end;
+  { Keep a copy of the metadata. A catalog can serve menus, completions and
+    document formats without holding every library open. }
+  Key:=ManifestPath+#0+FStamp;
+  EnterCriticalSection(StateLock);
+  try
+    for I:=0 to High(Descriptors) do if Descriptors[I].Key=Key then Exit(Descriptors[I].Text);
+  finally LeaveCriticalSection(StateLock); end;
+  try
+    OpenLibrary; Pointer(Describe):=GetProcedureAddress(FHandle,'pastex_plugin_describe');
+    if not Assigned(Describe) then raise Exception.Create('Missing plug-in descriptor export');
+    Buffer:=Describe(); if Buffer=nil then raise Exception.Create('Empty plug-in descriptor');
+    try Result:=UTF8String(Buffer); finally FFree(Buffer); end;
+  finally Unload; end;
+  if Length(Result)>65536 then Exit;
+  EnterCriticalSection(StateLock);
+  try
+    Descriptors[NextDescriptor].Key:=Key; Descriptors[NextDescriptor].Text:=Result;
+    NextDescriptor:=(NextDescriptor+1) mod Length(Descriptors);
+  finally LeaveCriticalSection(StateLock); end;
+end;
+procedure TEditorAddon.LoadLibraryFile(const Path:string);
+var Data:TJSONData; C:Char; I:Integer; Candidate:string;
+begin
+  Unload; Installed:=False; Enabled:=False;
+  ManifestPath:=ExpandFileName(Path); FStamp:=PreviewFileStamp(ManifestPath);
+  Data:=ParseJSONUTF8(ReadDescriptor);
   if not (Data is TJSONObject) then begin Data.Free; raise Exception.Create('A plug-in descriptor must be an object'); end;
   FreeAndNil(Manifest); Manifest:=TJSONObject(Data); ID:=Manifest.Get('id','');
   if ID='' then raise Exception.Create('The plug-in ID is empty');
@@ -203,10 +231,7 @@ begin
         A.Enabled:=Item.Get('enabled',A.Enabled); A.Installed:=Item.Get('installed',A.Installed); A.Executable:=Item.Get('executable',A.Executable);
       end;
     except on E:Exception do Warning:=Warning+'Plug-in settings could not be read: '+E.Message+LineEnding; end;
-  finally
-    Data.Free; Lines.Free;
-    for I:=0 to Count-1 do begin A:=TEditorAddon(Items[I]); if not A.Installed or not A.Enabled then A.Unload; end;
-  end;
+  finally Data.Free; Lines.Free; end;
 end;
 procedure TEditorAddons.Save;
 var Entries:TJSONArray; I:Integer; A:TEditorAddon; Path:string;

@@ -17,9 +17,10 @@ type
   TQuantityLookup=function(const Name,Source:string; var Position:Integer; out Amount:TTeXQuantity):Boolean of object;
   TLengthMetric=(lmEm,lmEx,lmLineWidth,lmHSize,lmColumnWidth,lmTextWidth,lmTextHeight,lmPaperWidth,lmPaperHeight,
     lmWidth,lmHeight,lmDepth,lmMarginWidth,lmMarginSep,lmMarginPush,lmColumnSep,lmMathSurround,
-    lmTopSkip,lmBaseline,lmLineSkip,lmLineSkipLimit,lmParSkip,lmEmergencyStretch,lmParIndent,lmLeftSkip,lmRightSkip,lmParFillSkip,
+    lmMaxDepth,lmTopSkip,lmBaseline,lmLineSkip,lmLineSkipLimit,lmParSkip,lmEmergencyStretch,lmParIndent,lmLeftSkip,lmRightSkip,lmParFillSkip,
     lmAboveDisplay,lmBelowDisplay,lmAboveShort,lmBelowShort,lmSpaceSkip,lmXSpaceSkip,lmScriptSpace,lmNullDelimiter,
     lmFrameSep,lmFrameRule,lmTabColSep,lmArrayColSep,lmArrayRuleWidth,lmDoubleRuleSep,lmExtraRowHeight,lmJot,
+    lmMathIndent,lmMultlineGap,lmMultlineTagGap,lmUnitLength,
     lmHeavyRuleWidth,lmLightRuleWidth,lmMidRuleWidth,lmAboveRuleSep,lmBelowRuleSep);
   TBoxMetric=lmFrameSep..lmBelowRuleSep;
   TDisplayMetric=lmAboveDisplay..lmBelowShort;
@@ -137,7 +138,8 @@ begin
   Result.Put(lmFrameSep,3); Result.Put(lmFrameRule,0.4); Result.Put(lmTabColSep,6);
   Result.Put(lmArrayColSep,5); Result.Put(lmArrayRuleWidth,0.4); Result.Put(lmColumnSep,10);
   Result.Put(lmDoubleRuleSep,2); Result.Put(lmExtraRowHeight,0);
-  Result.Put(lmJot,3);
+  Result.Put(lmJot,3); Result.Put(lmUnitLength,1);
+  Result.Put(lmMathIndent,2.5*Em); Result.Put(lmMultlineGap,10); Result.Put(lmMultlineTagGap,10);
   Result.Put(lmHeavyRuleWidth,0.08*Em); Result.Put(lmLightRuleWidth,0.05*Em);
   Result.Put(lmMidRuleWidth,0.03*Em); Result.Put(lmAboveRuleSep,0.4*0.430556*Em);
   Result.Put(lmBelowRuleSep,0.65*0.430556*Em);
@@ -150,6 +152,7 @@ function LayoutMetric(const Name:string; out Metric:TLengthMetric):Boolean;
 var Display:TDisplayMetric;
 begin
   case Name of
+    'maxdepth':Metric:=lmMaxDepth;
     'topskip':Metric:=lmTopSkip;
     'baselineskip':Metric:=lmBaseline;
     'lineskip':Metric:=lmLineSkip;
@@ -208,6 +211,10 @@ begin
     'tabcolsep':Metric:=lmTabColSep;
     'arraycolsep':Metric:=lmArrayColSep;
     'jot':Metric:=lmJot;
+    'mathindent':Metric:=lmMathIndent;
+    'multlinegap':Metric:=lmMultlineGap;
+    'multlinetaggap':Metric:=lmMultlineTagGap;
+    'unitlength':Metric:=lmUnitLength;
     'arrayrulewidth':Metric:=lmArrayRuleWidth;
     'doublerulesep':Metric:=lmDoubleRuleSep;
     'extrarowheight':Metric:=lmExtraRowHeight;

@@ -51,10 +51,12 @@ type
   end;
   TTeXDocument = class
   private
-    type TBlockDeclarations=record
+    type TSourceCache=record Text,Header,Footer:string; end;
+    TBlockDeclarations=record
       Source,Text:string;
       Offset:Integer;
       Packages:TPackageUses;
+      CJK:Boolean;
     end;
   private
     FBlocks:TStringList;
@@ -62,10 +64,13 @@ type
     FOffsets:array of Integer;
     FIndexed:Boolean;
     FBlockDeclarations:array of TBlockDeclarations;
-    FDeclarations:string;
+    FDeclarations,FDeclarationHeader:string;
+    FSnapshot,FProjectSnapshot:TSourceCache;
+    FShortVerbs:TSysCharSet;
     FDeclarationRevision,FBlockRevision:QWord;
-    FDeclarationsIndexed:Boolean;
-    FRequiredPackages:TPackageUses;
+    FDeclarationsIndexed,FBodyCJK:Boolean;
+    FRequiredPackages,FPreamblePackages,FObservedPackages:TPackageUses;
+    function CachedSource(var Cache:TSourceCache; const Header,Footer:string):string;
     function GetHistory:TDocumentHistory;
     function ParseSource(const Source:string; FullFile:Boolean):Integer;
     procedure IndexBlocks;
@@ -80,6 +85,9 @@ type
     property History:TDocumentHistory read GetHistory;
     procedure Assign(Other:TTeXDocument);
     function RequiredPackages:TPackageUses;
+    function TakePackageChanges:TPackageUses;
+    function SourceHasCJK:Boolean;
+    function BlockHasCJK(Index:Integer):Boolean;
     function EditParagraph(Index:Integer; const Value:string; var Anchor,Caret:Integer):Boolean;
     procedure Parse(const Source: string);
     { Returns the index of a single changed paragraph, or -1. }
@@ -88,6 +96,7 @@ type
     function BodyEnd:Integer;
     function BodyCaretLimit(AtEnd:Boolean):Integer;
     function Source: string;
+    function ProjectSource(const Header,Footer:string):string;
     function SourceWith(const Header,Footer:string; First:Integer=0; After:Integer=MaxInt):string;
     function PreviewSource: string;
     function SourceOffset(BlockIndex,LocalOffset:Integer):Integer;
@@ -96,6 +105,7 @@ type
     function DeclarationRevision:QWord;
     procedure LocateOffset(Offset:Integer; out BlockIndex,LocalOffset:Integer);
   end;
+function WordEditRange(const Before,After:string; out First,OldEnd,NewEnd:Integer):Boolean;
 function CompilableTeXDocument(const Source:string):Boolean;
 function HasTeXDocumentClass(const Source:string):Boolean;
 function IsGeneratedTeXCommand(const Command:string):Boolean;
@@ -105,7 +115,7 @@ function IsGeneratedTeXBlock(const Source:string):Boolean;
 
 implementation
 
-uses FormulaRender, TeXMacros, TeXSectioning, BeamerModel, SourceRanges;
+uses FormulaRender, TeXMacros, TeXSectioning, BeamerModel, SourceRanges, TeXUnicode;
 type
   TDocumentBlocks=class(TStringList)
   private
@@ -123,6 +133,8 @@ begin
     during a grouped edit, before TStringList delivers its OnChange event. }
   if FDocument<>nil then begin
     Inc(FDocument.FBlockRevision); FDocument.FIndexed:=False; FDocument.FDeclarationsIndexed:=False;
+    FDocument.FSnapshot.Text:='';
+    if FDocument.FProjectSnapshot.Text<>'' then FDocument.FProjectSnapshot:=Default(TTeXDocument.TSourceCache);
   end;
   inherited;
 end;
@@ -140,20 +152,32 @@ begin
   Inc(Position,Length(Text));
 end;
 procedure TTeXDocument.IndexDeclarations;
-var I,Size,Position:Integer; Changed:Boolean; BlockText,AllDeclarations:string;
+var I,Size,Position:Integer; Changed:Boolean; BlockText,AllDeclarations,Visible:string; Delimiters:TSysCharSet;
 begin
+  if FDeclarationHeader<>Preamble then begin
+    Delimiters:=ShortVerbDelimiters(Preamble); FDeclarationHeader:=Preamble;
+    if PreambleOnly then FPreamblePackages:=[]
+    else FPreamblePackages:=ScanPackageUses(Preamble)*PreamblePackageUses;
+    if Delimiters<>FShortVerbs then begin
+      FShortVerbs:=Delimiters; FBlockDeclarations:=nil; FDeclarationsIndexed:=False;
+    end;
+  end;
   if FDeclarationsIndexed then Exit;
   SetLength(FBlockDeclarations,FBlocks.Count);
-  Size:=0; Changed:=False; FRequiredPackages:=[];
+  Size:=0; Changed:=False; FRequiredPackages:=[]; FBodyCJK:=False;
   for I:=0 to High(FBlockDeclarations) do with FBlockDeclarations[I] do begin
     if Source<>FBlocks[I] then begin
-      Source:=FBlocks[I]; BlockText:=TeXContextDeclarations(Source,False,True);
-      Packages:=ScanPackageUses(Source);
+      Source:=FBlocks[I]; Visible:=MaskShortVerbs(Source,FShortVerbs);
+      BlockText:=TeXContextDeclarations(Visible,False,True);
+      Packages:=ScanPackageUses(Visible);
+      { Source fonts cover comments and literal text as well as printed text. }
+      CJK:=(puChinese in Packages) or ContainsCJK(Source);
       if BlockText<>Text then begin
         Text:=BlockText; Changed:=True;
       end;
     end;
     Offset:=Size; Inc(Size,Length(Text)); FRequiredPackages:=FRequiredPackages+Packages;
+    if CJK then FBodyCJK:=True;
   end;
   if Changed or (Size<>Length(FDeclarations)) then begin
     { Store the declaration stream once, with a prefix boundary per block. }
@@ -165,27 +189,35 @@ begin
 end;
 function TTeXDocument.RequiredPackages:TPackageUses;
 begin IndexDeclarations; Result:=FRequiredPackages; end;
+function TTeXDocument.TakePackageChanges:TPackageUses;
+var Current:TPackageUses;
+begin
+  IndexDeclarations;
+  Current:=FRequiredPackages+FPreamblePackages;
+  Result:=Current >< FObservedPackages;
+  FObservedPackages:=Current;
+end;
+function TTeXDocument.SourceHasCJK:Boolean;
+begin IndexDeclarations; Result:=FBodyCJK or ContainsCJK(Preamble) or ContainsCJK(Ending); end;
+function TTeXDocument.BlockHasCJK(Index:Integer):Boolean;
+begin IndexDeclarations; Result:=FBlockDeclarations[Index].CJK; end;
 
 function TTeXDocument.EditParagraph(Index:Integer; const Value:string; var Anchor,Caret:Integer):Boolean;
-var OldKeys,NewKeys:TStringList; Previous,Text,Updated:string; J,Dummy:Integer;
+var Changes:TLabelRenames; Previous,Text,Updated:string; J,Dummy:Integer;
 begin
-  Result:=False; Previous:=Blocks[Index]; Blocks[Index]:=Value;
-  if (Pos('\label',Previous)=0) or (Pos('\label',Value)=0) then Exit;
-  OldKeys:=TStringList.Create; NewKeys:=TStringList.Create;
+  Previous:=Blocks[Index]; Blocks[Index]:=Value;
+  Changes:=ChangedLabels(Previous,Value); Result:=Changes<>nil; if not Result then Exit;
   try
-    ChangedLabels(Previous,Value,OldKeys,NewKeys);
-    if OldKeys.Count=0 then Exit;
     Dummy:=0;
-    Preamble:=RenameReferenceKeys(Preamble,OldKeys,NewKeys,Dummy);
-    Ending:=RenameReferenceKeys(Ending,OldKeys,NewKeys,Dummy);
+    Preamble:=Changes.Apply(Preamble,Dummy);
+    Ending:=Changes.Apply(Ending,Dummy);
     for J:=0 to Blocks.Count-1 do begin
       Text:=Blocks[J];
-      if J=Index then Updated:=RenameReferenceKeys(Text,OldKeys,NewKeys,Caret,@Anchor)
-      else Updated:=RenameReferenceKeys(Text,OldKeys,NewKeys,Dummy);
+      if J=Index then Updated:=Changes.Apply(Text,Caret,@Anchor)
+      else Updated:=Changes.Apply(Text,Dummy);
       if Text<>Updated then Blocks[J]:=Updated;
     end;
-    Result:=True;
-  finally NewKeys.Free; OldKeys.Free; end;
+  finally Changes.Free; end;
 end;
 
 function TTeXDocument.DeclarationOffset(BlockIndex:Integer):Integer;
@@ -223,12 +255,12 @@ begin
   Result:=(Command='maketitle') or IsContentsTeXCommand(Command) or (Command='bibliography') or
     (Command='printbibliography') or (Command='printbibliogrphy');
 end;
-function BibliographySetupOnly(const Source:string):Boolean;
-var P:Integer; Command:string;
+function BibliographySetupOnly(const Source:string; P,After:Integer):Boolean;
+var Command:string;
 begin
-  Result:=True; P:=1;
-  while P<=Length(Source) do begin
-    SkipTeXSpace(Source,P); if P>Length(Source) then Break;
+  Result:=True;
+  while P<After do begin
+    SkipTeXSpace(Source,P); if P>=After then Break;
     if Source[P]<>'\' then Exit(False); Command:=ReadTeXCommand(Source,P);
     if (Command<>'bibliographystyle') and (Command<>'nocite') then Exit(False);
     SkipTeXSpace(Source,P); ReadTeXGroup(Source,P,'{','}');
@@ -258,6 +290,7 @@ procedure TTeXDocument.Assign(Other:TTeXDocument);
 begin
   if Other=Self then Exit;
   Blocks.Assign(Other.Blocks); Preamble:=Other.Preamble; Ending:=Other.Ending; PreambleOnly:=Other.PreambleOnly;
+  FSnapshot:=Other.FSnapshot; FProjectSnapshot:=Other.FProjectSnapshot;
 end;
 
 {$I documenthistory.inc}
@@ -287,6 +320,8 @@ function TTeXDocument.ParseSource(const Source:string; FullFile:Boolean):Integer
 var
   Header:TTeXHeader;
   Body,Env,Math,Command,OldEnding,OldHeader:string;
+  Unclosed:TUnclosedTests;
+  ShortVerbs:TSysCharSet;
   I,J,Start,Depth,Environments,Block,Changed:Integer;
   Q:Integer;
   C: Char;
@@ -301,12 +336,18 @@ var
       Blocks.Add(Copy(Body,Start,Count)); Changed:=-1;
     end else begin
       Old:=Blocks[Block];
-      if (Length(Old)<>Count) or ((Count>0) and not CompareMem(PChar(Old),@Body[Start],Count)) then begin
+      if (Length(Old)<>Count) or ((Count>0) and not CompareMem(PChar(Old),PChar(Body)+Start-1,Count)) then begin
         Blocks[Block]:=Copy(Body,Start,Count);
         if Changed=-2 then Changed:=Block else Changed:=-1;
       end;
     end;
     Start:=After; Inc(Block);
+  end;
+  procedure EndPrecedingText;
+  var K:Integer;
+  begin
+    K:=Start; while (K<I) and (Body[K]<=' ') do Inc(K);
+    if K<I then Emit(I);
   end;
   function GeneratedEnd(P:Integer):Integer;
   begin
@@ -327,49 +368,60 @@ var
     SkipTeXSpace(Body,P); Result:=P;
   end;
 begin
-  Result:=-1; Block:=0; Changed:=-2;
+  { The caller may be passing a field of this document. Retain its bytes
+    across edits and scan by absolute position in the same string. }
+  Body:=Source; Result:=-1; Block:=0; Changed:=-2;
   OldEnding:=Ending; Ending:=''; OldHeader:=Preamble;
-  Header:=TeXHeader(Source);
+  Header:=TeXHeader(Body);
   PreambleOnly:=FullFile and ((Header.ClassAt=0) or (Header.BeginAt=0));
-  if PreambleOnly then begin Blocks.Clear; Preamble:=Source; Exit; end;
-  Preamble:=Copy(Source,1,Header.Size);
-  Body:=Copy(Source,Header.Size+1,MaxInt);
+  if PreambleOnly then begin Blocks.Clear; Preamble:=Body; Exit; end;
+  Preamble:=Copy(Body,1,Header.Size);
+  ShortVerbs:=ShortVerbDelimiters(Preamble);
   Presentation:=BeamerSettings(Preamble).Enabled;
-  I := 1;
-  Start := 1;
+  I:=Header.Size+1; Start:=I;
   Depth := 0;
   Environments := 0;
   Math := '';
   while I <= Length(Body) do
   begin
     C := Body[I];
+    if (C in ShortVerbs) and SkipShortVerb(Body,I) then Continue;
     if C = '%' then
     begin
-      while (I <= Length(Body)) and (Body[I] <> #10) do Inc(I);
+      I:=TeXLineEnd(Body,I);
       Continue;
     end;
     if C = '\' then
     begin
-      Q:=I; if ReadTeXDefinition(Body,Q) or SkipTeXLiteral(Body,Q) then begin I:=Q; Continue; end;
-      if SkipTeXConditional(Body,Q) then begin I:=Q; Continue; end;
-      Q:=I; Command:=ReadTeXCommand(Body,Q);
+      Q:=I;
+      if SkipTeXConditional(Body,Q,@Unclosed,ShortVerbs) then begin I:=Q; Continue; end;
+      Q:=I; if not ReadVisibleCommand(Body,Q,Command) or SkipURLTarget(Body,Command,Q) then begin I:=Q; Continue; end;
       if (Depth=0) and (Environments=0) and (Math='') then
       begin
         if Presentation and ReadBeamerFrame(Body,I,Frame) then begin
           J:=Frame.After; while (J<=Length(Body)) and (Body[J] in [' ',#9,#10,#13]) do Inc(J);
           Emit(J); I:=J; Continue;
         end;
+        if not Presentation and ((Command='twocolumn') or (Command='onecolumn')) then begin
+          EndPrecedingText;
+          J:=Q; SkipTeXSpace(Body,J);
+          if (Command='twocolumn') and (Copy(Body,J,1)='[') then begin
+            ReadTeXGroup(Body,J,'[',']',False,@Closed);
+            if Closed then begin SkipTeXSpace(Body,J); Emit(J); I:=J; Continue; end;
+          end;
+        end;
         J:=GeneratedEnd(Q);
         if (J>0) and not Presentation then begin
           { Generated material is a separate read-only object, even when
             adjacent commands have no blank source line between them. }
-          if not BibliographySetupOnly(Copy(Body,Start,I-Start)) then Emit(I);
+          if not BibliographySetupOnly(Body,Start,I) then Emit(I);
           Emit(J); I:=J; Continue;
         end;
         J:=HeadingEnd(Q);
         if (J>0) and not Presentation then
         begin
-          if Trim(Copy(Body,Start,I-Start))<>'' then Emit(I);
+          Q:=Start; while (Q<I) and (Body[Q]<=' ') do Inc(Q);
+          if Q<I then Emit(I);
           { A run-in heading starts a paragraph, but source blank lines after
             its title do not separate it from the following text (@xsect). }
           if (Command<>'paragraph') and (Command<>'subparagraph') then Emit(J);
@@ -390,6 +442,16 @@ begin
            (Depth=0) and (Environments=0) then begin
           Ending:=Copy(Body,I,MaxInt); Break;
         end;
+        if ((Env='landscape') or (Env='figure*') or (Env='table*') or
+            (Env='multicols') or (Env='multicols*')) and
+           (Depth=0) and (Math='') and not Presentation then begin
+          { Width changes need their own measure, even beside running text. }
+          if (Command='begin') and (Environments=0) then EndPrecedingText
+          else if (Command='end') and (Environments=1) then begin
+            while (Q<=Length(Body)) and (Body[Q]<=' ') do Inc(Q);
+            Emit(Q);
+          end;
+        end;
         if Env<>'' then
           if Command='begin' then Inc(Environments)
           else if Environments>0 then Dec(Environments);
@@ -406,15 +468,14 @@ begin
       if Copy(Body, I, 2) = '$$' then begin Env := '$$'; Inc(I); end;
       if Math = Env then Math := '' else if Math = '' then Math := Env;
     end
-    else if (C = #10) and not Presentation and (Depth = 0) and (Environments = 0) and (Math = '') then
+    else if SourceLineEndsAt(Body,I) and not Presentation and (Depth = 0) and (Environments = 0) and (Math = '') then
     begin
       J := I + 1;
-      while (J <= Length(Body)) and (Body[J] in [' ', #9, #13]) do Inc(J);
-      if (J <= Length(Body)) and (Body[J] = #10) then
+      while (J <= Length(Body)) and (Body[J] in [' ', #9]) do Inc(J);
+      if (J <= Length(Body)) and (Body[J] in [#10,#13]) then
       begin
         while (J <= Length(Body)) and (Body[J] in [' ', #9, #13, #10]) do Inc(J);
-        if (Trim(Copy(Body, Start, J - Start)) <> '') and
-           not BibliographySetupOnly(Copy(Body,Start,J-Start)) then Emit(J);
+        if not BibliographySetupOnly(Body,Start,J) then Emit(J);
         I := J - 1;
       end;
     end;
@@ -424,6 +485,7 @@ begin
   if Block<Blocks.Count then begin
     while Block<Blocks.Count do Blocks.Delete(Blocks.Count-1);
   end else if (Changed>=0) and (OldHeader=Preamble) and (OldEnding=Ending) then Result:=Changed;
+  FSnapshot.Text:=Body; FSnapshot.Header:=Preamble; FSnapshot.Footer:=Ending;
 end;
 
 procedure TTeXDocument.Parse(const Source:string);
@@ -444,22 +506,31 @@ end;
 function TTeXDocument.BodyEnd:Integer;
 begin Result:=SourceOffset(Blocks.Count,0); end;
 
-function TTeXDocument.EditWord(Index:Integer; const Before,After:string):Boolean;
+function WordEditRange(const Before,After:string; out First,OldEnd,NewEnd:Integer):Boolean;
 const Letters=['a'..'z','A'..'Z','0'..'9',#128..#255];
-var Start,First,OldEnd,NewEnd,P:Integer; Text:string;
+var P:Integer;
 begin
-  { Only a change inside a plain word can bypass the paragraph scanner.
-    TeX syntax, command names and literal or structural fields use ParseFile. }
   Result:=False;
-  if (Index<0) or (Index>=Blocks.Count) then Exit;
-  Start:=SourceOffset(Index,0); Text:=Blocks[Index];
   SourceDifference(Before,After,First,OldEnd,NewEnd);
-  if (First<=Start) or (OldEnd>Start+Length(Text)) or not (Before[First] in Letters) then Exit;
+  { A common space may belong to the inserted word. Test the preceding
+    token as well, so a control word remains a structural edit. }
+  while (First>0) and (Before[First]=' ') do Dec(First);
+  if (First=0) or not (Before[First] in Letters) then Exit;
   P:=First;
-  while (P>Start) and (Before[P] in Letters+['@']) do Dec(P);
-  if (P>Start) and (Before[P]='\') then Exit;
+  while (P>0) and (Before[P] in Letters+['@']) do Dec(P);
+  if (P>0) and (Before[P]='\') then Exit;
   for P:=First+1 to OldEnd do if not (Before[P] in Letters+[' ']) then Exit;
   for P:=First+1 to NewEnd do if not (After[P] in Letters+[' ']) then Exit;
+  Result:=True;
+end;
+
+function TTeXDocument.EditWord(Index:Integer; const Before,After:string):Boolean;
+var Start,First,OldEnd,NewEnd:Integer; Text:string;
+begin
+  Result:=False;
+  if (Index<0) or (Index>=Blocks.Count) or not WordEditRange(Before,After,First,OldEnd,NewEnd) then Exit;
+  Start:=SourceOffset(Index,0); Text:=Blocks[Index];
+  if (First<=Start) or (OldEnd>Start+Length(Text)) then Exit;
   if (Index>0) and (Pos('\label',Blocks[Index-1])>0) and (Copy(TrimLeft(Text),1,1)='{') then Exit;
   if (Pos('\',Text)>0) and ((Pos('\label',Text)>0) or (Pos('\begin',Text)>0) or
      (Pos('\end',Text)>0) or (Pos('\verb',Text)>0) or (Pos('\Verb',Text)>0) or (Pos('\lstinline',Text)>0) or (Pos('\mintinline',Text)>0) or
@@ -468,8 +539,21 @@ begin
   Result:=True;
 end;
 
-function TTeXDocument.Source: string;
-begin Result:=SourceWith(Preamble,Ending); end;
+function TTeXDocument.CachedSource(var Cache:TSourceCache; const Header,Footer:string):string;
+begin
+  { Navigation, preview and source views share immutable snapshots. }
+  if (Cache.Text='') or (Cache.Header<>Header) or (Cache.Footer<>Footer) then begin
+    Cache.Text:=SourceWith(Header,Footer); Cache.Header:=Header; Cache.Footer:=Footer;
+  end;
+  Result:=Cache.Text;
+end;
+function TTeXDocument.Source:string;
+begin Result:=CachedSource(FSnapshot,Preamble,Ending); end;
+function TTeXDocument.ProjectSource(const Header,Footer:string):string;
+begin
+  if (Header='') and (Footer='') then Exit(Source);
+  Result:=CachedSource(FProjectSnapshot,Header,Footer);
+end;
 
 function TTeXDocument.SourceWith(const Header,Footer:string; First,After:Integer):string;
 var I,P:Integer;

@@ -212,12 +212,12 @@ begin
 end;
 function ReadBeamerFrame(const Source:string; First:Integer; out Frame:TBeamerFrame):Boolean;
 var P,Q,Start,Depth:Integer; Cmd,Name,Value:string; Braced:Boolean;
-  procedure HeaderArgument(var A,B:Integer);
-  var Q:Integer;
+  procedure FrameArgument(var A,B:Integer);
+  var Q:Integer; Closed:Boolean;
   begin
     Q:=P; SkipTeXSpace(Source,Q); if Copy(Source,Q,1)<>'{' then Exit;
-    A:=Q+1; ReadTeXGroup(Source,Q,'{','}'); B:=Q;
-    if Copy(Source,Q-1,1)='}' then Dec(B); P:=Q;
+    A:=Q+1; ReadTeXGroup(Source,Q,'{','}',False,@Closed);
+    B:=Q-Ord(Closed); P:=Q;
   end;
 begin
   Result:=False; Frame:=Default(TBeamerFrame); P:=First; SkipTeXSpace(Source,P); Frame.First:=P;
@@ -235,11 +235,11 @@ begin
     if (Frame.DefaultOverlay<>'') and (Copy(Source,Q,1)='[') then begin Frame.Options:=ReadTeXGroup(Source,Q,'[',']'); P:=Q; end;
   end;
   if Braced then begin
-    SkipTeXSpace(Source,P); if Copy(Source,P,1)<>'{' then Exit;
-    Frame.BodyFirst:=P+1; ReadTeXGroup(Source,P,'{','}'); Frame.After:=P; Frame.BodyAfter:=P;
-    if Copy(Source,P-1,1)='}' then Dec(Frame.BodyAfter);
+    FrameArgument(Frame.BodyFirst,Frame.BodyAfter);
+    if Frame.BodyFirst=0 then Exit;
+    Frame.After:=P;
   end else begin
-    HeaderArgument(Frame.TitleFirst,Frame.TitleAfter); HeaderArgument(Frame.SubtitleFirst,Frame.SubtitleAfter);
+    FrameArgument(Frame.TitleFirst,Frame.TitleAfter); FrameArgument(Frame.SubtitleFirst,Frame.SubtitleAfter);
     Frame.BodyFirst:=P; Depth:=1;
     while NextTeXCommand(Source,P,Cmd,@Start) do begin
       if (Cmd<>'begin') and (Cmd<>'end') then Continue;

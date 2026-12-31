@@ -1,23 +1,7 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
-  procedure PlaceNode(Node:TPrimitive);
-  const Directions:array[0..7] of string=('right','left','above','below','above right','above left','below right','below left');
-  var Direction,Value,Reference,Distance:string; I,K,P:Integer; Other:TPrimitive; DX,DY,Gap,MinX,MinY,MaxX,MaxY:Double;
+  procedure FitNode(Node:TPrimitive; const Value:string);
+  var P,I:Integer; Reference:string; Other:TPrimitive; MinX,MinY,MaxX,MaxY:Double;
   begin
-    for Direction in Directions do begin
-      Value:=PlainLabel(NodeStyle.Values[Direction]); K:=Pos('of ',Value); if K=0 then Continue;
-      Reference:=Trim(Copy(Value,K+3,MaxInt)); I:=Nodes.IndexOf(Reference); if I<0 then Continue; Other:=TPrimitive(Nodes.Objects[I]);
-      Distance:=GlobalStyle.Values['node distance']; P:=Pos(' and ',Distance);
-      if P>0 then if (Direction='right') or (Direction='left') then Distance:=Copy(Distance,P+5,MaxInt) else Distance:=Copy(Distance,1,P-1);
-      Gap:=LengthPoints(Distance,10*72/72.27);
-      Gap:=LengthPoints(Trim(Copy(Value,1,K-1)),Gap); DX:=0; DY:=0;
-      if Pos('right',Direction)>0 then DX:=Other.NodeHalfW+Node.LabelW/2+Gap;
-      if Pos('left',Direction)>0 then DX:=-Other.NodeHalfW-Node.LabelW/2-Gap;
-      if Pos('above',Direction)>0 then DY:=Other.NodeHalfH+Node.LabelH/2+Gap;
-      if Pos('below',Direction)>0 then DY:=-Other.NodeHalfH-Node.LabelH/2-Gap;
-      Node.NodeCenter:=PointAt(Other.NodeCenter.X+DX,Other.NodeCenter.Y+DY); Node.Points[0]:=Node.NodeCenter;
-      Node.AnchorX:=0.5; Node.AnchorY:=0.5; Break;
-    end;
-    Value:=PlainLabel(NodeStyle.Values['fit']); if Value='' then Exit;
     MinX:=MaxDouble; MinY:=MaxDouble; MaxX:=-MaxDouble; MaxY:=-MaxDouble; P:=1;
     while P<=Length(Value) do begin
       SkipTeXSpace(Value,P); Reference:=ReadTeXGroup(Value,P,'(',')'); if Reference='' then Break;
@@ -25,35 +9,116 @@
       MinX:=Min(MinX,Other.NodeCenter.X-Other.NodeHalfW); MaxX:=Max(MaxX,Other.NodeCenter.X+Other.NodeHalfW);
       MinY:=Min(MinY,Other.NodeCenter.Y-Other.NodeHalfH); MaxY:=Max(MaxY,Other.NodeCenter.Y+Other.NodeHalfH);
     end;
-    if MinX=MaxDouble then Exit; Gap:=LengthPoints(NodeStyle.Values['inner sep'],3.33);
+    if MinX=MaxDouble then Exit;
     Node.NodeCenter:=PointAt((MinX+MaxX)/2,(MinY+MaxY)/2); Node.Points[0]:=Node.NodeCenter;
-    Node.LabelW:=MaxX-MinX+2*Gap; Node.LabelH:=MaxY-MinY+2*Gap;
+    Node.LabelW:=MaxX-MinX; Node.LabelH:=MaxY-MinY;
   end;
-  procedure NodeOutline(Node:TPrimitive);
-  var Border:TPrimitive; X,Y,Gap:Double; Center:TDiagramPoint;
-  begin
-    Gap:=LengthPoints(NodeStyle.Values['inner sep'],Scene.FontPoints/3*72/72.27);
-    X:=Max(0.1,Node.LabelW/2+Gap); Y:=Max(0.1,Node.LabelH/2+Gap);
-    X:=Max(X,LengthPoints(NodeStyle.Values['minimum width'],0)/2);
-    Y:=Max(Y,LengthPoints(NodeStyle.Values['minimum height'],0)/2);
-    Node.NodeCircle:=NodeStyle.IndexOfName('circle')>=0;
-    if Node.NodeCircle then begin X:=Max(X,Y); Y:=X; end;
-    Node.NodeHalfW:=X; Node.NodeHalfH:=Y; Center:=Node.NodeCenter;
-    if (NodeStyle.IndexOfName('draw')<0) and (NodeStyle.IndexOfName('fill')<0) then Exit;
-    Border:=TPrimitive.Create; ApplyStyle(Border); Border.Closed:=True;
-    { Node outlines are stroked shapes; path arrow tips belong to their edges. }
-    Border.Arrow:=False; Border.StartArrow:=False;
-    if NodeStyle.IndexOfName('draw')<0 then Border.Stroke:=clNone;
-    if Node.NodeCircle then begin
-      Border.Kind:=1; Point(Border,PointAt(Center.X-X,Center.Y-Y)); Point(Border,PointAt(Center.X+X,Center.Y+Y));
-    end else if NodeStyle.IndexOfName('diamond')>=0 then begin
-      X:=X*1.42; Y:=Y*1.42; Node.NodeHalfW:=X; Node.NodeHalfH:=Y;
-      Point(Border,PointAt(Center.X,Center.Y-Y)); Point(Border,PointAt(Center.X+X,Center.Y)); Point(Border,PointAt(Center.X,Center.Y+Y)); Point(Border,PointAt(Center.X-X,Center.Y));
-    end else begin
-      Point(Border,PointAt(Center.X-X,Center.Y-Y)); Point(Border,PointAt(Center.X+X,Center.Y-Y));
-      Point(Border,PointAt(Center.X+X,Center.Y+Y)); Point(Border,PointAt(Center.X-X,Center.Y+Y));
+  procedure PositionNode(Node:TPrimitive);
+  var Distance,Name:string; I,K,AX,AY:Integer; Other:TPrimitive;
+      DX,DY:Double; Target,Offset:TDiagramPoint; OnGrid:Boolean;
+    function Gap(const Value:string):Double;
+    begin
+      Result:=0;
+      if Numeric(Value,Result) then Result:=Result*Scale
+      else Result:=LengthPoints(Value,0);
     end;
-    Scene.Items.Insert(Scene.Items.IndexOf(Node),Border);
+  begin
+    Target:=Node.NodeCenter; OnGrid:=False;
+    Distance:=NodePlacement(AX,AY); K:=Pos('of ',Distance);
+    if K>0 then begin
+      Name:=Trim(Copy(Distance,K+3,MaxInt)); I:=Nodes.IndexOf(Name);
+      OnGrid:=(NodeStyle.Values['on grid']='true') or
+        ((NodeStyle.IndexOfName('on grid')<0) and (GlobalStyle.Values['on grid']='true'));
+      if I>=0 then begin
+        Other:=TPrimitive(Nodes.Objects[I]);
+        if OnGrid then Target:=Other.NodeCenter else Target:=Other.AnchorAt(AX,AY);
+      end else if ResolvePoint(Name,Offset) then Target:=PointAt(Offset.X*Scale,Offset.Y*Scale);
+      Distance:=Trim(Copy(Distance,1,K-1));
+      if Distance='' then Distance:=PlainLabel(NodeStyle.Values['node distance']);
+      if Distance='' then Distance:=PlainLabel(GlobalStyle.Values['node distance']);
+      if Distance='' then Distance:='1cm and 1cm';
+    end;
+    DX:=0; DY:=0;
+    if (Distance<>'') and (Distance<>'true') then begin
+      K:=Pos(' and ',Distance);
+      if K>0 then begin DY:=Gap(Copy(Distance,1,K-1)); DX:=Gap(Copy(Distance,K+5,MaxInt)); end
+      else begin
+        DX:=Gap(Distance); if AX*AY<>0 then DX:=DX*Sqrt(0.5); DY:=DX;
+      end;
+    end;
+    if not OnGrid then begin
+      Offset:=Node.AnchorAt(-AX,-AY);
+      Target.X:=Target.X+Node.NodeCenter.X-Offset.X;
+      Target.Y:=Target.Y+Node.NodeCenter.Y-Offset.Y;
+    end;
+    Node.NodeCenter:=PointAt(Target.X+DX*AX+LengthPoints(NodeStyle.Values['xshift'],0),
+      Target.Y+DY*AY+LengthPoints(NodeStyle.Values['yshift'],0));
+    Node.Points[0]:=Node.NodeCenter; Node.AnchorX:=0.5; Node.AnchorY:=0.5;
+  end;
+  procedure RectOutline(Border:TPrimitive; const Center:TDiagramPoint; X,Y:Double);
+  var Radius,Angle,CX,CY:Double; Corner,J,Steps:Integer;
+  begin
+    Radius:=0;
+    if (Style.IndexOfName('rounded corners')>=0) and (Style.IndexOfName('sharp corners')<0) then
+      Radius:=Min(Min(X,Y),LengthPoints(Style.Values['rounded corners'],4*72/72.27));
+    if Radius<=0 then begin
+      Point(Border,PointAt(Center.X-X,Center.Y-Y)); Point(Border,PointAt(Center.X+X,Center.Y-Y));
+      Point(Border,PointAt(Center.X+X,Center.Y+Y)); Point(Border,PointAt(Center.X-X,Center.Y+Y)); Exit;
+    end;
+    Steps:=EnsureRange(Ceil(Sqrt(Radius)*3),3,16);
+    SetLength(Border.Points,4*(Steps+1));
+    for Corner:=0 to 3 do begin
+      if Corner in [1,2] then CX:=X-Radius else CX:=Radius-X;
+      if Corner in [2,3] then CY:=Y-Radius else CY:=Radius-Y;
+      for J:=0 to Steps do begin
+        Angle:=(2+Corner+J/Steps)*Pi/2;
+        Border.Points[Corner*(Steps+1)+J]:=PointAt(Center.X+CX+Radius*Cos(Angle),Center.Y+CY+Radius*Sin(Angle));
+      end;
+    end;
+  end;
+  procedure PlaceNode(Node:TPrimitive; AllowCircuit:Boolean=False);
+  const Shapes:array[0..3] of string=('circle','ellipse','diamond','rectangle');
+  var Direction,Value,Shape:string; X,Y,Gap,Minimum,Aspect:Double; Border:TPrimitive; Center:TDiagramPoint;
+  begin
+    Value:=PlainLabel(NodeStyle.Values['fit']); if Value<>'' then FitNode(Node,Value);
+    Gap:=LengthPoints(NodeStyle.Values['inner sep'],Scene.FontPoints/3*72/72.27);
+    X:=Max(0.1,Node.LabelW/2+LengthPoints(NodeStyle.Values['inner xsep'],Gap));
+    Y:=Max(0.1,Node.LabelH/2+LengthPoints(NodeStyle.Values['inner ysep'],Gap));
+    Minimum:=LengthPoints(NodeStyle.Values['minimum size'],0);
+    Shape:=NodeStyle.Values['shape'];
+    for Direction in Shapes do
+      if NodeStyle.IndexOfName(Direction)>=0 then Shape:=Direction;
+    Node.NodeCircle:=(Shape='circle') or (Shape='ellipse'); Node.NodeDiamond:=Shape='diamond';
+    if Node.NodeDiamond then begin
+      Aspect:=1; Numeric(PlainLabel(NodeStyle.Values['aspect']),Aspect);
+      if (Aspect<0.001) or (Aspect>1000) then Aspect:=1;
+      X:=X+Aspect*Y; Y:=X/Aspect;
+    end else if Shape='ellipse' then begin X:=Sqrt(2)*X; Y:=Sqrt(2)*Y; end
+    else if Shape='circle' then begin X:=Hypot(X,Y); Y:=X; end;
+    X:=Max(X,LengthPoints(NodeStyle.Values['minimum width'],Minimum)/2);
+    Y:=Max(Y,LengthPoints(NodeStyle.Values['minimum height'],Minimum)/2);
+    if Shape='circle' then begin X:=Max(X,Y); Y:=X; end;
+    Border:=nil; Gap:=0.2*72/72.27;
+    try
+      if (NodeStyle.IndexOfName('draw')>=0) or (NodeStyle.IndexOfName('fill')>=0) then begin
+        Border:=TPrimitive.Create; ApplyStyle(Border); Gap:=Border.Weight/2;
+        Border.Closed:=True; Border.Arrow:=False; Border.StartArrow:=False;
+        if NodeStyle.IndexOfName('draw')<0 then Border.Stroke:=clNone;
+      end;
+      Gap:=LengthPoints(NodeStyle.Values['outer sep'],Gap);
+      Node.NodeHalfW:=X+LengthPoints(NodeStyle.Values['outer xsep'],Gap);
+      Node.NodeHalfH:=Y+LengthPoints(NodeStyle.Values['outer ysep'],Gap);
+      PositionNode(Node);
+      if AllowCircuit and CircuitNode(Node) then Exit;
+      if Border=nil then Exit;
+      Center:=Node.NodeCenter;
+      if Node.NodeCircle then begin
+        Border.Kind:=1; Point(Border,PointAt(Center.X-X,Center.Y-Y)); Point(Border,PointAt(Center.X+X,Center.Y+Y));
+      end else if Node.NodeDiamond then begin
+        Point(Border,PointAt(Center.X,Center.Y-Y)); Point(Border,PointAt(Center.X+X,Center.Y)); Point(Border,PointAt(Center.X,Center.Y+Y)); Point(Border,PointAt(Center.X-X,Center.Y));
+      end else RectOutline(Border,Center,X,Y);
+      Scene.Items.Insert(Scene.Items.IndexOf(Node),Border); Border:=nil;
+    finally Border.Free; end;
   end;
   function Graph(const Code:string; Base:Integer):Boolean;
   var Vertices:TTikZGraphNodes; Edges:TTikZGraphEdges; Labels:array of TPrimitive;
@@ -84,14 +149,14 @@
         NodeStyle.Clear; ExpandStyle(PlainLabel(GlobalStyle.Values['every node/.style']),NodeStyle);
         ExpandStyle(PlainLabel(VertexOptions.Values['nodes']),NodeStyle); ExpandStyle(Vertices[I].Options,NodeStyle); Style.Assign(NodeStyle);
         LabelAt(Vertices[I].Text,PointAt(Vertices[I].Level*Grow.X+Vertices[I].Row*Branch.X,
-          Vertices[I].Level*Grow.Y+Vertices[I].Row*Branch.Y));
+          Vertices[I].Level*Grow.Y+Vertices[I].Row*Branch.Y),True);
         if LabelItem=nil then Exit(False);
         Labels[I]:=LabelItem; LabelItem.Edit.First:=Base+Vertices[I].First; LabelItem.Edit.Last:=Base+Vertices[I].Last;
         if not Vertices[I].HasLabel then begin
           LabelItem.Edit.ReplacementPrefix:=Copy(Code,Vertices[I].First+1,Vertices[I].Last-Vertices[I].First)+'/{';
           LabelItem.Edit.ReplacementSuffix:='}';
         end;
-        Nodes.AddObject(Vertices[I].Name,LabelItem); NodeOutline(LabelItem);
+        PlaceNode(LabelItem); Nodes.AddObject(Vertices[I].Name,LabelItem);
       end;
       Style.Clear; ExpandStyle(PlainLabel(VertexOptions.Values['edges']),Style);
       for I:=0 to High(Edges) do begin

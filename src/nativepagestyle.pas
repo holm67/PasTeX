@@ -2,17 +2,24 @@ unit NativePageStyle;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
+uses TeXMacros, TeXStyles;
 type
+  TPageMarks=record
+    FirstMain,LastMain,FirstSub,LastSub:string;
+  end;
   TPageFurniture=record
     Header,Footer:array[0..2] of string;
     HeadHeight,HeadSep,FootSkip,HeadRule,FootRule:Double;
     Number:string;
   end;
-function PageFurniture(const Source:string; Page:Integer; const LeftMark,RightMark:string):TPageFurniture;
-function PageStyleCommands(const Source:string; Transient:Boolean):string;
+procedure AddPageHeading(var Marks:TPageMarks; Styles:TTeXStyles; const State:TSectionState;
+  const Kind,Number,Title:string);
+procedure ContinuePageMarks(var Marks:TPageMarks; const Previous:TPageMarks);
+function PageFurniture(const Source:string; Page:Integer; const Marks:TPageMarks; const PageFormat:string=''):TPageFurniture;
+procedure PageStyleCommands(const Source:string; out Persistent,Transient:string);
 function PageHeadingMark(const Source:string; Uppercase:Boolean=True):string;
 implementation
-uses Classes, SysUtils, Math, TeXMacros, TeXStyles, TeXDocumentMetrics;
+uses Classes, SysUtils, Math, TeXBibliography, TeXDocumentMetrics, TeXSectioning;
 function PageHeadingMark(const Source:string; Uppercase:Boolean):string;
 var P,A:Integer; Command:string; MathMode:Boolean;
 begin
@@ -20,7 +27,7 @@ begin
   while P<=Length(Source) do begin
     if Source[P]='\' then begin
       A:=P; Command:=ReadTeXCommand(Source,P);
-      if Command='label' then ReadTeXGroup(Source,P,'{','}')
+      if Command='label' then ReadLabelKey(Source,P)
       else begin
         if (Command='(') or (Command='[') then MathMode:=True
         else if (Command=')') or (Command=']') then MathMode:=False;
@@ -33,29 +40,65 @@ begin
     end;
   end;
 end;
-function PageStyleCommands(const Source:string; Transient:Boolean):string;
-var P,A:Integer; Command:string;
+procedure AddPageHeading(var Marks:TPageMarks; Styles:TTeXStyles; const State:TSectionState;
+  const Kind,Number,Title:string);
+var Text,Prefix:string; Secondary,Chapters,Localized:Boolean;
 begin
-  Result:=''; P:=1;
-  while NextTeXCommand(Source,P,Command,@A) do begin
-    if (Command='pagestyle') or (Transient and (Command='thispagestyle')) then begin
-      ReadTeXGroup(Source,P,'{','}'); Result:=Result+Copy(Source,A,P-A)+#10;
-    end else if (Command='fancyhead') or (Command='fancyfoot') or (Command='fancyhf') or
-      (Command='lhead') or (Command='chead') or (Command='rhead') or
-      (Command='lfoot') or (Command='cfoot') or (Command='rfoot') then begin
-      ReadTeXGroup(Source,P,'[',']'); ReadTeXGroup(Source,P,'{','}'); Result:=Result+Copy(Source,A,P-A)+#10;
-    end else if (Command='markboth') or (Command='markright') then begin
-      ReadTeXGroup(Source,P,'{','}'); if Command='markboth' then ReadTeXGroup(Source,P,'{','}');
-      Result:=Result+Copy(Source,A,P-A)+#10;
+  Chapters:=Styles.HasChapters;
+  Secondary:=(Kind='subsection') or (Chapters and (Kind='section'));
+  Text:=PageHeadingMark(Title,False);
+  if Number<>'' then begin
+    Prefix:=Number+'\quad ';
+    if Chapters then begin
+      Localized:=Styles.Heading('chapter',False).NameBefore<>'';
+      if Kind='chapter' then begin
+        if State.Appendix then Prefix:=Styles.Name('appendixname','Appendix')+' '+Number+'. '
+        else if Localized then Prefix:=Styles.HeadingLabel(Styles.Heading(Kind,False).LabelCode,State)+'\quad '
+        else Prefix:=Styles.Name('chaptername','Chapter')+' '+Number+'. ';
+      end else if not Localized then Prefix:=Number+'. ';
     end;
+    Text:=Prefix+Text;
+  end;
+  if Chapters or not Secondary then Text:='\MakeUppercase{'+Text+'}';
+  { TeX uses the first right mark and the last left mark on a sheet.
+    Starting a section or chapter clears the subordinate mark. }
+  if Secondary then begin
+    if (Marks.FirstMain='') and (Marks.FirstSub='') then Marks.FirstSub:=Text;
+    Marks.LastSub:=Text;
+  end else begin
+    if Marks.FirstMain='' then Marks.FirstMain:=Text;
+    Marks.LastMain:=Text; Marks.LastSub:='';
   end;
 end;
-function PageFurniture(const Source:string; Page:Integer; const LeftMark,RightMark:string):TPageFurniture;
+procedure ContinuePageMarks(var Marks:TPageMarks; const Previous:TPageMarks);
+begin
+  if Marks.FirstMain<>'' then Exit;
+  Marks.FirstMain:=Previous.LastMain; Marks.LastMain:=Previous.LastMain;
+  if Marks.FirstSub<>'' then Exit;
+  Marks.FirstSub:=Previous.LastSub; Marks.LastSub:=Previous.LastSub;
+end;
+procedure PageStyleCommands(const Source:string; out Persistent,Transient:string);
+var P,A:Integer; Command:string;
+begin
+  Persistent:=''; Transient:=''; P:=1;
+  while NextTeXCommand(Source,P,Command,@A) do begin
+    case Command of
+      'thispagestyle':begin
+        ReadTeXGroup(Source,P,'{','}'); Transient:=Transient+Copy(Source,A,P-A)+#10; Continue;
+      end;
+      'pagestyle','markright':ReadTeXGroup(Source,P,'{','}');
+      'markboth':begin ReadTeXGroup(Source,P,'{','}'); ReadTeXGroup(Source,P,'{','}'); end;
+      'fancyhead','fancyfoot','fancyhf','lhead','chead','rhead','lfoot','cfoot','rfoot':
+        begin ReadTeXGroup(Source,P,'[',']'); ReadTeXGroup(Source,P,'{','}'); end;
+      else Continue;
+    end;
+    Persistent:=Persistent+Copy(Source,A,P-A)+#10;
+  end;
+end;
+function PageFurniture(const Source:string; Page:Integer; const Marks:TPageMarks; const PageFormat:string):TPageFurniture;
 type TFields=array[0..5] of string;
-const RomanValue:array[0..12] of Integer=(1000,900,500,400,100,90,50,40,10,9,5,4,1);
-      RomanText:array[0..12] of string=('M','CM','D','CD','C','XC','L','XL','X','IX','V','IV','I');
-var Heads,Feet:TFields; Style,Numbering,LMark,RMark,PageNumber:string; Named:TStringList;
-    I,N,PageBase:Integer; TwoSided,UseFancy:Boolean; Em:Double;
+var Heads,Feet:TFields; Style,Numbering,LMark,RMark,PageNumber,ClassOptions,ClassName:string; Named:TStringList;
+    I,N,PageBase:Integer; TwoSided,UseFancy,Book,ManualMark:Boolean; Em:Double;
   procedure Fields(const Selector,Area,Value:string);
   var Parts:TStringList; Part:string; I,J:Integer; Header,Footer:Boolean;
   begin
@@ -85,7 +128,11 @@ var Heads,Feet:TFields; Style,Numbering,LMark,RMark,PageNumber:string; Named:TSt
       SkipTeXSpace(Code,P); if P>Length(Code) then Break;
       if Code[P]<>'\' then begin Inc(P); Continue; end;
       A:=P; Command:=ReadTeXCommand(Code,P);
-      if (Command='pagestyle') or (Command='thispagestyle') then begin
+      if IsPackageCommand(Command) then begin
+        ReadPackageDeclaration(Code,P,Options,Name);
+        if TeXListContains(Name,'ctex') and CTeXHeadings(Options,False) and CTeXChineseScheme(Options) then
+          Style:='headings';
+      end else if (Command='pagestyle') or (Command='thispagestyle') then begin
         Style:=ReadTeXGroup(Code,P,'{','}'); Index:=Named.IndexOfName(Style);
         if Index>=0 then begin Parse(Named.ValueFromIndex[Index],Depth+1); UseFancy:=True; end
         else UseFancy:=Style='fancy';
@@ -117,9 +164,11 @@ var Heads,Feet:TFields; Style,Numbering,LMark,RMark,PageNumber:string; Named:TSt
       else if Command='setcounter' then begin
         Name:=ReadTeXGroup(Code,P,'{','}'); Value:=ReadTeXGroup(Code,P,'{','}');
         if Name='page' then PageBase:=StrToIntDef(Value,1);
-      end else if Command='markboth' then begin LMark:=ReadTeXGroup(Code,P,'{','}'); RMark:=ReadTeXGroup(Code,P,'{','}'); end
-      else if Command='markright' then RMark:=ReadTeXGroup(Code,P,'{','}')
-      else begin Q:=A; if ReadTeXDefinition(Code,Q) or SkipTeXLiteral(Code,Q) then P:=Q; end;
+      end else if (Command='markboth') or (Command='markright') then begin
+        ManualMark:=True;
+        if Command='markboth' then LMark:=ReadTeXGroup(Code,P,'{','}');
+        RMark:=ReadTeXGroup(Code,P,'{','}');
+      end else begin Q:=A; if ReadTeXDefinition(Code,Q) or SkipTeXLiteral(Code,Q) then P:=Q; end;
     end;
   end;
   function Expand(const Code:string; Depth:Integer=0; NoUppercase:Boolean=False):string;
@@ -144,10 +193,15 @@ var Heads,Feet:TFields; Style,Numbering,LMark,RMark,PageNumber:string; Named:TSt
   end;
 begin
   Result:=Default(TPageFurniture); Em:=DocumentFontPoints(Source);
-  Result.HeadHeight:=12; Result.HeadSep:=25; Result.FootSkip:=30; Result.HeadRule:=0.4;
-  Style:='plain'; UseFancy:=False; Numbering:='arabic'; PageBase:=1; LMark:=LeftMark; RMark:=RightMark;
-  if (Pos('{book}',Source)>0) or (Pos('{ctexbook}',Source)>0) then Style:='headings';
-  TwoSided:=(Pos('twoside',Source)>0) or (((Pos('{book}',Source)>0) or (Pos('{ctexbook}',Source)>0)) and (Pos('oneside',Source)=0));
+  DocumentClassOptions(Source,ClassOptions,ClassName);
+  Book:=(ClassName='book') or (ClassName='ctexbook');
+  ClassPageSkips(Book,Round(Em),Result.HeadHeight,Result.HeadSep,Result.FootSkip);
+  Result.HeadRule:=0.4;
+  Style:='plain'; UseFancy:=False; Numbering:='arabic'; PageBase:=1; ManualMark:=False;
+  LMark:=Marks.LastMain; RMark:=Marks.FirstSub;
+  if Book or (((ClassName='ctexart') or (ClassName='ctexrep')) and
+    CTeXHeadings(ClassOptions,True) and CTeXChineseScheme(ClassOptions)) then Style:='headings';
+  TwoSided:=TeXListContains(ClassOptions,'twoside') or (Book and not TeXListContains(ClassOptions,'oneside'));
   Heads[0]:='\slshape\rightmark'; Heads[2]:='\slshape\leftmark';
   if TwoSided then begin Heads[0]:='\slshape\leftmark'; Heads[2]:='\slshape\rightmark'; end;
   for I:=0 to 2 do begin Heads[I+3]:=Heads[2-I]; Feet[I]:=''; Feet[I+3]:=''; end;
@@ -156,22 +210,19 @@ begin
     Parse(Source,0);
     I:=Named.IndexOfName(Style);
     if (I>=0) and not UseFancy then begin Parse(Named.ValueFromIndex[I],1); UseFancy:=True; end;
-    N:=EnsureRange(Int64(Page)+PageBase-1,-9999,9999);
-    Result.Number:=IntToStr(N);
-    if (Numbering='roman') or (Numbering='Roman') then begin
-      Result.Number:=''; N:=Max(0,N);
-      for I:=0 to High(RomanValue) do while N>=RomanValue[I] do begin Result.Number:=Result.Number+RomanText[I]; Dec(N,RomanValue[I]); end;
-      if Numbering='roman' then Result.Number:=LowerCase(Result.Number);
-    end else if (Numbering='alph') or (Numbering='Alph') then begin
-      Result.Number:=''; if (N>=1) and (N<=26) then begin Result.Number:=Chr(Ord('a')+N-1); if Numbering='Alph' then Result.Number:=UpperCase(Result.Number); end;
-    end else if Numbering='gobble' then Result.Number:='';
+    if PageFormat<>'' then Numbering:=PageFormat
+    else Page:=EnsureRange(Int64(Page)+PageBase-1,Low(Integer),High(Integer));
+    Result.Number:=FormatTeXCounter(Page,Numbering);
     PageNumber:=Result.Number;
     if not UseFancy and (Style='plain') then begin Result.Footer[1]:=Result.Number; Result.HeadRule:=0; Result.FootRule:=0; end
     else if not UseFancy and (Style='empty') then begin Result.HeadRule:=0; Result.FootRule:=0; end
     else if not UseFancy and ((Style='headings') or (Style='myheadings')) then begin
       Result.HeadRule:=0; Result.FootRule:=0; Result.Header[2]:=Result.Number;
       if TwoSided and not Odd(Page) then begin Result.Header[0]:=Result.Number; Result.Header[2]:='\slshape '+Expand(LMark); end
-      else begin if RMark='' then RMark:=LMark; Result.Header[0]:='\slshape '+Expand(RMark); end;
+      else begin
+        if not (TwoSided or ManualMark) and (Style='headings') then RMark:=Marks.FirstMain;
+        Result.Header[0]:='\slshape '+Expand(RMark);
+      end;
     end else begin
       N:=0; if TwoSided and not Odd(Page) then N:=3;
       for I:=0 to 2 do begin Result.Header[I]:=Expand(Heads[N+I]); Result.Footer[I]:=Expand(Feet[N+I]); end;

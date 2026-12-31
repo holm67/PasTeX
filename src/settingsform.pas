@@ -2,12 +2,13 @@ unit SettingsForm;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}
 interface
-uses Classes, Forms, Controls, StdCtrls, Spin, ComCtrls, ExtCtrls, Dialogs, SynEdit, SourceStyle;
+uses Classes, IniFiles, Forms, Controls, StdCtrls, Spin, ComCtrls, ExtCtrls, Dialogs, SynEdit, SourceStyle;
 type
   TSettingsForm=class(TForm)
     Pages:TPageControl;
     AppearanceTab,SourceTab,PreviewTab,CompilerTab:TTabSheet;
     CompilerExecutable:TEdit;
+    RestoreButton:TButton;
     CompilerArgs:TMemo;
     ExtensionSteps:TCheckBox;
     Footer:TPanel;
@@ -24,25 +25,32 @@ type
     procedure TokenChanged(Sender:TObject);
     procedure ColorChanged(Sender:TObject);
     procedure CompilerChanged(Sender:TObject);
-    procedure SaveCompiler;
   private
-    FUpdating,FCustomDark:Boolean;
+    FProfiles:array of record
+      Executable,Arguments,SavedExecutable,SavedArguments:string;
+    end;
+    FEngineIndex:Integer;
+    FUpdating,FCustomDark,FApplying:Boolean;
     FColors:TSourcePalette;
+    procedure KeepCommand;
+    function HasChanges(I:Integer):Boolean;
     procedure RefreshPreview;
   public
-    CompilerCommandChanged:Boolean;
     OnApply:TNotifyEvent;
+    function WriteCommands(Ini:TIniFile):Boolean;
+    function CloseQuery:Boolean; override;
     constructor Create(AOwner:TComponent); override;
     destructor Destroy; override;
     function Highlighting:TSourceHighlight;
+    procedure SelectEngine(const Engine:string);
   end;
 implementation
-uses Math, SourceFonts, DiagramPreview, UITheme, ToolJobs, IniFiles, SysUtils;
+uses Math, SourceFonts, DiagramPreview, UITheme, ToolJobs, SysUtils;
 {$R *.lfm}
 constructor TSettingsForm.Create(AOwner:TComponent);
-var Token:TSourceToken; L:TLabel; B:TButton;
+var Token:TSourceToken;
 begin
-  FUpdating:=True;
+  FUpdating:=True; FEngineIndex:=-1;
   inherited Create(AOwner);
   try
     SourceFontNames(SourceFont.Items); SourceFont.Style:=csDropDownList;
@@ -54,19 +62,9 @@ begin
     HighlightToken.ItemIndex:=Ord(stCommand); UseNativeSourceFonts(SourcePreview);
     SourcePreview.Text:='% Example source'+LineEnding+'\section{Example}'+LineEnding+
       'Text with \textbf{bold} and $\frac{x^2}{2}$.'+LineEnding+'\begin{equation} E=mc^2 \end{equation}';
-    CompilerExecutable:=TEdit.Create(Self); CompilerExecutable.Name:='CompilerExecutable'; CompilerExecutable.Parent:=CompilerTab;
-    TControl(FindComponent('EngineHelp')).SetBounds(24,72,555,32);
-    CompilerExecutable.SetBounds(24,140,560,30); CompilerExecutable.Anchors:=[akLeft,akTop,akRight];
-    L:=TLabel.Create(Self); L.Parent:=CompilerTab; L.Caption:='Executable (path or name)'; L.SetBounds(24,115,560,20);
-    L:=TLabel.Create(Self); L.Parent:=CompilerTab; L.Caption:='Arguments — one per line; {source}, {output}, {directory}, {engine}'; L.SetBounds(24,184,560,38); L.AutoSize:=False; L.WordWrap:=True;
-    CompilerArgs:=TMemo.Create(Self); CompilerArgs.Name:='CompilerArguments'; CompilerArgs.Parent:=CompilerTab;
-    CompilerArgs.SetBounds(24,225,560,200); CompilerArgs.Anchors:=[akLeft,akTop,akRight,akBottom]; CompilerArgs.ScrollBars:=ssAutoBoth;
-    B:=TButton.Create(Self); B.Parent:=CompilerTab; B.Caption:='Save compile command'; B.SetBounds(24,440,220,32); B.Anchors:=[akLeft,akBottom]; B.OnClick:=@CompilerChanged; B.Tag:=1;
-    B:=TButton.Create(Self); B.Parent:=CompilerTab; B.Caption:='Restore defaults'; B.SetBounds(256,440,180,32); B.Anchors:=[akLeft,akBottom]; B.OnClick:=@CompilerChanged; B.Tag:=2;
-    ExtensionSteps:=TCheckBox.Create(Self); ExtensionSteps.Parent:=CompilerTab; ExtensionSteps.SetBounds(444,440,150,32); ExtensionSteps.Anchors:=[akRight,akBottom];
-    ExtensionSteps.Caption:='Build plug-ins'; ExtensionSteps.Hint:='Allow enabled plug-ins to run their configured compilation steps'; ExtensionSteps.ShowHint:=True;
-    ExtensionSteps.Checked:=ExtensionBuildEnabled; ExtensionSteps.OnChange:=@LiveChange;
-    DefaultEngine.OnChange:=@CompilerChanged; CompilerChanged(DefaultEngine);
+    ExtensionSteps.Checked:=ExtensionBuildEnabled;
+    SetLength(FProfiles,DefaultEngine.Items.Count);
+    CompilerChanged(DefaultEngine);
   finally FUpdating:=False; end;
   RefreshPreview;
 end;
@@ -91,28 +89,91 @@ begin
   finally FUpdating:=WasUpdating; end;
 end;
 procedure TSettingsForm.ApplyClick(Sender:TObject);
-begin SaveCompiler; if Assigned(OnApply) then OnApply(Self); RefreshPreview; end;
-procedure TSettingsForm.SaveCompiler;
-var Ini:TIniFile; I:Integer; Section,OldProgram,OldArgs:string;
+var I:Integer;
 begin
-  if (CompilerExecutable=nil) or (Trim(CompilerExecutable.Text)='') then Exit;
-  CompilerProfile(DefaultEngine.Text,OldProgram,OldArgs);
-  CompilerCommandChanged:=CompilerCommandChanged or (OldProgram<>CompilerExecutable.Text) or (TrimRight(OldArgs)<>TrimRight(CompilerArgs.Text));
-  Section:='Compiler.'+DefaultEngine.Text; ForceDirectories(ExtractFileDir(GetAppConfigFile(False)));
-  Ini:=TIniFile.Create(GetAppConfigFile(False));
-  try Ini.WriteString(Section,'Executable',CompilerExecutable.Text); Ini.WriteInteger(Section,'ArgumentCount',CompilerArgs.Lines.Count);
-    for I:=0 to CompilerArgs.Lines.Count-1 do Ini.WriteString(Section,'Argument'+IntToStr(I),CompilerArgs.Lines[I]);
-  finally Ini.Free; end;
+  if not Assigned(OnApply) then Exit;
+  KeepCommand;
+  FApplying:=True;
+  try OnApply(Self); finally FApplying:=False; end;
+  for I:=0 to High(FProfiles) do with FProfiles[I] do begin
+    SavedExecutable:=Executable; SavedArguments:=Arguments;
+  end;
+  RefreshPreview;
 end;
-procedure TSettingsForm.CompilerChanged(Sender:TObject);
-var ProgramName,Args:string;
+procedure TSettingsForm.KeepCommand;
 begin
-  if Sender is TButton then begin
-    if TButton(Sender).Tag=2 then begin CompilerExecutable.Text:=DefaultEngine.Text; CompilerArgs.Text:=DefaultCompilerArguments; end
-    else begin SaveCompiler; if Assigned(OnApply) then OnApply(Self); end;
+  if FEngineIndex<0 then Exit;
+  with FProfiles[FEngineIndex] do begin
+    Executable:=Trim(CompilerExecutable.Text);
+    if Executable='' then Executable:=DefaultEngine.Items[FEngineIndex];
+    Arguments:=TrimRight(AdjustLineBreaks(CompilerArgs.Text,tlbsLF));
+  end;
+end;
+function TSettingsForm.HasChanges(I:Integer):Boolean;
+begin
+  with FProfiles[I] do Result:=(Executable<>SavedExecutable) or (Arguments<>SavedArguments);
+end;
+function TSettingsForm.CloseQuery:Boolean;
+var I:Integer;
+begin
+  Result:=inherited CloseQuery;
+  if not Result then Exit;
+  KeepCommand;
+  for I:=0 to High(FProfiles) do if HasChanges(I) then begin
+    case MessageDlg('Save changes to the TeX commands?',mtConfirmation,[mbYes,mbNo,mbCancel],0) of
+      mrYes:ApplyClick(ApplyButton);
+      mrNo:Exit;
+      else Result:=False;
+    end;
     Exit;
   end;
-  CompilerProfile(DefaultEngine.Text,ProgramName,Args); CompilerExecutable.Text:=ProgramName; CompilerArgs.Text:=Args;
+end;
+function TSettingsForm.WriteCommands(Ini:TIniFile):Boolean;
+var I,J:Integer; Section:string; Lines:TStringList;
+begin
+  Result:=False;
+  if not FApplying then Exit;
+  Lines:=TStringList.Create;
+  try
+    for I:=0 to High(FProfiles) do if HasChanges(I) then with FProfiles[I] do begin
+      Section:='Compiler.'+DefaultEngine.Items[I];
+      Lines.Text:=Arguments;
+      Ini.EraseSection(Section);
+      Ini.WriteString(Section,'Executable',Executable);
+      Ini.WriteInteger(Section,'ArgumentCount',Lines.Count);
+      for J:=0 to Lines.Count-1 do Ini.WriteString(Section,'Argument'+IntToStr(J),Lines[J]);
+      if I=FEngineIndex then Result:=True;
+    end;
+  finally Lines.Free; end;
+end;
+procedure TSettingsForm.SelectEngine(const Engine:string);
+var I:Integer;
+begin
+  I:=DefaultEngine.Items.IndexOf(Engine);
+  if I<0 then Exit;
+  DefaultEngine.ItemIndex:=I;
+  CompilerChanged(DefaultEngine);
+end;
+procedure TSettingsForm.CompilerChanged(Sender:TObject);
+var I:Integer;
+begin
+  I:=DefaultEngine.ItemIndex;
+  if (I<0) or (I>High(FProfiles)) then Exit;
+  if Sender=RestoreButton then begin
+    CompilerExecutable.Text:=DefaultEngine.Items[I]; CompilerArgs.Text:=DefaultCompilerArguments;
+    Exit;
+  end;
+  if I=FEngineIndex then Exit;
+  KeepCommand;
+  FEngineIndex:=I;
+  with FProfiles[I] do begin
+    if Executable='' then begin
+      CompilerProfile(DefaultEngine.Items[I],Executable,Arguments);
+      Arguments:=TrimRight(Arguments); SavedExecutable:=Executable; SavedArguments:=Arguments;
+    end;
+    CompilerExecutable.TextHint:=DefaultEngine.Items[I];
+    CompilerExecutable.Text:=Executable; CompilerArgs.Text:=Arguments;
+  end;
   LiveChange(Sender);
 end;
 procedure TSettingsForm.LiveChange(Sender:TObject);

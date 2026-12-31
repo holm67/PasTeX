@@ -3,10 +3,13 @@ unit TeXDocumentMetrics;
 {$mode objfpc}{$H+}
 interface
 uses TeXDimensions;
+const PreviewBorderPoints=6;
 type
   TDocumentMeasurements=record
     PaperWidth,PaperHeight,Left,Top,Width,Height:Double;
     Lengths:TLengthContext;
+    TwoColumns:Boolean;
+    BodyWidth,ColumnWidth,ColumnRule,MultiColumnSep,PreMultiColumns:Double;
   end;
   TParskipOptions=record Skip,Fill,Indent:string; end;
 procedure ReadParskipOptions(const Text:string; var Options:TParskipOptions);
@@ -15,10 +18,12 @@ function DocumentClassParagraphIndent(const Source:string; TextPoints:Double=0; 
 function DocumentMeasurements(const Preamble:string; const Engine:string=''):TDocumentMeasurements;
 function DocumentTextWidth(const Preamble:string):Double;
 function DocumentFontPoints(const Preamble:string):Integer;
+procedure ClassPageSkips(Book:Boolean; Points:Integer; out HeadHeight,HeadSep,FootSkip:Double);
 function ClassBaseline(Points:Integer):Double;
 procedure ClassFontUnits(BaseSize:Integer; const Engine:string; out Em,Ex:Double);
 function DocumentPreviewWidth(const Preamble:string; Zoom:Double=1):Integer;
 function DocumentUsesCTeX(const Source:string):Boolean;
+function CTeXHeadings(const Options:string; ByDefault:Boolean):Boolean;
 function CTeXChineseScheme(const Options:string):Boolean;
 procedure DocumentPaperSize(const Preamble:string; out Width,Height:Double);
 procedure DocumentPageArea(const Preamble:string; out Left,Top,Width,Height:Double);
@@ -66,8 +71,20 @@ begin
   end;
   Width:=EnsureRange(Width,1,Paper); Separation:=EnsureRange(Separation,0,Paper); Push:=EnsureRange(Push,0,Height);
 end;
-function ClassFontPoints(const Options:string):Integer;
+const Inch=4736286/65536;
+procedure ClassPageSkips(Book:Boolean; Points:Integer; out HeadHeight,HeadSep,FootSkip:Double);
 begin
+  HeadHeight:=12; HeadSep:=25; FootSkip:=30;
+  if Book then begin
+    if Points=10 then HeadSep:=0.25*Inch else HeadSep:=0.275*Inch;
+    if Points=10 then FootSkip:=0.35*Inch else if Points=11 then FootSkip:=0.38*Inch;
+  end;
+end;
+function ClassFontPoints(const Options,Name:string):Integer;
+begin
+  { CTeX passes its size choice to the underlying standard class. }
+  if (Pos('ctex',Name)=1) and (TeXListContains(Options,'cs4size') or
+    TeXListContains(StringReplace(Options,' ','',[rfReplaceAll]),'zihao=-4')) then Exit(12);
   if TeXListContains(Options,'12pt') then Exit(12);
   if TeXListContains(Options,'11pt') then Exit(11);
   Result:=10;
@@ -76,7 +93,7 @@ function DocumentFontPoints(const Preamble:string):Integer;
 var Options,Name:string; Slides:TBeamerSettings;
 begin
   Slides:=BeamerSettings(Preamble); if Slides.Enabled then Exit(Slides.FontPoints);
-  DocumentClassOptions(Preamble,Options,Name); Result:=ClassFontPoints(Options);
+  DocumentClassOptions(Preamble,Options,Name); Result:=ClassFontPoints(Options,Name);
 end;
 procedure DocumentMarginExtent(const Source:string; out Left,Right:Double);
 var P,Q,I:Integer; Name,Value,Optional,Header:string; Width,Separation,Push:Double; Side:Boolean;
@@ -141,9 +158,18 @@ var BaseSize:Integer; Options,ClassName:string; Em,Ex:Double;
 begin
   DocumentClassOptions(Source,Options,ClassName);
   if (ClassName='beamer') or (ClassName='ctexbeamer') then Exit(0);
-  BaseSize:=ClassFontPoints(Options); ClassFontUnits(BaseSize,Engine,Em,Ex);
+  BaseSize:=ClassFontPoints(Options,ClassName); ClassFontUnits(BaseSize,Engine,Em,Ex);
   if (TextPoints>0) and (Abs(TextPoints-BaseSize)>0.1) then Em:=TextPoints;
   Result:=ClassIndent(BaseSize,Em,TeXListContains(Options,'twocolumn'));
+end;
+function CTeXHeadings(const Options:string; ByDefault:Boolean):Boolean;
+var P:Integer; Key,Value:string;
+begin
+  Result:=ByDefault; P:=1;
+  while P<=Length(Options) do begin
+    SplitTeXOption(NextTeXListItem(Options,P),Key,Value);
+    if Key='heading' then Result:=Value<>'false';
+  end;
 end;
 function CTeXChineseScheme(const Options:string):Boolean;
 var P:Integer; Key,Value:string;
@@ -180,7 +206,7 @@ begin
   Margin:=Axis.First; Other:=Axis.Last; Body:=Axis.Body;
   if (Margin>=0) and (Other>=0) then begin Body:=Paper-Margin-Other; Exit; end;
   if Body<=0 then begin
-    Body:=Paper*Axis.Scale;
+    Body:=Trunc(Paper*Round(Axis.Scale*ScaledPointsPerPoint))/ScaledPointsPerPoint;
     if Margin>=0 then begin
       if Axis.HasRatio then Other:=Margin*(1-Axis.Ratio)/Axis.Ratio
       else Other:=(Paper-Body)*(1-Axis.Ratio);
@@ -197,35 +223,55 @@ begin
 end;
 
 function DocumentMeasurements(const Preamble:string; const Engine:string):TDocumentMeasurements;
-const Inch=4736286/65536;
-      DefaultAxis:TAxisLayout=(First:-1;Last:-1;Body:-1;Scale:0.7;Ratio:0.4;HasRatio:False);
+const DefaultAxis:TAxisLayout=(First:-1;Last:-1;Body:-1;Scale:0.7;Ratio:0.4;HasRatio:False);
 var Options,Name,Cmd,Value,Target:string; P,FontPoints:Integer;
     HeadHeight,HeadSep,FootSkip,Binding,Baseline,ColumnSep,V:Double;
-    TwoColumns,TwoSided,Book,Landscape,IncludeHead,IncludeFoot:Boolean;
+    TwoColumns,TwoSided,Book,Landscape,SwapPaper,IncludeHead,IncludeFoot:Boolean;
     H,Y:TAxisLayout; Slides:TBeamerSettings; Em,Ex:Double;
     C:TLengthContext;
-  procedure PaperOption(const Option:string);
+  procedure SetOrientation(NewLandscape:Boolean);
   begin
-    case Option of
-      'letterpaper','letter':begin Result.PaperWidth:=8.5*72.27; Result.PaperHeight:=52099153/65536; end;
-      'a3paper','a3':begin Result.PaperWidth:=297*72.27/25.4; Result.PaperHeight:=420*72.27/25.4; end;
-      'a4paper','a4':begin Result.PaperWidth:=210*72.27/25.4; Result.PaperHeight:=297*72.27/25.4; end;
-      'a5paper','a5':begin Result.PaperWidth:=148*72.27/25.4; Result.PaperHeight:=210*72.27/25.4; end;
-      'b5paper','b5':begin Result.PaperWidth:=176*72.27/25.4; Result.PaperHeight:=250*72.27/25.4; end;
-      'legalpaper','legal':begin Result.PaperWidth:=8.5*72.27; Result.PaperHeight:=14*72.27; end;
-      'executivepaper','executive':begin Result.PaperWidth:=7.25*72.27; Result.PaperHeight:=10.5*72.27; end;
+    if Landscape<>NewLandscape then SwapPaper:=not SwapPaper;
+    Landscape:=NewLandscape;
+  end;
+  procedure PaperOption(const Option:string);
+  const
+    Edges:array['a'..'d',0..7] of Integer=(
+      (1189,841,594,420,297,210,148,105), (1414,1000,707,500,353,250,176,125),
+      (1297,917,648,458,324,229,162,114), (1456,1030,728,515,364,257,182,128));
+    ANSI:array[0..5] of Double=(8.5,11,17,22,34,44);
+  var Series:Char; N:Integer; Key:string;
+    procedure Paper(Width,Height,UnitSize:Double);
+    begin
+      Result.PaperWidth:=Trunc(Width*UnitSize*ScaledPointsPerPoint)/ScaledPointsPerPoint;
+      Result.PaperHeight:=Trunc(Height*UnitSize*ScaledPointsPerPoint)/ScaledPointsPerPoint;
+      SwapPaper:=Landscape;
+    end;
+  begin
+    Key:=Option; if (Length(Key)>=5) and (Copy(Key,Length(Key)-4,5)='paper') then SetLength(Key,Length(Key)-5);
+    if (Length(Key)>=2) and (Key[1] in ['a'..'c']) and (Key[2] in ['0'..'6']) then begin
+      N:=Ord(Key[2])-Ord('0'); Series:=Key[1];
+      if (Series='b') and (Copy(Key,3,MaxInt)='j') then Series:='d' else if Length(Key)<>2 then Exit;
+      Paper(Edges[Series,N+1],Edges[Series,N],72.27/25.4);
+    end else if (Length(Key)=5) and (Copy(Key,1,4)='ansi') and (Key[5] in ['a'..'e']) then begin
+      N:=Ord(Key[5])-Ord('a'); Paper(ANSI[N],ANSI[N+1],72.27);
+    end else case Key of
+      'letter':Paper(8.5,11,72.27);
+      'legal':Paper(8.5,14,72.27);
+      'executive':Paper(7.25,10.5,72.27);
+      'screen':Paper(225,180,72.27/25.4);
       'twocolumn':TwoColumns:=True;
       'onecolumn':TwoColumns:=False;
       'twoside':TwoSided:=True;
       'oneside':TwoSided:=False;
-      'landscape':Landscape:=True;
-      'portrait':Landscape:=False;
+      'landscape':SetOrientation(True);
+      'portrait':SetOrientation(False);
     end;
   end;
   procedure OrientPaper;
   var Temp:Double;
   begin
-    if Landscape=(Result.PaperWidth>Result.PaperHeight) then Exit;
+    if not SwapPaper then Exit;
     Temp:=Result.PaperWidth; Result.PaperWidth:=Result.PaperHeight; Result.PaperHeight:=Temp;
   end;
   procedure UpdateLengths;
@@ -244,13 +290,16 @@ var Options,Name,Cmd,Value,Target:string; P,FontPoints:Integer;
   procedure Geometry(const Text:string);
   var K,J,E:Integer; Key,A,B:string; X1,X2:Double; Enabled:Boolean;
   begin
+    { Geometry applies orientation once, after resolving the paper dimensions. }
+    OrientPaper;
     K:=1;
     while K<=Length(Text) do begin
       SplitTeXOption(NextTeXListItem(Text,K),Key,A);
       Enabled:=A<>'false';
       case Key of
         'paper','papername':PaperOption(A);
-        'landscape':Landscape:=Enabled;
+        'landscape':SetOrientation(Enabled);
+        'portrait':SetOrientation(not Enabled);
         'includehead':IncludeHead:=Enabled;
         'includefoot':IncludeFoot:=Enabled;
         'includeheadfoot':begin IncludeHead:=Enabled; IncludeFoot:=Enabled; end;
@@ -315,19 +364,17 @@ begin
     Result.Left:=Slides.LeftMargin; Result.Width:=Max(1,Slides.PaperWidth-Slides.LeftMargin-Slides.RightMargin);
     Result.Height:=Slides.PaperHeight; FontPoints:=Slides.FontPoints; Baseline:=1.2*FontPoints;
     C:=FontLengths(FontPoints); C.Put(lmParIndent,0); C.Put(lmParSkip,0);
+    Result.BodyWidth:=Result.Width; Result.ColumnWidth:=Result.Width;
     ColumnSep:=10; UpdateLengths; Result.Lengths:=C; Exit;
   end;
-  DocumentClassOptions(Preamble,Options,Name); FontPoints:=ClassFontPoints(Options);
+  DocumentClassOptions(Preamble,Options,Name); FontPoints:=ClassFontPoints(Options,Name);
+  Result.MultiColumnSep:=12; Result.PreMultiColumns:=50;
   Book:=(Name='book') or (Name='ctexbook'); TwoSided:=Book; TwoColumns:=False;
-  IncludeHead:=False; IncludeFoot:=False; Landscape:=False; Binding:=0; ColumnSep:=10;
-  if Pos('ctex',Name)=1 then PaperOption('a4paper') else PaperOption('letterpaper');
+  IncludeHead:=False; IncludeFoot:=False; Landscape:=False; SwapPaper:=False; Binding:=0; ColumnSep:=10;
+  PaperOption('letterpaper');
   P:=1; while P<=Length(Options) do PaperOption(NextTeXListItem(Options,P));
-  OrientPaper; H:=DefaultAxis; Y:=DefaultAxis; if not TwoSided then H.Ratio:=0.5;
-  HeadHeight:=12; HeadSep:=25; FootSkip:=30;
-  if Book then begin
-    if FontPoints=10 then HeadSep:=0.25*Inch else HeadSep:=0.275*Inch;
-    if FontPoints=10 then FootSkip:=0.35*Inch else if FontPoints=11 then FootSkip:=0.38*Inch;
-  end;
+  OrientPaper; SwapPaper:=False; H:=DefaultAxis; Y:=DefaultAxis; if not TwoSided then H.Ratio:=0.5;
+  ClassPageSkips(Book,FontPoints,HeadHeight,HeadSep,FootSkip);
   Baseline:=ClassBaseline(FontPoints);
   case FontPoints of
     11:Result.Width:=360;
@@ -360,6 +407,9 @@ begin
           '\textwidth':AssignLength(Result.Width);
           '\textheight':AssignLength(Result.Height);
           '\columnsep':AssignLength(ColumnSep);
+          '\columnseprule':AssignLength(Result.ColumnRule);
+          '\multicolsep':AssignLength(Result.MultiColumnSep);
+          '\premulticols':AssignLength(Result.PreMultiColumns);
           '\paperwidth':AssignLength(Result.PaperWidth);
           '\paperheight':AssignLength(Result.PaperHeight);
         end;
@@ -370,9 +420,13 @@ begin
   Result.PaperWidth:=EnsureRange(Result.PaperWidth,36,16383); Result.PaperHeight:=EnsureRange(Result.PaperHeight,36,16383);
   Result.Width:=EnsureRange(Result.Width,20,4000); Result.Height:=EnsureRange(Result.Height,36,Result.PaperHeight);
   Result.Left:=EnsureRange(Result.Left,0,Result.PaperWidth); Result.Top:=EnsureRange(Result.Top,0,Result.PaperHeight);
+  ColumnSep:=EnsureRange(ColumnSep,0,Max(0,Result.Width-40));
+  Result.ColumnRule:=EnsureRange(Result.ColumnRule,0,ColumnSep);
+  Result.TwoColumns:=TwoColumns; Result.BodyWidth:=Result.Width;
+  Result.ColumnWidth:=Max(20,(Result.BodyWidth-ColumnSep)/2);
   UpdateLengths;
   if TwoColumns then begin
-    Result.Width:=Max(20,(Result.Width-ColumnSep)/2); C.Put(lmColumnWidth,Result.Width); C.Put(lmLineWidth,Result.Width);
+    Result.Width:=Result.ColumnWidth; C.Put(lmColumnWidth,Result.Width); C.Put(lmLineWidth,Result.Width);
   end;
   Result.Lengths:=C;
 end;

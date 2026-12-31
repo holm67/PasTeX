@@ -43,7 +43,7 @@ begin
   while P<=Length(Source) do begin
     if Source[P] in [' ',#9,#10,#13] then begin Inc(P); Continue; end;
     A:=P; Definition:=False; Configurable:=False;
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); end
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); end
     else if Source[P]='\' then begin
       Definition:=ReadTeXDefinition(Source,P);
       if not Definition then begin

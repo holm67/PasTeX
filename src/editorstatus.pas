@@ -8,13 +8,15 @@ type
   private
     FParts:TStringList;
     FDocument:TTeXDocument;
-    FRevision:Integer;
+    FRevision,FNextWord:Integer;
+    FPreambleOnly:Boolean;
     FWords:SizeInt;
     FMetrics:array of record Breaks,LastColumn,Line,Column:Integer; Words:SizeInt; end;
   public
     constructor Create;
     destructor Destroy; override;
-    procedure Refresh(Document:TTeXDocument; Revision:Integer);
+    procedure Refresh(Document:TTeXDocument; Revision:Integer; Deadline:QWord=0);
+    function WordsReady:Boolean;
     procedure Position(Block,Offset:Integer; out Line,Column:Integer);
     property Words:SizeInt read FWords;
   end;
@@ -60,25 +62,36 @@ constructor TEditorStatusCache.Create;
 begin inherited Create; FParts:=TStringList.Create; FRevision:=-1; end;
 destructor TEditorStatusCache.Destroy;
 begin FParts.Free; inherited Destroy; end;
-procedure TEditorStatusCache.Refresh(Document:TTeXDocument; Revision:Integer);
+function TEditorStatusCache.WordsReady:Boolean;
+begin Result:=FNextWord>=FParts.Count; end;
+procedure TEditorStatusCache.Refresh(Document:TTeXDocument; Revision:Integer; Deadline:QWord);
 var I,N,Line,Column:Integer; Text:string;
 begin
-  if (Document=FDocument) and (Revision=FRevision) then Exit;
-  FDocument:=Document; FRevision:=Revision; FWords:=0; N:=Document.Blocks.Count+1;
-  while FParts.Count>N do FParts.Delete(FParts.Count-1);
-  SetLength(FMetrics,N); Line:=1; Column:=1;
-  for I:=0 to N-1 do begin
-    if I=0 then Text:=Document.Preamble else Text:=Document.Blocks[I-1];
-    if (I>=FParts.Count) or (FParts[I]<>Text) then begin
-      Measure(Text,Length(Text),FMetrics[I].Breaks,FMetrics[I].LastColumn);
-      FMetrics[I].Words:=0;
-      if (I>0) and not Document.PreambleOnly then FMetrics[I].Words:=DocumentStatistics('',Text).Words;
-      if I>=FParts.Count then FParts.Add(Text) else FParts[I]:=Text;
+  if (Document<>FDocument) or (Revision<>FRevision) then begin
+    FDocument:=Document; FRevision:=Revision; FWords:=0; N:=Document.Blocks.Count+1;
+    while FParts.Count>N do FParts.Delete(FParts.Count-1);
+    SetLength(FMetrics,N); Line:=1; Column:=1; FNextWord:=N;
+    for I:=0 to N-1 do begin
+      if I=0 then Text:=Document.Preamble else Text:=Document.Blocks[I-1];
+      if (I>=FParts.Count) or (FParts[I]<>Text) or (Document.PreambleOnly<>FPreambleOnly) then begin
+        Measure(Text,Length(Text),FMetrics[I].Breaks,FMetrics[I].LastColumn);
+        if (I=0) or Document.PreambleOnly then FMetrics[I].Words:=0 else FMetrics[I].Words:=-1;
+        if I>=FParts.Count then FParts.Add(Text) else FParts[I]:=Text;
+      end;
+      FMetrics[I].Line:=Line; FMetrics[I].Column:=Column;
+      Inc(Line,FMetrics[I].Breaks);
+      if FMetrics[I].Breaks>0 then Column:=FMetrics[I].LastColumn+1 else Inc(Column,FMetrics[I].LastColumn);
+      if FMetrics[I].Words<0 then FNextWord:=Min(FNextWord,I) else Inc(FWords,FMetrics[I].Words);
     end;
-    FMetrics[I].Line:=Line; FMetrics[I].Column:=Column;
-    Inc(Line,FMetrics[I].Breaks);
-    if FMetrics[I].Breaks>0 then Column:=FMetrics[I].LastColumn+1 else Inc(Column,FMetrics[I].LastColumn);
+    FPreambleOnly:=Document.PreambleOnly;
+  end;
+  { Positions are ready immediately. Resume the word estimate between input events. }
+  while not WordsReady do begin
+    I:=FNextWord; Inc(FNextWord);
+    if FMetrics[I].Words>=0 then Continue;
+    FMetrics[I].Words:=DocumentStatistics('',FParts[I]).Words;
     Inc(FWords,FMetrics[I].Words);
+    if (Deadline<>0) and (GetTickCount64>=Deadline) then Exit;
   end;
 end;
 procedure TEditorStatusCache.Position(Block,Offset:Integer; out Line,Column:Integer);

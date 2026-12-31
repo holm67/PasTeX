@@ -147,7 +147,7 @@ var Theme:TBeamerTheme; Settings:TBeamerSettings; Header:TBeamerFrame;
     Text:=Node.Text; if Text<>'' then Text[1]:=UpCase(Text[1]);
     if TheoremInfo<>nil then Text:=TheoremInfo.Title;
     if (Context<>nil) and (Theme.Template('theorems')='numbered') then begin
-      Mark:=Context.Mark(ContextOffset+MathSourceOffset(Node)-Length(Node.Prefix));
+      Mark:=Context.Mark(ContextOffset+Node.SourceStart);
       if (Mark<>nil) and (Mark.Number<>'') then Text:=Text+' '+Mark.Number;
     end;
     Optional:=nil;
@@ -321,7 +321,7 @@ begin
       if not PageLayout then Inc(Result.H,Foot);
       FrameNumber:=1; FrameTotal:=1;
       if Context<>nil then begin
-        FrameNumber:=Context.CounterBefore('framenumber',ContextOffset+MathSourceOffset(Node)-Length(Node.Prefix)+1);
+        FrameNumber:=Context.CounterBefore('framenumber',ContextOffset+Node.SourceStart+1);
         FrameTotal:=Context.CounterBefore('framenumber',MaxInt);
       end;
       for J:=0 to 2 do begin

@@ -118,7 +118,7 @@ begin
     end else begin Row.Kind:='source'; P:=Start; end;
     Header:=P; Depth:=0;
     while P<=Length(Code) do begin
-      if Code[P]='%' then begin while (P<=Length(Code)) and not (Code[P] in [#10,#13]) do Inc(P); Continue; end;
+      if Code[P]='%' then begin P:=TeXLineEnd(Code,P); Continue; end;
       if Code[P]='\' then begin ReadTeXCommand(Code,P); Continue; end;
       if (Depth=0) and (Code[P]=';') then Break;
       if (Depth=0) and (Code[P] in [#10,#13]) then begin

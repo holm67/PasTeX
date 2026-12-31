@@ -88,6 +88,7 @@ const RomanValues:array[0..12] of Integer=(1000,900,500,400,100,90,50,40,10,9,5,
 var I,Place,Digit:Integer; Zero:Boolean;
 begin
   Result:=IntToStr(Value);
+  if Format='gobble' then Exit('');
   if (Format='fnsymbol') and (Value in [Low(FootnoteSymbols)..High(FootnoteSymbols)]) then Exit(FootnoteSymbols[Value]);
   if (Format='roman') or (Format='Roman') then begin
     Result:=''; if Value<=0 then Exit;

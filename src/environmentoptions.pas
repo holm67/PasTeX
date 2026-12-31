@@ -12,7 +12,7 @@ function ReadEnvironmentHeader(const Source:string; out Header:TEnvironmentHeade
 function SetEnvironmentOptions(const Source,Options:string):string;
 function SetEnvironmentColumns(const Source,Columns:string):string;
 function EnvironmentOption(const Options,Name:string; const Default:string=''):string;
-function SetEnvironmentOption(const Options,Name,Value:string):string;
+function SetEnvironmentOption(const Options,Name,Value:string; InPlace:Boolean=False):string;
 function ColumnEnvironment(const Name:string):Boolean;
 procedure EnvironmentOptionNames(const Name:string; Dest:TStrings);
 function EnvironmentOptionGroup(const Name,Key:string):string;
@@ -66,11 +66,17 @@ begin
     else Result:=Value;
   end;
 end;
-function SetEnvironmentOption(const Options,Name,Value:string):string;
-var Entry:TDiagramOption; Item:string;
+function SetEnvironmentOption(const Options,Name,Value:string; InPlace:Boolean):string;
+var Entry:TDiagramOption; Items:TDiagramOptions; I:Integer; Item:string;
 begin
+  Items:=DiagramOptions(Options);
+  { For ordered transforms, a width before rotation can coexist with a
+    second width after rotation. Change only the effective value. }
+  if InPlace and (Value<>'') then
+    for I:=High(Items) downto 0 do if (Items[I].Name=Name) and Items[I].HasValue then
+      with Items[I].ValueRange do Exit(ReplaceSourceRange(Options,First,Last,Value));
   Result:='';
-  for Entry in DiagramOptions(Options) do if Entry.Name<>Name then begin
+  for Entry in Items do if Entry.Name<>Name then begin
     Item:=Entry.Original; if Trim(Item)='' then Continue;
     if Result<>'' then Result:=Result+','; Result:=Result+Item;
   end;

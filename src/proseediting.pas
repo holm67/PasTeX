@@ -17,6 +17,7 @@ implementation
 uses TeXTextStyle, TeXMacros, SourceRanges;
 function ProseFragment(Root:TMathNode; const Source:string; A,B:Integer;
   const StripCommand:string):string;
+var Index:TMathSourceIndex;
   function Slice(Node:TMathNode):string;
   var L,R,C,D,I,First,P:Integer; Body,Prefix,Command:string; Child,Content:TMathNode; Styled:Boolean;
     function Part(Start,Count:Integer):string;
@@ -26,8 +27,9 @@ function ProseFragment(Root:TMathNode; const Source:string; A,B:Integer;
       Result:=Copy(Source,Left+1,Max(0,Right-Left));
     end;
   begin
-    Result:=''; L:=MathSourceOffset(Node)-Length(Node.Prefix); R:=L+Length(Node.TeX);
+    Result:=''; L:=Node.SourceStart; R:=L+MathSourceLength(Node);
     if (A>=R) or (B<=L) then Exit;
+    if (StripCommand='') and (A<=L) and (R<=B) then Exit(Copy(Source,L+1,R-L));
     Prefix:=Node.Prefix; First:=0; Styled:=ProseFormatName(Node)<>''; Content:=Node;
     if (Node.Kind=mkGroup) and (Node.Prefix='{') then begin
       { Declarations remain real editable children. Treat their leading run
@@ -53,22 +55,25 @@ function ProseFragment(Root:TMathNode; const Source:string; A,B:Integer;
     end;
     C:=L+Length(Node.Prefix); D:=R-Length(Node.Suffix);
     Result:=Part(L,Length(Node.Prefix));
-    if Node.Kind in [mkText,mkRaw,mkCommand,mkProse,mkTextCommand] then
+    if Node.Kind in MathTextKinds then
       Result:=Result+Part(C,Length(Node.Text));
     for I:=0 to Node.Children.Count-1 do Result:=Result+Slice(TMathNode(Node.Children[I]));
     Result:=Result+Part(D,Length(Node.Suffix));
   end;
-begin Result:=Slice(Root); end;
+begin
+  Index:=TMathSourceIndex.ForRead(Root);
+  try Result:=Slice(Root); finally Index.Free; end;
+end;
 
 function BodyClipboardFragment(Root:TMathNode; const Source:string; A,B:Integer;
   MathMode:Boolean):string;
-var Position:Integer;
+var Position:Integer; Index:TMathSourceIndex;
   function MathFragment(Node:TMathNode; First,Last:Integer):string;
   var TextNode:TMathNode; Start,Finish:Integer;
     procedure FindText(N:TMathNode);
     var I,L,R:Integer;
     begin
-      L:=MathSourceOffset(N)-Length(N.Prefix); R:=L+Length(N.TeX);
+      L:=N.SourceStart; R:=L+MathSourceLength(N);
       if (First<L) or (Last>R) then Exit;
       if (N.Kind=mkCommand) and (N.Text='\text') and (N.Children.Count>0) then TextNode:=TMathNode(N.Children[0]);
       for I:=0 to N.Children.Count-1 do FindText(TMathNode(N.Children[I]));
@@ -76,11 +81,11 @@ var Position:Integer;
   begin
     TextNode:=nil; FindText(Node);
     if TextNode<>nil then begin
-      Start:=MathSourceOffset(TextNode); Finish:=Start+Length(TextNode.TeX)-Length(TextNode.Prefix)-Length(TextNode.Suffix);
+      Start:=MathSourceOffset(TextNode); Finish:=Start+TextNode.BodyLength;
       Exit(ProseFragment(TextNode,Source,Max(First,Start),Min(Last,Finish)));
     end;
     if Node.Kind=mkFormula then begin
-      Start:=MathSourceOffset(Node)-Length(Node.Prefix); Finish:=Start+Length(Node.TeX);
+      Start:=Node.SourceStart; Finish:=Start+MathSourceLength(Node);
       if (First<=Start) and (Last>=Finish) and (Node.Prefix<>'') then Exit(Node.TeX);
       First:=Max(First,Start+Length(Node.Prefix)); Last:=Min(Last,Finish-Length(Node.Suffix));
     end;
@@ -90,9 +95,12 @@ var Position:Integer;
   procedure Visit(Node:TMathNode);
   var I,L,R:Integer;
   begin
-    L:=MathSourceOffset(Node)-Length(Node.Prefix); R:=L+Length(Node.TeX);
+    L:=Node.SourceStart; R:=L+MathSourceLength(Node);
     if (R<=A) or (L>=B) then Exit;
-    if (A<=L) and (B>=R) and ((Node.Kind in [mkDefinition,mkUnknownCommand]) or Node.NativePackage) then Exit;
+    { Keep complete formulas with their surrounding text and formatting.
+      Only partial or inferred formulas need their own delimiters. }
+    if (A<=L) and (B>=R) and ((Node.Kind in [mkDefinition,mkUnknownCommand]) or Node.NativePackage or
+       ((Node.Kind=mkFormula) and (Node.Prefix<>''))) then Exit;
     if Node.Kind=mkFormula then begin
       if Position<Max(A,L) then Result:=Result+ProseFragment(Root,Source,Position,Max(A,L));
       Result:=Result+MathFragment(Node,Max(A,L),Min(B,R)); Position:=Min(B,R); Exit;
@@ -101,9 +109,12 @@ var Position:Integer;
   end;
 begin
   A:=EnsureRange(A,0,Length(Source)); B:=EnsureRange(B,A,Length(Source));
-  if MathMode then Exit(MathFragment(Root,A,B));
-  Result:=''; Position:=A; Visit(Root);
-  if Position<B then Result:=Result+ProseFragment(Root,Source,Position,B);
+  Index:=TMathSourceIndex.ForRead(Root);
+  try
+    if MathMode then Exit(MathFragment(Root,A,B));
+    Result:=''; Position:=A; Visit(Root);
+    if Position<B then Result:=Result+ProseFragment(Root,Source,Position,B);
+  finally Index.Free; end;
 end;
 
 function ToggleSourceComment(const Source:string):string;
@@ -133,7 +144,7 @@ end;
 
 procedure CompactProseFormatting(var Source:string; var A,B:Integer);
 type TDeletion=record Start,Count:Integer; end;
-var Root:TMathNode; Deletes:array of TDeletion; I,J:Integer; D:TDeletion;
+var Root:TMathNode; Deletes:array of TDeletion; I,J:Integer; D:TDeletion; Index:TMathSourceIndex;
   procedure Remove(Start,Count:Integer);
   var K:Integer;
   begin
@@ -141,26 +152,25 @@ var Root:TMathNode; Deletes:array of TDeletion; I,J:Integer; D:TDeletion;
     K:=Length(Deletes); SetLength(Deletes,K+1); Deletes[K].Start:=Start; Deletes[K].Count:=Count;
   end;
   procedure Visit(Node:TMathNode; const InheritedPrefix:string);
-  var K,Start:Integer; N,Previous:TMathNode; Prefix,Scope:string;
+  var K,Start:Integer; N,Previous:TMathNode; Prefix,Scope,Style:string;
   begin
-    Prefix:=Node.Prefix; Scope:=InheritedPrefix;
-    if ProseFormatName(Node)<>'' then begin
+    Prefix:=Node.Prefix; Scope:=InheritedPrefix; Style:=ProseFormatName(Node);
+    if Style<>'' then begin
       Start:=MathSourceOffset(Node)-Length(Prefix);
       { Nested emphasis reverses its inherited style; nested underlining adds
         a second rule. Those wrappers are not redundant. }
-      if (Prefix=InheritedPrefix) and (ProseFormatName(Node)<>'\emph') and
-         (ProseFormatName(Node)<>'\underline') then begin
-        Remove(Start,Length(Prefix)); Remove(Start+Length(Node.TeX)-Length(Node.Suffix),Length(Node.Suffix));
+      if (Prefix=InheritedPrefix) and (Style<>'\emph') and (Style<>'\underline') then begin
+        Remove(Start,Length(Prefix)); Remove(Start+MathSourceLength(Node)-Length(Node.Suffix),Length(Node.Suffix));
       end else Scope:=Prefix;
     end;
     Previous:=nil;
     for K:=0 to Node.Children.Count-1 do begin
       N:=TMathNode(Node.Children[K]); Visit(N,Scope);
-      if (N.TeX='') then Continue;
+      if MathSourceLength(N)=0 then Continue;
       if (Previous<>nil) and (ProseFormatName(Previous)<>'') and
          (Previous.Prefix=N.Prefix) and (Previous.Suffix=N.Suffix) and
          (N.Prefix<>Scope) then begin
-        Start:=MathSourceOffset(N)-Length(N.Prefix);
+        Start:=N.SourceStart;
         Remove(Start-Length(Previous.Suffix),Length(Previous.Suffix)+Length(N.Prefix));
       end;
       Previous:=N;
@@ -174,8 +184,9 @@ var Root:TMathNode; Deletes:array of TDeletion; I,J:Integer; D:TDeletion;
 begin
   Root:=ParseParagraph(Source,nil);
   try
-    if Root.TeX<>Source then Exit;
-    Visit(Root,'');
+    if not Root.MatchesSource(Source) then Exit;
+    Index:=TMathSourceIndex.Create(Root);
+    try Visit(Root,''); finally Index.Free; end;
   finally Root.Free; end;
   { Apply right to left so the original offsets remain valid. }
   for I:=1 to High(Deletes) do begin
@@ -191,22 +202,26 @@ end;
 
 function ReplaceProseRange(Root:TMathNode; const Source:string; A,B:Integer;
   const Value:string; out Caret:Integer; CompactStyles:Boolean):string;
-var Repair:Boolean; Other:Integer;
+var Repair:Boolean; Other:Integer; Index:TMathSourceIndex;
   procedure Check(Node:TMathNode);
   var L,R,I:Integer;
   begin
-    L:=MathSourceOffset(Node); R:=L+Length(Node.TeX)-Length(Node.Prefix)-Length(Node.Suffix);
+    L:=MathSourceOffset(Node); R:=L+Node.BodyLength;
+    if (A>=R+Length(Node.Suffix)) or (B<=L-Length(Node.Prefix)) or Repair then Exit;
     if (ProseFormatName(Node)<>'') and (((A>=L) and (A<R+Length(Node.Suffix)) and (B>R)) or
        ((A<L) and (B>=L) and (B<R+Length(Node.Suffix)))) then Repair:=True;
     for I:=0 to Node.Children.Count-1 do Check(TMathNode(Node.Children[I]));
   end;
 begin
-  Repair:=False; Check(Root);
-  if not Repair then begin
-    Result:=ReplaceSourceRange(Source,A,B,Value); Caret:=A+Length(Value); Exit;
-  end;
-  Result:=ProseFragment(Root,Source,0,A)+Value; Caret:=Length(Result);
-  Result:=Result+ProseFragment(Root,Source,B,Length(Source)); Other:=Caret;
+  Index:=TMathSourceIndex.ForRead(Root);
+  try
+    Repair:=False; Check(Root);
+    if not Repair then begin
+      Result:=ReplaceSourceRange(Source,A,B,Value); Caret:=A+Length(Value); Exit;
+    end;
+    Result:=ProseFragment(Root,Source,0,A)+Value; Caret:=Length(Result);
+    Result:=Result+ProseFragment(Root,Source,B,Length(Source)); Other:=Caret;
+  finally Index.Free; end;
   if CompactStyles then CompactProseFormatting(Result,Caret,Other);
 end;
 end.

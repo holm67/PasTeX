@@ -1,5 +1,5 @@
 \documentclass{article}
-\usepackage{amsmath,amssymb,xcolor,dashrule,iftex,enumitem}
+\usepackage{amsmath,amssymb,xcolor,dashrule,iftex,enumitem,graphicx,multicol,hologo}
 \newlength{\panelwidth}
 \setlength{\panelwidth}{\dimexpr(\textwidth-2em)/2\relax}
 \begin{document}
@@ -29,9 +29,15 @@ The second line begins one em from the left margin.\\
 The third begins two ems from the margin.\\
 Later lines repeat the third measure.
 
-\begin{enumerate}[label=(\alph*),start=3,nosep,leftmargin=2em]
-\item A compact list starting at (c).
-\item Change the label, starting number or spacing in its source options.
+\begin{enumerate}[label=(\alph*),start=3,nosep,leftmargin=2em,series=sample]
+\item\label{step:mean} Compute the mean of the observations $2,4,6$.
+\item\label{step:deviation} Subtract the mean from each observation.
+\end{enumerate}
+
+The deviations from step~\ref{step:deviation} are $-2,0,2$.
+
+\begin{enumerate}[resume*=sample]
+\item Check that the deviations from the mean in step~\ref{step:mean} sum to zero.
 \end{enumerate}
 
 \begin{quote}
@@ -55,10 +61,10 @@ crosses the numbered rows of trees.
 
 \noindent Signature\hrulefill Date\hrulefill
 
-The selected engine is
-\ifXeTeX Xe\protect\LaTeX\else
-  \ifLuaTeX Lua\protect\LaTeX\else pdf\protect\LaTeX\fi
-\fi{}; inactive branches remain in the source.
+The selected engine for this \LaTeXe{} document is
+\ifXeTeX \protect\hologo{XeLaTeX}\else
+  \ifLuaTeX \protect\hologo{LuaLaTeX}\else \protect\hologo{pdfLaTeX}\fi
+\fi{}.
 
 \paragraph{Run-in heading}The body continues on the same line in the normal font.
 
@@ -98,13 +104,24 @@ The next line still belongs to the same paragraph.\\*[4pt]
 The starred break adds 4\,pt and keeps these two lines on the same page.\vspace{4pt}\newline
 \verb|\vspace{4pt}| adds space after the line containing it.
 
-\section{Boxes and local declarations}
-Two top-aligned minipages keep their own line width:
+\section{Columns and boxes}
+\begin{multicols}{2}[\textbf{Typesetting terms}]
+\noindent\emph{Baseline.} The line on which letters rest.
+
+\noindent\emph{Leading.} The distance between successive baselines.
+
+\columnbreak
+\noindent\emph{Measure.} The width of a line of text.
+
+\noindent\emph{Gutter.} The space between adjacent columns.
+\end{multicols}
+
+Each top-aligned minipage has its own line width and footnote sequence.
 
 \noindent\begin{minipage}[t]{0.46\linewidth}
 Text and $x^2+1$ in a narrow column.
 \par\hrule height 0.6pt
-A solid rule separates these lines.
+A solid rule separates these lines.\footnote{This note belongs to the left column.}
 \end{minipage}\hspace{0.04\linewidth}%
 \begin{minipage}[t]{0.46\linewidth}
 A second column with a dashed rule.
@@ -115,6 +132,14 @@ Compare \fbox{Text $x^2+\frac{1}{y}$}, \framebox[8em][c]{Centered $a+b$}
 and \mbox{Unbroken text $n^2$}. Click inside a box and choose
 \textbf{Box settings} to change its contents, width or alignment.
 Choose \textbf{Edit box source} to edit its code in place.
+
+Use the \texttt{graphicx} package to rotate a label, change the scale of
+a formula or reflect text.
+
+\noindent\rotatebox[origin=c]{90}{Axis}\quad
+\scalebox{1.4}{$f(x)=x^2$}\quad
+\reflectbox{Mirror}\quad
+\resizebox*{!}{1.5em}{$\int_0^1 f(x)\,dx$}
 
 The two boxes share a calculated width of \the\panelwidth.
 
@@ -154,9 +179,10 @@ Use \verb|\verb| for short fragments such as \verb|\frac{x}{y}|.
 Choose a delimiter absent from the text, as in \verb!x|y!.
 Compare \verb|a  b| with \verb*|a  b| to see individual spaces.
 \section{Footnotes and margin notes}
-This sentence has an editable footnote\footnote{A note can contain
+This sentence has an editable footnote\footnote{\label{note:math}A note can contain
 \textbf{formatted text} and mathematics such as $x^2+1$.}.
+Note~\ref{note:math} uses the main document counter.
 The next mark and its text are separate commands\footnotemark.
 \footnotetext{This note belongs to the preceding mark.}
-A margin note\marginpar{Review this paragraph.} appears outside the text column.
+A margin note\marginpar{Proof copy} appears outside the text column.
 \end{document}

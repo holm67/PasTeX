@@ -6,7 +6,7 @@
 \setlength{\emergencystretch}{1em}
 \title{PasTeX Developer Reference}
 \author{PasTeX contributors}
-\date{Version 0.10.0-rc.4 (release candidate)}
+\date{Version 0.10.0-rc.5 (release candidate)}
 \begin{document}
 \maketitle
 \tableofcontents
@@ -85,14 +85,15 @@ common engine, package, dimension, switch and counter tests.
 The compiled PDF remains the reference for programmable output routines,
 custom bibliography styles and page-bottom footnotes.
 
-The executable embeds Computer Modern, Latin Modern, Latin Modern Math,
-AMS, RSFS and WASY fonts, metrics and license notices in \texttt{resources/native-fonts.res}.
+The embedded resource \texttt{resources/native-fonts.res} contains fonts,
+metrics and license notices for Computer Modern, Latin Modern, Latin Modern
+Math, AMS, RSFS, WASY and St~Mary's Road.
 It includes the original \texttt{hyphen.tex} patterns and indexes OpenType features
 and drawing options. A local or updated library supplies
 its own declarations when its contents differ from the indexed version.
 To regenerate the bundle and its cache identifier, install the fonts, Free
 Pascal, Python with FontTools and a \TeX{} distribution with \texttt{fontspec}, \texttt{unicode-math},
-PGF, PGFPlots, Circuitikz, TikZ-cd and Beamer. Run
+\texttt{wasysym}, \texttt{stmaryrd}, PGF, PGFPlots, Circuitikz, TikZ-cd and Beamer. Run
 \texttt{python3 scripts/bundle\_native\_fonts.py}.
 
 Paged and continuous editing share the layout engine. Native pagination

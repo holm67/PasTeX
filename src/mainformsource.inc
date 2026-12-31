@@ -211,7 +211,7 @@ begin
       S:=SynchronizeReferences(Before,Edited,Anchor,Focus);
       ChangedIndex:=Document.ParseFile(S);
     end;
-    PrefixSize:=Length(Document.Preamble);
+    Modified:=True; PrefixSize:=Length(Document.Preamble);
     Header:=SyncDocumentPackages;
     if Header<>Document.Preamble then begin
       Delta:=Length(Header)-PrefixSize; Document.Preamble:=Header;
@@ -237,7 +237,7 @@ begin
       if Editor.Visible then Editor.LogicalCaretXY:=SourceBytePoint(Document.Blocks[Index],Offset)
       else FormulaEditor.SetSourceCaret(Offset);
     end;
-    Modified:=True; UpdateTitle; QueuePreview(LocalEdit);
+    UpdateTitle; QueuePreview(LocalEdit);
     SetPreviewScroll(Scroll,Scroll.HorzScrollBar.Position,SavedScroll);
   finally FSyncingFullSource:=False; end;
 end;

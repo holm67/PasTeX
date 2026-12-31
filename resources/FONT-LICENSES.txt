@@ -3702,7 +3702,10 @@ Important Recommendations
 licenses/NOTICE.txt
 Computer Modern/AMS (SIL OFL), Latin Modern and Latin Modern Math (GUST Font License), RSFS and WASY retain their respective licenses.
 WASY metrics and Type 1 outlines by Roland Waldi, Taco Hoekwater and Michael Sharpe are in the public domain.
-Font metadata is derived from LaTeX, AMS, unicode-math and wasysym declarations.
+St Mary's Road symbols by Jeremy Gibbons and Alan Jeffrey, Type 1 conversion by Taco Hoekwater.
+Original fonts and metrics distributed under the LPPL. Sources at https://ctan.org/pkg/stmaryrd
+PasTeX Supplement is an independently maintained OpenType re-encoding of stmary10 under the LPPL.
+Font metadata is derived from LaTeX, AMS, unicode-math, stmaryrd and wasysym declarations.
 T1 spacing uses measurements of the European Computer Modern fonts.
 
 

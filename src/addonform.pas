@@ -41,7 +41,7 @@ type
     procedure SetAddonState(Index:Integer; Installed,PluginEnabled:Boolean);
   end;
 implementation
-uses Dialogs, FPJSON, PluginRunner, UITheme, IniFiles, Math, UnicodeEdits, ImportForms, Themes, Types;
+uses AtomicFiles, Dialogs, FPJSON, PluginRunner, UITheme, IniFiles, Math, UnicodeEdits, ImportForms, Themes, Types;
 type
   TPluginGrid=class(TStringGrid)
   protected
@@ -153,8 +153,8 @@ begin
   if FPackageGroup.Visible then begin
     Value:=Trim(StylePath.Text);
     if (Value<>FOriginalStylePath) or ForceStyle then begin
-      Ini:=TIniFile.Create(GetAppConfigFile(False));
-      try Ini.WriteString('Plugin.'+A.ID,'CompileTexInputs',Value); finally Ini.Free; end;
+      Ini:=EditSettings;
+      try Ini.WriteString('Plugin.'+A.ID,'CompileTexInputs',Value); Ini.UpdateFile; finally Ini.Free; end;
       CacheExtensionPath(A.ID,A.Executable,Value); FOriginalStylePath:=Value;
     end;
   end;
@@ -164,10 +164,11 @@ begin Store; end;
 procedure TAddonForm.BuildChanged(Sender:TObject);
 var Ini:TIniFile; A:TEditorAddon;
 begin
-  if FUpdating or (FCurrent<0) then Exit; A:=TEditorAddon(FCatalog[FCurrent]); ForceDirectories(GetAppConfigDir(False));
-  Ini:=TIniFile.Create(GetAppConfigFile(False));
+  if FUpdating or (FCurrent<0) then Exit; A:=TEditorAddon(FCatalog[FCurrent]);
+  Ini:=EditSettings;
   try Ini.WriteBool('Plugin.'+A.ID,'CompileEnabled',FBuildEnabled.Checked);
     if FBuildEnabled.Checked then Ini.WriteBool('Compiler','ExtensionSteps',True);
+    Ini.UpdateFile;
   finally Ini.Free; end;
 end;
 procedure TAddonForm.ShowDetails(Index:Integer);

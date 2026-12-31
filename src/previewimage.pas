@@ -6,7 +6,11 @@ interface
 uses Classes, SysUtils, Types, Controls, ExtCtrls, Graphics, LCLIntf, LCLType, LMessages, Forms, VectorPreview, UITheme, FPImage, FPReadPNG, FPWritePNG
   {$IFDEF LCLgtk3}, Gtk3Objects, LazGdkPixbuf2, LazGdk3, LazGObject2, LazCairo1{$ENDIF};
 type
-  TPreviewPanel = class(TPanel)
+  TViewportPanel=class(TPanel)
+  protected
+    {$IFDEF LCLgtk3}function GetClientOrigin:TPoint; override;{$ENDIF}
+  end;
+  TPreviewPanel = class(TViewportPanel)
   private
     FDocumentOrigin,FDocumentSize:TPoint;
     FDocumentBounds:Boolean;
@@ -18,7 +22,6 @@ type
     {$IFDEF LCLgtk3}
     procedure CreateWnd; override;
     procedure DoSendShowHideToInterface; override;
-    function GetClientOrigin:TPoint; override;
     {$ENDIF}
     procedure SendMoveSizeMessages(SizeChanged,PosChanged:Boolean); override;
     procedure WMMove(var Message:TLMMove); message LM_MOVE;
@@ -136,7 +139,9 @@ function PreviewRasterCachePixels:Int64;
 procedure DrawSelectionOutline(Canvas:TCanvas; const Boxes:TSelectionRects;
   Color:TColor=$D08030; Width:Integer=2; Style:TPenStyle=psSolid);
 implementation
-uses Math, PreviewBackdrops, IntfGraphics, GraphType {$IFDEF LCLgtk3}, Gtk3Widgets, LazGtk3, LazGLib2{$ENDIF};
+uses Math, PreviewBackdrops, IntfGraphics, GraphType
+  {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}, QtWidgets{$ENDIF}
+  {$IFDEF LCLgtk3}, Gtk3Widgets, LazGtk3, LazGLib2{$ENDIF};
 {$IFDEF LCLgtk3}
 function PaintPreviewWidget(Widget:PGtkWidget; Context:Pcairo_t; Data:gpointer):gboolean; cdecl;
 begin Result:=TGtk3Widget(Data).GtkEventPaint(Widget,Context); end;
@@ -160,6 +165,26 @@ begin
     Control:=Control.Parent;
     while (Control<>nil) and not (Control is TScrollBox) do Control:=Control.Parent;
   end;
+end;
+procedure FitPreviewViewport(Scroll:TScrollBox);
+var Container:TGtk3Widget; Box,Viewport:PGtkWidget; A:TGtkAllocation;
+    Window:PGdkWindow; MinSize,Natural:TGtkRequisition; W,H:gint;
+begin
+  if not Scroll.HandleAllocated then Exit;
+  Container:=TGtk3Widget(Scroll.Handle);
+  if not (wtContainer in Container.WidgetType) then Exit;
+  Box:=Container.GetContainerWidget; if Box=nil then Exit;
+  Viewport:=Box^.get_parent;
+  if (Viewport=nil) or not g_type_check_instance_is_a(PGTypeInstance(Viewport),gtk_viewport_get_type) then Exit;
+  Window:=PGtkViewport(Viewport)^.get_bin_window;
+  if Window=nil then Exit;
+  Box^.get_size_request(@W,@H);
+  W:=Max(W,Viewport^.get_allocated_width); H:=Max(H,Viewport^.get_allocated_height);
+  if (Abs(Window^.get_height-H)<=2) and (Abs(Window^.get_width-W)<=2) then Exit;
+  { GtkFixed can retain the viewport's original allocation even though
+    the adjustment and child positions already span the whole document. }
+  Viewport^.get_allocation(@A); Viewport^.queue_allocate;
+  Viewport^.get_preferred_size(@MinSize,@Natural); Viewport^.size_allocate(@A);
 end;
 procedure SyncPreviewBounds(Panel:TPreviewPanel);
 var Native,Container:TGtk3Widget; Widget:PGtkWidget; A:TGtkAllocation;
@@ -224,15 +249,11 @@ begin
   if (Canvas is TControlCanvas) and (TControlCanvas(Canvas).Control<>nil) then
     Result:=Max(1,TControlCanvas(Canvas).Control.GetCanvasScaleFactor);
 end;
-function PreviewNativeClientOrigin(Control:TWinControl; out Origin:TPoint):Boolean;
 {$IFDEF LCLgtk3}
-var Widget,TopWidget:PGtkWidget; Window:PGdkWindow; OffsetX,OffsetY,X,Y:Integer;
-{$ENDIF}
+function NativeWidgetOrigin(Widget:PGtkWidget; out Origin:TPoint):Boolean;
+var TopWidget:PGtkWidget; Window:PGdkWindow; OffsetX,OffsetY,X,Y:Integer;
 begin
   Result:=False;
-  {$IFDEF LCLgtk3}
-  if not Control.HandleAllocated then Exit;
-  Widget:=TGtk3Widget(Control.Handle).GetContainerWidget;
   if Widget=nil then Exit;
   TopWidget:=Widget^.get_toplevel;
   if TopWidget=nil then Exit;
@@ -242,6 +263,13 @@ begin
     window offset. Native coordinate translation includes that offset. }
   if not Widget^.translate_coordinates(TopWidget,0,0,@OffsetX,@OffsetY) then Exit;
   Window^.get_origin(@X,@Y); Origin:=Point(X+OffsetX,Y+OffsetY); Result:=True;
+end;
+{$ENDIF}
+function PreviewNativeClientOrigin(Control:TWinControl; out Origin:TPoint):Boolean;
+begin
+  Result:=False;
+  {$IFDEF LCLgtk3}
+  if Control.HandleAllocated then Result:=NativeWidgetOrigin(TGtk3Widget(Control.Handle).GetContainerWidget,Origin);
   {$ENDIF}
 end;
 {$IFDEF LCLgtk3}
@@ -257,7 +285,7 @@ begin
 end;
 procedure TPreviewImage.CreateWnd;
 begin inherited CreateWnd; ConfigurePreviewPainting(Self); end;
-function TPreviewPanel.GetClientOrigin:TPoint;
+function TViewportPanel.GetClientOrigin:TPoint;
 begin if not PreviewNativeClientOrigin(Self,Result) then Result:=inherited GetClientOrigin; end;
 function TPreviewImage.GetClientOrigin:TPoint;
 begin if not PreviewNativeClientOrigin(Self,Result) then Result:=inherited GetClientOrigin; end;
@@ -352,24 +380,35 @@ procedure TPreviewPanel.ReleaseNativeCache;
 begin if not Visible and HandleAllocated then DestroyHandle; end;
 procedure DrawSelectionOutline(Canvas:TCanvas; const Boxes:TSelectionRects;
   Color:TColor; Width:Integer; Style:TPenStyle);
-var Points:array of TPoint; I,Y:Integer;
+var Points:array of TPoint; I,First,N:Integer;
   procedure Add(X,Y:Integer);
-  var N:Integer;
-  begin N:=Length(Points); SetLength(Points,N+1); Points[N]:=Point(X,Y); end;
+  begin Points[N]:=Point(X,Y); Inc(N); end;
+  procedure Outline(Last:Integer);
+  var J,Y:Integer;
+  begin
+    N:=0; Add(Boxes[First].Left,Boxes[First].Top); Add(Boxes[First].Right,Boxes[First].Top);
+    for J:=First+1 to Last do begin
+      Y:=(Boxes[J-1].Bottom+Boxes[J].Top) div 2;
+      Add(Boxes[J-1].Right,Y); Add(Boxes[J].Right,Y);
+    end;
+    Add(Boxes[Last].Right,Boxes[Last].Bottom); Add(Boxes[Last].Left,Boxes[Last].Bottom);
+    for J:=Last downto First+1 do begin
+      Y:=(Boxes[J-1].Bottom+Boxes[J].Top) div 2;
+      Add(Boxes[J].Left,Y); Add(Boxes[J-1].Left,Y);
+    end;
+    Add(Boxes[First].Left,Boxes[First].Top); Canvas.Polyline(Points[0..N-1]);
+  end;
 begin
   if Length(Boxes)=0 then Exit;
   Canvas.Brush.Style:=bsClear; Canvas.Pen.Color:=Color; Canvas.Pen.Width:=Width; Canvas.Pen.Style:=Style;
-  Add(Boxes[0].Left,Boxes[0].Top); Add(Boxes[0].Right,Boxes[0].Top);
-  for I:=1 to High(Boxes) do begin
-    Y:=(Boxes[I-1].Bottom+Boxes[I].Top) div 2;
-    Add(Boxes[I-1].Right,Y); Add(Boxes[I].Right,Y);
-  end;
-  Add(Boxes[High(Boxes)].Right,Boxes[High(Boxes)].Bottom); Add(Boxes[High(Boxes)].Left,Boxes[High(Boxes)].Bottom);
-  for I:=High(Boxes) downto 1 do begin
-    Y:=(Boxes[I-1].Bottom+Boxes[I].Top) div 2;
-    Add(Boxes[I].Left,Y); Add(Boxes[I-1].Left,Y);
-  end;
-  Add(Boxes[0].Left,Boxes[0].Top); Canvas.Polyline(Points);
+  SetLength(Points,Length(Boxes)*4+1); First:=0;
+  for I:=1 to High(Boxes) do
+    if (Boxes[I].Top<=Boxes[I-1].Top) or
+       ((Boxes[I].Top<Boxes[I-1].Bottom) and (Boxes[I].Left>Boxes[I-1].Right)) or
+       (Boxes[I].Top-Boxes[I-1].Bottom>Max(48,Boxes[I].Height*3)) then begin
+      Outline(I-1); First:=I;
+    end;
+  Outline(High(Boxes));
   Canvas.Pen.Width:=1; Canvas.Pen.Style:=psSolid; Canvas.Brush.Style:=bsSolid;
 end;
 {$IFDEF LCLgtk3}
@@ -395,42 +434,38 @@ begin
 end;
 {$ENDIF}
 procedure SetPreviewScroll(Scroll:TScrollBox; X,Y:Integer);
+{$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}var Thumb:TQtScrollBar;{$ENDIF}
 begin
   { LCL accepts positive positions when Range < Page. Some widget sets then
     reset the reported position to zero after moving the child controls. }
   Scroll.HorzScrollBar.Position:=EnsureRange(X,0,Max(0,Scroll.HorzScrollBar.Range-Scroll.ClientWidth));
-  Scroll.VertScrollBar.Position:=EnsureRange(Y,0,Max(0,Scroll.VertScrollBar.Range-Scroll.ClientHeight));
+  Y:=EnsureRange(Y,0,Max(0,Scroll.VertScrollBar.Range-Scroll.ClientHeight));
+  {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
+  { While dragging, LCL moves child controls but Qt keeps the old thumb
+    position. Synchronize the thumb before LCL reads the position back. }
+  if (Y<>Scroll.VertScrollBar.Position) and Scroll.HandleAllocated and
+     (TQtWidget(Scroll.Handle) is TQtAbstractScrollArea) then begin
+    Thumb:=TQtAbstractScrollArea(Scroll.Handle).verticalScrollBar;
+    if Thumb.getTracking and Thumb.getSliderDown then begin
+      Thumb.BeginUpdate;
+      try Thumb.setSliderPosition(Y); finally Thumb.EndUpdate; end;
+    end;
+  end;
+  {$ENDIF}
+  Scroll.VertScrollBar.Position:=Y;
   {$IFDEF LCLgtk3}
+  FitPreviewViewport(Scroll);
   if Scroll.HandleAllocated then
     TPreviewScrollWidget(Scroll.Handle).ApplyPosition(Scroll.HorzScrollBar.Position,Scroll.VertScrollBar.Position);
   {$ENDIF}
 end;
 function PreviewViewportOrigin(Scroll:TScrollBox):TPoint;
-{$IFDEF LCLgtk3}
-var Widget,TopWidget:PGtkWidget; Window:PGdkWindow; X,Y,OffsetX,OffsetY:Integer;
-{$ENDIF}
 begin
+  { The outer widget stays stationary while the content origin moves. }
   {$IFDEF LCLgtk3}
-  if Scroll.HandleAllocated then begin
-    { Translate the outer scrolled window, whose origin stays at the viewport.
-      LCL parent coordinates can lag behind GTK's current allocation. }
-    Widget:=TGtk3Widget(Scroll.Handle).Widget;
-    if Widget<>nil then begin
-      TopWidget:=Widget^.get_toplevel;
-      if TopWidget<>nil then begin
-        Window:=TopWidget^.get_window;
-        if (Window<>nil) and Widget^.translate_coordinates(TopWidget,0,0,@OffsetX,@OffsetY) then begin
-          Window^.get_origin(@X,@Y); Result:=Point(X+OffsetX,Y+OffsetY);
-          if Scroll.BorderStyle=bsSingle then begin Inc(Result.X,2); Inc(Result.Y,2); end;
-          Exit;
-        end;
-      end;
-    end;
-  end;
+  if not Scroll.HandleAllocated or not NativeWidgetOrigin(TGtk3Widget(Scroll.Handle).Widget,Result) then
   {$ENDIF}
-  { Some widget sets report the scrolled content origin as ClientToScreen(0,0).
-    The parent's coordinates locate the stationary viewport instead. }
-  Result:=Scroll.Parent.ClientToScreen(Point(Scroll.Left,Scroll.Top));
+    Result:=Scroll.Parent.ClientToScreen(Point(Scroll.Left,Scroll.Top));
   if Scroll.BorderStyle=bsSingle then begin Inc(Result.X,2); Inc(Result.Y,2); end;
 end;
 destructor TPreviewSurface.Destroy;
@@ -456,18 +491,21 @@ begin
 end;
 {$IFDEF LCLgtk3}
 procedure TPreviewSurface.Decode(Picture:TPicture);
-var Stream:TMemoryStream; Loader:PGdkPixbufLoader;
+var Raw:TRawImage; Source,Target:TLazIntfImage;
 begin
-  Stream:=TMemoryStream.Create;
-  Loader:=gdk_pixbuf_loader_new;
+  if not (Picture.Graphic is TRasterImage) then Exit;
+  FPixels:=gdk_pixbuf_new(GDK_COLORSPACE_RGB,True,8,Picture.Width,Picture.Height);
+  if FPixels=nil then Exit;
+  Raw.Init; Raw.Description.Init_BPP32_R8G8B8A8_BIO_TTB(Picture.Width,Picture.Height);
+  Raw.Data:=PByte(gdk_pixbuf_get_pixels(FPixels));
+  Raw.DataSize:=gdk_pixbuf_get_rowstride(FPixels)*Picture.Height;
+  { Copy native pixels directly. Encoding the picture as PNG blocks paint
+    on large images and can discard the alpha channel on GTK. }
+  Source:=TLazIntfImage.Create(TRasterImage(Picture.Graphic).RawImage,False);
   try
-    { Decode the raster directly; GTK3 paints through its own pixbuf. }
-    Picture.Graphic.SaveToStream(Stream);
-    if not gdk_pixbuf_loader_write(Loader,Stream.Memory,Stream.Size,nil) then Exit;
-    if not gdk_pixbuf_loader_close(Loader,nil) then Exit;
-    FPixels:=gdk_pixbuf_loader_get_pixbuf(Loader);
-    if FPixels<>nil then g_object_ref(FPixels);
-  finally g_object_unref(Loader); Stream.Free; end;
+    Target:=TLazIntfImage.Create(Raw,False);
+    try Target.CopyPixels(Source); finally Target.Free; end;
+  finally Source.Free; end;
 end;
 {$ENDIF}
 procedure TPreviewSurface.SetSourceGraphics(const Source:string);

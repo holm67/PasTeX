@@ -243,7 +243,7 @@ begin
   Result:=Initial; Literal:=False; P:=1; Depth:=0;
   while P<=Length(Source) do begin
     if Source[P]='%' then begin
-      while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P);
+      P:=TeXLineEnd(Source,P);
       if P>Length(Source) then begin Literal:=True; Exit; end;
       Continue;
     end;
@@ -274,10 +274,7 @@ begin
     else if Command='begin' then begin
       Environment:=ReadTeXGroup(Source,P,'{','}');
       SetLength(Modes,Depth+1); Modes[Depth]:=Result; Inc(Depth);
-      if (Environment='equation') or (Environment='equation*') or (Environment='align') or
-        (Environment='align*') or (Environment='gather') or (Environment='gather*') or
-        (Environment='multline') or (Environment='multline*') or (Environment='math') or
-        (Environment='displaymath') or (Environment='eqnarray') then Result:=True;
+      if EquationKind(Environment)<>ekNone then Result:=True;
     end else if Command='end' then begin
       ReadTeXGroup(Source,P,'{','}'); if Depth>0 then begin Dec(Depth); Result:=Modes[Depth]; end;
     end;
@@ -286,7 +283,7 @@ end;
 procedure TTeXSourceCompletion.Prepare(Sender:TSynBaseCompletion; var Current:string;
   var APosition,X,Y:Integer; var Flags:TOnBeforeExeucteFlags);
 const BodyEnvironments='document itemize enumerate description figure figure* table table* tabular tabular* '+
-  'center flushleft flushright quote quotation verse minipage verbatim verbatim* equation equation* displaymath math';
+  'center flushleft flushright quote quotation verse minipage picture verbatim verbatim* equation eqnarray eqnarray* displaymath math';
   PreambleCommands='documentclass usepackage newcommand renewcommand providecommand newenvironment newtheorem '+
   'DeclareMathOperator NewDocumentCommand RenewDocumentCommand ProvideDocumentCommand DeclareDocumentCommand '+
   'NewExpandableDocumentCommand RenewExpandableDocumentCommand ProvideExpandableDocumentCommand '+
@@ -317,7 +314,8 @@ begin
         if FRegistry.AMSMath then MathCommandNames('aligned alignedat gathered cases subarray',Names);
       end else begin
         MathCommandNames(BodyEnvironments,Names);
-        if FRegistry.AMSMath then MathCommandNames('align align* alignat alignat* gather gather* multline multline*',Names);
+        if FRegistry.HasImport('multicol.sty') then MathCommandNames('multicols multicols*',Names);
+        if FRegistry.AMSMath then MathCommandNames('equation* '+AMSDisplays,Names);
       end;
       for Candidate in Names do FNames.Add(Copy(Candidate,2,MaxInt));
       FRegistry.EnvironmentNames(FNames);
@@ -417,7 +415,7 @@ var P,Q,Depth:Integer; Command,Environment:string;
 begin
   Result:=False; P:=1; Depth:=0;
   while P<=Length(Source) do begin
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if Source[P]<>'\' then begin Inc(P); Continue; end;
     Q:=P; if SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
     Command:=ReadTeXCommand(Source,P);
@@ -445,12 +443,8 @@ begin
         Line:=Editor.Lines[FFirst.Y-1]; I:=1;
         while (I<=Length(Line)) and (Line[I] in [' ',#9]) do Inc(I);
         Indent:=Copy(Line,1,I-1);
-        if (Candidate='tabular') or (MathGridKind(Candidate) in [mgArray,mgSubarray]) then Replacement:=Replacement+'{c}'
-        else if (Candidate='alignedat') or (Candidate='alignat') or (Candidate='alignat*') then Replacement:=Replacement+'{1}'
-        else if Candidate='tabular*' then Replacement:=Replacement+'{\linewidth}{c}'
-        else if Candidate='minipage' then Replacement:=Replacement+'{\linewidth}'
-        else if Candidate='thebibliography' then Replacement:=Replacement+'{9}'
-        else if FRegistry.Presentation then begin
+        Replacement:=Replacement+EnvironmentArguments(Candidate);
+        if FRegistry.Presentation then begin
           if (Candidate='frame') or (Candidate='block') or (Candidate='alertblock') or (Candidate='exampleblock') then begin
             HeaderCaret:=A+Length(Replacement)+1; Replacement:=Replacement+'{}';
           end else if Candidate='column' then Replacement:=Replacement+'{.5\textwidth}'
@@ -467,14 +461,16 @@ begin
     end else if IsInlineLiteral(Copy(Candidate,2,MaxInt)) then begin
       if Candidate='\mintinline' then Replacement:=Candidate+'{text}';
       Replacement:=Replacement+'||'; Caret:=A+Length(Replacement)-1;
-    end
-    else if not (Copy(S,B+1,1)='{') and not (Copy(S,B+1,1)='[') then begin
+    end else if (Copy(S,B+1,1)<>'{') and (Copy(S,B+1,1)<>'[') then begin
       Command:=Copy(Candidate,2,MaxInt); Count:=SuggestedArgumentCount(Command); Info:=FRegistry.Find(Command);
+      if (Info=nil) and (Copy(S,B+1,1)<>'(') then Replacement:=Replacement+PictureArguments(Command);
       if FRegistry.Presentation and (BeamerArgumentCount(Command)>=0) then begin
         Count:=BeamerArgumentCount(Command); Info:=nil;
       end else if (Info<>nil) and ((Count<0) or (Info.PackageSource='')) then Count:=Info.ArgCount;
       HeaderCaret:=1;
-      if (Info<>nil) and (Info.ArgCount=Count) then
+      if Replacement<>Candidate then begin
+        if Replacement[Length(Replacement)]='}' then HeaderCaret:=Length(Replacement)-Length(Candidate)-1;
+      end else if (Info<>nil) and (Info.ArgCount=Count) then
         Replacement:=Replacement+Info.ArgumentTemplate(False,HeaderCaret)
       else for I:=1 to Min(9,Count) do Replacement:=Replacement+'{}';
       if (Candidate='\genfrac') and ((Info=nil) or (Info.PackageSource<>'')) then HeaderCaret:=9;

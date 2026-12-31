@@ -75,7 +75,7 @@ begin
   while P<=Length(Source)+1 do begin
     if P<=Length(Source) then begin
       if Source[P]='\' then begin ReadTeXCommand(Source,P); Continue; end;
-      if Source[P]='%' then begin while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
+      if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
       if (Source[P]='=') and (Depth=0) and (Brackets=0) and (Equal=0) then Equal:=P;
       case Source[P] of '{':Inc(Depth); '}':Dec(Depth); '[':Inc(Brackets); ']':Dec(Brackets); end;
     end;
@@ -158,7 +158,7 @@ begin
     end else begin
       Depth:=0; Bracket:=0;
       while P<=Length(Source) do begin
-        if Source[P]='%' then begin while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P); Continue; end;
+        if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
         if Source[P]='\' then begin ReadTeXCommand(Source,P); Continue; end;
         case Source[P] of '{':Inc(Depth); '}':Dec(Depth); '[':Inc(Bracket); ']':Dec(Bracket); end;
         if (Source[P]=';') and (Depth=0) and (Bracket=0) then Break;

@@ -40,6 +40,46 @@ begin
   end;
 end;
 
+function ExpandControlName(var Name:string; Registry:TMacroRegistry):Boolean;
+var Expanded:string;
+begin
+  { A structural scan only needs the spelling. An active test expands the
+    character tokens before lookup, without defining an absent command. }
+  if (Registry=nil) or ((Pos('\',Name)=0) and (Pos('%',Name)=0)) then Exit(True);
+  if Registry.FOperandDepth>=16 then Exit(False);
+  Inc(Registry.FOperandDepth);
+  try
+    Result:=Registry.ExpandDefinitionBody(Name,Expanded) and (Pos('\',Expanded)=0);
+    if Result then Name:=Expanded;
+  finally Dec(Registry.FOperandDepth); end;
+end;
+function ReadIndirectName(const Source,Command:string; var Position:Integer;
+  Registry:TMacroRegistry; out Name:string):Boolean;
+var P,A,First,Depth:Integer; Token:string; Closed:Boolean;
+begin
+  Result:=False; P:=Position; SkipTeXSpace(Source,P);
+  if (Command='@namedef') or (Command='@nameuse') then begin
+    Name:=ReadTeXGroup(Source,P,'{','}',False,@Closed);
+    if not Closed then Exit;
+  end else begin
+    First:=P; Depth:=1;
+    while (P<=Length(Source)) and (P-First<=65536) do begin
+      if Source[P]='%' then begin SkipTeXSpace(Source,P); Continue; end;
+      if Source[P]<>'\' then begin Inc(P); Continue; end;
+      A:=P; Token:=ReadTeXCommand(Source,P);
+      if Token='endcsname' then begin
+        Dec(Depth); if Depth=0 then Break;
+      end else if (Token='csname') or (Token='ifcsname') then begin
+        Inc(Depth); if Depth>32 then Exit;
+      end;
+    end;
+    if Depth<>0 then Exit;
+    Name:=Copy(Source,First,A-First);
+  end;
+  if not ExpandControlName(Name,Registry) then Exit;
+  Position:=P; Result:=True;
+end;
+
 type
   TTeXConditionalParts=record
     Count:Integer;
@@ -148,6 +188,7 @@ var Info:TMacroInfo;
 begin
   Result:=False;
   if (Length(Command)<3) or (Copy(Command,1,2)<>'if') then Exit;
+  Value:=False;
   if Registry=nil then
     Exit((Length(Command)>3) and (Command<>'ifthenelse') and (ToolboxArity(Command)=0));
   if not Registry.FHasSwitches then Exit;
@@ -207,11 +248,21 @@ begin
   Result:=True;
 end;
 
+function ModeTest(const Key:string; Mode:TTeXConditionalMode):Boolean;
+begin
+  case Key of
+    'hmode':Result:=Mode in [cmText,cmRestrictedText];
+    'vmode':Result:=Mode in [cmVertical,cmInternalVertical];
+    'mmode':Result:=Mode in [cmMath,cmDisplayMath];
+    else Result:=Mode in [cmInternalVertical,cmRestrictedText,cmMath];
+  end;
+end;
+
 function FlagValue(const Key:string; Registry:TMacroRegistry; Mode:TTeXConditionalMode; out Truth:Boolean):Boolean;
 begin
   Result:=True;
   case Key of
-    'mmode':begin Truth:=Mode=cmMath; Result:=Mode<>cmUnspecified; end;
+    'hmode','vmode','mmode','inner':begin Truth:=ModeTest(Key,Mode); Result:=Mode<>cmUnspecified; end;
     '@twocolumn':Truth:=TeXListContains(Registry.FClassOptions,'twocolumn');
     '@twoside':Truth:=TeXListContains(Registry.FClassOptions,'twoside') or
       (Registry.HasImport('book.cls') and not TeXListContains(Registry.FClassOptions,'oneside'));
@@ -397,9 +448,30 @@ begin
 end;
 
 function ReadTeXConditional(const Source,Engine:string; var Position:Integer; out First,After:Integer;
-  Registry:TMacroRegistry; Parts:PTeXConditionalParts; Mode:TTeXConditionalMode=cmUnspecified):Boolean;
-var P,Q,A,Depth,Branch,BranchFirst,Selector,L:Integer;
+  Registry:TMacroRegistry; Parts:PTeXConditionalParts; Mode:TTeXConditionalMode; Unclosed:PUnclosedTests;
+  const ShortVerbs:TSysCharSet=[]):Boolean;
+var P,A,Depth,Branch,BranchFirst,Selector,L:Integer;
     Command,Name,Left,Right:string; Value,Invert,Dummy,Cases,InElse,Selected:Boolean;
+    Stack:TUnclosedTests;
+  function AlreadyOpen(At:Integer):Boolean;
+  var Lo,Hi,Mid:Integer;
+  begin
+    Lo:=0; Hi:=High(Unclosed^);
+    while Lo<=Hi do begin
+      Mid:=Lo+(Hi-Lo) div 2;
+      if Unclosed^[Mid]=At then Exit(True);
+      if Unclosed^[Mid]<At then Lo:=Mid+1 else Hi:=Mid-1;
+    end;
+    Result:=False;
+  end;
+  procedure Push;
+  begin
+    if Unclosed<>nil then begin
+      if Depth>Length(Stack) then SetLength(Stack,Depth*2+4);
+      Stack[Depth-1]:=A;
+    end;
+    Inc(Depth);
+  end;
   function ExpandToken(var Token:string):Boolean;
   var I,At:Integer; M:TMacroInfo; Body:string;
   begin
@@ -461,7 +533,8 @@ var P,Q,A,Depth,Branch,BranchFirst,Selector,L:Integer;
       end;
     end;
     Key:=Trim(Args[1]);
-    if (Kind in [ktPackage..ktUndefined]) and (Pos('\',Key)>0) then Exit;
+    if (Kind in [ktPackage..ktClassOptions]) and (Pos('\',Key)>0) then Exit;
+    if (Kind=ktUndefined) and not ExpandControlName(Key,Registry) then Exit;
     Value:=False;
     if Parts=nil then case Kind of
       ktNone:if not Registry.HasImport('ifthen.sty') or not IfThenValue(Key,Registry,Mode,Value) then Exit;
@@ -503,18 +576,20 @@ begin
   end;
   if not (((Source[P+1]='i') and (Source[P+2]='f')) or
           ((Source[P+1]='u') and (Copy(Source,P,7)='\unless'))) then Exit;
+  if (Unclosed<>nil) and AlreadyOpen(P) then Exit;
   Command:=ReadTeXCommand(Source,P); Invert:=Command='unless';
   if (Command='ifthenelse') or (ToolboxArity(Command)>0) then Exit(GroupTest);
-  if Invert then begin SkipTeXSpace(Source,P); Command:=ReadTeXCommand(Source,P); end;
+  if Invert then begin
+    SkipTeXSpace(Source,P);
+    if (Unclosed<>nil) and AlreadyOpen(P) then Exit;
+    Command:=ReadTeXCommand(Source,P);
+  end;
   Cases:=Command='ifcase';
   if not EngineConditional(Command,Engine,Value) then begin
     case Command of
       'ifdefined','ifcsname':begin
         if Command='ifcsname' then begin
-          Q:=PosEx('\endcsname',Source,P); if Q=0 then Exit;
-          Name:=StringReplace(Trim(Copy(Source,P,Q-P)),' ','',[rfReplaceAll]);
-          if Pos('\',Name)>0 then Exit;
-          P:=Q+Length('\endcsname');
+          if not ReadIndirectName(Source,Command,P,Registry,Name) then Exit;
         end else begin
           SkipTeXSpace(Source,P); Name:=ReadTeXCommand(Source,P); if Name='' then Exit;
         end;
@@ -535,9 +610,9 @@ begin
           end;
         end;
       end;
-      'ifmmode':begin
+      'ifhmode','ifvmode','ifmmode','ifinner':begin
         if (Parts=nil) and (Mode=cmUnspecified) then Exit;
-        Value:=Mode=cmMath;
+        Value:=ModeTest(Copy(Command,3,MaxInt),Mode);
       end;
       'ifnum','ifdim':if not ReadRelation(Source,P,Registry,Command='ifdim',Parts<>nil,Value) then Exit;
       'ifodd':begin if not ReadTestInteger(Source,P,Registry,Parts<>nil,L) then Exit; Value:=Odd(L); end;
@@ -549,14 +624,14 @@ begin
   SkipControlSpace(P);
   if Parts<>nil then Parts^.Count:=0;
   BranchFirst:=P; Branch:=0; InElse:=False; Selected:=False; Depth:=1;
-  while NextTeXCommand(Source,P,Command,@A) do begin
+  while NextTeXCommand(Source,P,Command,@A,ShortVerbs) do begin
     case Command of
       'if','ifx','ifcat','ifdefined':begin
-        Inc(Depth); SkipTeXSpace(Source,P); ConditionalToken(Source,P);
+        Push; SkipTeXSpace(Source,P); ConditionalToken(Source,P);
         if Command<>'ifdefined' then ConditionalToken(Source,P);
       end;
       'ifnum','ifdim','ifodd','ifcase','ifcsname','ifhmode','ifvmode','ifmmode',
-      'ifinner','ifeof','ifvoid','ifhbox','ifvbox':Inc(Depth);
+      'ifinner','ifeof','ifvoid','ifhbox','ifvbox':Push;
       'fi':begin
         Dec(Depth);
         if Depth=0 then begin
@@ -569,18 +644,28 @@ begin
         FinishBranch; InElse:=Command='else';
         SkipControlSpace(P); BranchFirst:=P;
       end;
-      else if EngineConditional(Command,Engine,Dummy) or SwitchValue(Command,Registry,Dummy) then Inc(Depth);
+      else if EngineConditional(Command,Engine,Dummy) or SwitchValue(Command,Registry,Dummy) then Push;
     end;
+  end;
+  { A missing \fi leaves the still-open nested tests on the stack. Reuse
+    their offsets while the caller recovers, including any balanced siblings. }
+  if (Unclosed<>nil) and (Depth>1) then begin
+    SetLength(Stack,Depth-1); Unclosed^:=Stack;
   end;
 end;
 
 function ReadEngineConditional(const Source,Engine:string; var Position:Integer; out First,After:Integer;
-  Registry:TMacroRegistry; Mode:TTeXConditionalMode):Boolean;
-begin Result:=ReadTeXConditional(Source,Engine,Position,First,After,Registry,nil,Mode); end;
+  Registry:TMacroRegistry; Mode:TTeXConditionalMode; Unclosed:PUnclosedTests):Boolean;
+begin
+  if Registry<>nil then
+    Result:=ReadTeXConditional(Source,Engine,Position,First,After,Registry,nil,Mode,Unclosed,Registry.ShortVerbs)
+  else Result:=ReadTeXConditional(Source,Engine,Position,First,After,nil,nil,Mode,Unclosed);
+end;
 
-function SkipTeXConditional(const Source:string; var Position:Integer):Boolean;
+function SkipTeXConditional(const Source:string; var Position:Integer; Unclosed:PUnclosedTests;
+  const ShortVerbs:TSysCharSet):Boolean;
 var Parts:TTeXConditionalParts; A,B:Integer;
-begin Result:=ReadTeXConditional(Source,'',Position,A,B,nil,@Parts); end;
+begin Result:=ReadTeXConditional(Source,'',Position,A,B,nil,@Parts,cmUnspecified,Unclosed,ShortVerbs); end;
 
 procedure BlankTeX(var Source:string; First,After:Integer);
 var I:Integer;
@@ -589,27 +674,29 @@ begin
 end;
 
 function SelectTeXBranch(var Source:string; var Position:Integer; Registry:TMacroRegistry;
-  Mode:TTeXConditionalMode):Boolean;
+  Mode:TTeXConditionalMode; Unclosed:PUnclosedTests):Boolean;
 var P,A,B:Integer;
 begin
   P:=Position;
-  Result:=ReadEngineConditional(Source,Registry.Engine,P,A,B,Registry,Mode);
+  Result:=ReadEngineConditional(Source,Registry.Engine,P,A,B,Registry,Mode,Unclosed);
   if not Result then Exit;
   BlankTeX(Source,Position,A); BlankTeX(Source,B,P); Position:=A;
 end;
 
-function ActiveTeXSource(const Source,Engine:string):string;
+function ActiveTeXSource(const Source,Engine:string; const ShortVerbs:TSysCharSet; HeaderLength:Integer):string;
+var Unclosed:TUnclosedTests;
   procedure Visit(First,After,Depth:Integer);
   var P,Q,A,B:Integer;
   begin
     if Depth>128 then Exit;
     P:=First;
     while P<After do begin
-      if Source[P]='%' then begin while (P<After) and (Source[P]<>#10) do Inc(P); Continue; end;
+      if (P>HeaderLength) and (Source[P] in ShortVerbs) and SkipShortVerb(Source,P) then Continue;
+      if Source[P]='%' then begin P:=TeXLineEnd(Source,P,After-1); Continue; end;
       if Source[P]<>'\' then begin Inc(P); Continue; end;
       Q:=P;
       if ReadTeXDefinition(Source,Q) or SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
-      if ReadEngineConditional(Source,Engine,Q,A,B) and (Q<=After) then begin
+      if ReadTeXConditional(Source,Engine,Q,A,B,nil,nil,cmUnspecified,@Unclosed,ShortVerbs) and (Q<=After) then begin
         BlankTeX(Result,P,A); BlankTeX(Result,B,Q); Visit(A,B,Depth+1); P:=Q;
       end else ReadTeXCommand(Source,P);
     end;

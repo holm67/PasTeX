@@ -74,17 +74,24 @@ function DefaultCompilerArguments:string;
 begin Result:='-no-shell-escape'+#10+'-recorder'+#10+'-synctex=1'+#10+'-interaction=nonstopmode'+#10+
   '-halt-on-error'+#10+'-file-line-error'+#10+'-output-directory={output}'+#10+'{source}'; end;
 procedure CompilerProfile(const Engine:string; out Executable,Arguments:string);
-var Ini:TIniFile; I,Count:Integer;
+var Ini:TIniFile; Keys:TStringList; Section:string; I,Count:Integer;
 begin
-  Ini:=TIniFile.Create(GetAppConfigFile(False));
-  try Executable:=Ini.ReadString('Compiler.'+Engine,'Executable',Engine);
-    Arguments:=''; Count:=Ini.ReadInteger('Compiler.'+Engine,'ArgumentCount',-1);
-    if Count<0 then Arguments:=DefaultCompilerArguments
-    else for I:=0 to Count-1 do begin
+  Ini:=TIniFile.Create(GetAppConfigFile(False)); Keys:=TStringList.Create;
+  try
+    Arguments:=''; Section:='Compiler.'+Engine;
+    Executable:=Trim(Ini.ReadString(Section,'Executable',''));
+    if Executable='' then Executable:=Engine;
+    Count:=Ini.ReadInteger(Section,'ArgumentCount',-1);
+    if Count>0 then Ini.ReadSection(Section,Keys);
+    if (Count<0) or (Count>Keys.Count) then begin Arguments:=DefaultCompilerArguments; Exit; end;
+    for I:=0 to Count-1 do begin
+      if not Ini.ValueExists(Section,'Argument'+IntToStr(I)) then begin
+        Arguments:=DefaultCompilerArguments; Exit;
+      end;
       if I>0 then Arguments:=Arguments+#10;
-      Arguments:=Arguments+Ini.ReadString('Compiler.'+Engine,'Argument'+IntToStr(I),'');
+      Arguments:=Arguments+Ini.ReadString(Section,'Argument'+IntToStr(I),'');
     end;
-  finally Ini.Free; end;
+  finally Keys.Free; Ini.Free; end;
 end;
 function CompilerPath(const Engine,Directory:string):string;
 var Executable,Arguments:string; Values:TStringList;

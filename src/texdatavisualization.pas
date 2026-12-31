@@ -277,7 +277,7 @@ begin
     FunctionCode:=Settings.Values['funcs']; if FunctionCode='' then FunctionCode:=Options.Values['funcs'];
     Input:=Variables+';'+Code+';'+FunctionCode; Expression:=''; P:=1; Depth:=0; Last:=0;
     while P<=Length(Input) do begin
-      if Input[P]='%' then begin while (P<=Length(Input)) and not (Input[P] in [#10,#13]) do Inc(P); Continue; end;
+      if Input[P]='%' then begin P:=TeXLineEnd(Input,P); Continue; end;
       if (Input[P] in [#10,#13]) and (Depth=0) then begin
         Q:=P; SkipTeXSpace(Input,Q);
         { Tolerate an unfinished statement terminator during instant editing. }

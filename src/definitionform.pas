@@ -8,7 +8,9 @@ type TDefinitionForm=class(TForm)
   private
     FSource:string;
     FArguments:TDefinitionArguments;
-    FUpdating:Boolean;
+    FUpdating,FArgumentsChanged,FOperator:Boolean;
+    FActions:array[0..4] of TButton;
+    function CheckedSource(out Code:string):Boolean;
     procedure Refresh(Index:Integer);
     procedure Selected(Sender:TObject; Col,Row:Integer; var CanSelect:Boolean);
     procedure Changed(Sender:TObject);
@@ -21,7 +23,7 @@ type TDefinitionForm=class(TForm)
     ArgumentType:TComboBox;
     BodyEditor:TSynEdit;
     constructor Create(AOwner:TComponent); override;
-    procedure LoadSource(const Code:string);
+    procedure LoadSource(const Code:string; Index:Integer=0);
     function Source:string;
   end;
 implementation
@@ -56,7 +58,7 @@ begin
   Buttons:=TPanel.Create(Self); Buttons.Parent:=Arguments; Buttons.Align:=alRight; Buttons.Width:=124; Buttons.BevelOuter:=bvNone; Buttons.BorderSpacing.Top:=4;
   for I:=0 to High(Actions) do begin
     B:=TButton.Create(Self); B.Parent:=Buttons; B.AutoSize:=False; B.Top:=I*36; B.Align:=alTop; B.Height:=30;
-    B.BorderSpacing.Right:=12; B.BorderSpacing.Bottom:=6; B.Caption:=Actions[I]; B.Tag:=I; B.OnClick:=@Action;
+    B.BorderSpacing.Right:=12; B.BorderSpacing.Bottom:=6; B.Caption:=Actions[I]; B.Tag:=I; B.OnClick:=@Action; FActions[I]:=B;
   end;
   ArgumentList:=TStringGrid.Create(Self); ArgumentList.Parent:=Arguments; ArgumentList.Align:=alClient;
   ArgumentList.BorderSpacing.Left:=12; ArgumentList.BorderSpacing.Top:=4; ArgumentList.BorderSpacing.Right:=8; ArgumentList.BorderSpacing.Bottom:=8;
@@ -87,32 +89,34 @@ begin
     end;
     if Length(FArguments)=0 then for I:=0 to 2 do ArgumentList.Cells[I,1]:='';
     Index:=EnsureRange(Index,0,Max(0,Length(FArguments)-1)); ArgumentList.Row:=Index+1;
-    ArgumentType.Enabled:=Length(FArguments)>0; DefaultValue.Enabled:=False; ArgumentType.ItemIndex:=-1; DefaultValue.Text:='';
+    FActions[0].Enabled:=not FOperator and (Length(FArguments)<9);
+    FActions[1].Enabled:=FActions[0].Enabled;
+    FActions[2].Enabled:=Length(FArguments)>0;
+    FActions[3].Enabled:=Index>0;
+    FActions[4].Enabled:=Index<High(FArguments);
+    ArgumentType.Enabled:=FActions[2].Enabled; DefaultValue.Enabled:=False; ArgumentType.ItemIndex:=-1; DefaultValue.Text:='';
     if Length(FArguments)>0 then begin
       if FArguments[Index].Kind in OptionalParameters then ArgumentType.ItemIndex:=1 else ArgumentType.ItemIndex:=0;
       DefaultValue.Enabled:=ArgumentType.ItemIndex=1; DefaultValue.Text:=FArguments[Index].DefaultValue;
     end;
   finally FUpdating:=False; end;
 end;
-procedure TDefinitionForm.LoadSource(const Code:string);
+procedure TDefinitionForm.LoadSource(const Code:string; Index:Integer);
 var D:TCommandDefinition;
 begin
-  FSource:=Code;
+  FSource:=Code; FArgumentsChanged:=False;
   if ReadCommandDefinition(FSource,D) then begin
-    FSource:=DefinitionEnsureArguments(FSource,DefinitionParameterCount(D.Body)); ReadCommandDefinition(FSource,D);
-    FArguments:=Copy(D.Arguments); CommandName.Text:=D.Name;
+    FOperator:=D.Command='DeclareMathOperator'; FArguments:=D.Arguments; CommandName.Text:=D.Name;
     FUpdating:=True; try BodyEditor.Text:=D.Body; finally FUpdating:=False; end;
   end;
-  Refresh(0);
+  Refresh(Index); BodyChanged(nil);
 end;
 procedure TDefinitionForm.BodyChanged(Sender:TObject);
-var Count,I:Integer;
 begin
-  if FUpdating then Exit; Count:=DefinitionParameterCount(BodyEditor.Text);
-  I:=Length(FArguments); if Count<=I then Exit;
-  SetLength(FArguments,Count);
-  while I<Count do begin FArguments[I].Kind:='m'; FArguments[I].Spec:='m'; Inc(I); end;
-  FSource:=DefinitionArgumentsSource(FSource,FArguments); Refresh(ArgumentList.Row-1);
+  if FUpdating or FOperator then Exit;
+  if ExtendDefinitionArguments(FArguments,DefinitionParameterCount(BodyEditor.Text)) then begin
+    FArgumentsChanged:=True; Refresh(ArgumentList.Row-1);
+  end;
 end;
 procedure TDefinitionForm.Selected(Sender:TObject; Col,Row:Integer; var CanSelect:Boolean);
 begin if not FUpdating and (Row>0) then Refresh(Row-1); end;
@@ -121,47 +125,55 @@ var I:Integer;
 begin
   I:=ArgumentList.Row-1; if FUpdating or (I<0) or (I>=Length(FArguments)) then Exit;
   SetArgumentType(FArguments[I],ArgumentType.ItemIndex=1,DefaultValue.Text);
-  FSource:=DefinitionArgumentsSource(FSource,FArguments);
+  FArgumentsChanged:=True;
   if Sender=DefaultValue then ArgumentList.Cells[2,I+1]:=DefaultValue.Text else Refresh(I);
 end;
 procedure TDefinitionForm.Action(Sender:TObject);
-var I,Operation:Integer; D:TCommandDefinition; Code:string;
+var I,Operation:Integer; Code:string;
 begin
-  BodyChanged(nil); I:=Length(FArguments); Operation:=TComponent(Sender).Tag;
+  Operation:=TComponent(Sender).Tag; if not FActions[Operation].Enabled then Exit;
   if Operation>=2 then begin
-    I:=ArgumentList.Row-1; Code:=Source;
-    if not ReadCommandDefinition(Code,D) then begin
-      MessageDlg('Definition body','Match the braces in the body before moving or deleting arguments.',mtInformation,[mbOK],0); Exit;
-    end;
+    I:=ArgumentList.Row-1; if not CheckedSource(Code) then Exit;
     case Operation of
       2:Code:=DefinitionDeleteArgument(Code,I);
       3:begin Code:=DefinitionMoveArgument(Code,I,I-1); I:=Max(0,I-1); end;
       4:begin Code:=DefinitionMoveArgument(Code,I,I+1); I:=Min(Length(FArguments)-1,I+1); end;
     end;
-    FSource:=Code; ReadCommandDefinition(FSource,D); FArguments:=Copy(D.Arguments);
-    FUpdating:=True; try BodyEditor.Text:=D.Body; finally FUpdating:=False; end;
+    LoadSource(Code,I);
   end else begin
-    if I>=9 then Exit; SetLength(FArguments,I+1);
-    if TComponent(Sender).Tag=1 then FArguments[I].Kind:='O' else FArguments[I].Kind:='m';
-    FSource:=DefinitionArgumentsSource(FSource,FArguments);
+    BodyChanged(nil); I:=Length(FArguments);
+    if ExtendDefinitionArguments(FArguments,I+1,Operation=1) then begin
+      FArgumentsChanged:=True; Refresh(I);
+    end;
   end;
-  Refresh(I);
 end;
 function TDefinitionForm.Source:string;
 var D:TCommandDefinition;
 begin
-  Result:=DefinitionEnsureArguments(FSource,DefinitionParameterCount(BodyEditor.Text));
+  { SynEdit can defer OnChange until after Apply or an argument move. }
+  BodyChanged(nil);
+  { Keep the last complete declaration while a default contains an open group. }
+  Result:=FSource;
+  if FArgumentsChanged then Result:=DefinitionArgumentsSource(Result,FArguments);
   if not ReadCommandDefinition(Result,D) then Exit;
   Result:=Copy(Result,1,D.BodyStart)+SourceEditorText(BodyEditor)+Copy(Result,D.BodyEnd+1,MaxInt);
   Result:=Copy(Result,1,D.NameStart)+Trim(CommandName.Text)+Copy(Result,D.NameEnd+1,MaxInt);
 end;
+function TDefinitionForm.CheckedSource(out Code:string):Boolean;
+var D:TCommandDefinition;
+begin
+  Code:=Source;
+  Result:=ReadCommandDefinition(Code,D) and (D.Body=SourceEditorText(BodyEditor)) and
+    (Length(D.Arguments)=Length(FArguments));
+  if not Result then MessageDlg('Command definition','Check the braces and brackets in the arguments and body.',mtInformation,[mbOK],0);
+end;
 procedure TDefinitionForm.Accept(Sender:TObject);
-var Command:string; I:Integer;
+var Command,Code:string; I:Integer;
 begin
   Command:=Trim(CommandName.Text);
   for I:=1 to Length(Command) do if not (Command[I] in ['a'..'z','A'..'Z','@']) then begin
     MessageDlg('Command name','Use letters in the command name, without the backslash.',mtInformation,[mbOK],0); Exit;
   end;
-  if Command<>'' then ModalResult:=mrOK;
+  if (Command<>'') and CheckedSource(Code) then ModalResult:=mrOK;
 end;
 end.

@@ -1,11 +1,16 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
-function TParagraphDraft.VerbatimBox(Node:TMathNode; Size:Integer):TDraftBox;
+function TParagraphDraft.VerbatimBox(Node:TMathNode; Size:Integer; out LastBaseline:Integer):TDraftBox;
 var Field,Symbol:TMathNode; Saved,CodeStyle:TTeXTextStyle; FontName,NumberStyle,C,Columns,ColumnAlign,Frame:string;
     FontStyle:TFontStyles; Options:TStringList; Tokens:TListingTokens;
     TokenStyles:array[TListingKind] of string; Kind,LastKind:TListingKind;
     OldHeight,P,First,X,Y,LineHeight,LineBaseline,Count,TokenIndex,LineNumber,LeftPadding,TabSize,Step,NumberSep,NumberWidth,ContentWidth,I,LineCount:Integer;
-    Piece,Cell:TDraftBox; BaseColor,OldColor:TColor; NumberPending,Listing,FixedColumns,BreakLines,ShowNumbers,NeedStyle:Boolean;
-    Em,Points:Double; CellWidth,RunLimit:Integer; CustomFrame:Boolean;
+    Piece,Cell,Row:TDraftBox; BaseColor,OldColor:TColor; NumberPending,Listing,FixedColumns,BreakLines,ShowNumbers,NeedStyle:Boolean;
+    Em,Points,RowStep,NextY:Double; CellWidth,RunLimit,FramePadding,TopInset,BottomInset:Integer;
+  procedure StartRow;
+  begin
+    X:=LeftPadding; Y:=Round(NextY); NextY:=NextY+RowStep;
+    LineHeight:=Round(NextY)-Y;
+  end;
   procedure TokenStyle(const Source:string);
   var Q:Integer; Cmd:string;
   begin
@@ -78,6 +83,19 @@ var Field,Symbol:TMathNode; Saved,CodeStyle:TTeXTextStyle; FontName,NumberStyle,
     C:=Copy(Field.Text,P,Max(1,UTF8CodepointSize(PChar(Field.Text)+P-1)));
     Result:=CharacterBox;
   end;
+  procedure PlacePiece;
+  begin
+    if PageLayout and ((Row=nil) or (Y>=Row.Y+Row.H)) then begin
+      Row:=TDraftBox.Create; Row.Y:=Y; Row.H:=LineHeight; Row.Baseline:=LineBaseline;
+      Row.StartsPageLine:=Result.Children.Count>0;
+      if not Row.StartsPageLine and (TopInset>0) then begin
+        { The first box on the page is the top rule, before the text strut. }
+        Row.Y:=0; Inc(Row.H,TopInset); Row.Baseline:=FramePadding;
+      end;
+      Result.Children.Add(Row);
+    end;
+    Dec(Piece.Y,Row.Y); Row.Children.Add(Piece);
+  end;
   procedure Line(X1,Y1,X2,Y2:Integer);
   var N:Integer;
   begin
@@ -85,7 +103,8 @@ var Field,Symbol:TMathNode; Saved,CodeStyle:TTeXTextStyle; FontName,NumberStyle,
     Result.Lines[N].A:=Point(X1,Y1); Result.Lines[N].B:=Point(X2,Y2); Result.Lines[N].Width:=Max(1,Dimension('framerule','0.4pt'));
   end;
 begin
-  Result:=TDraftBox.Create; if Node.Children.Count=0 then Exit;
+  LastBaseline:=0; Result:=TDraftBox.Create; if Node.Children.Count=0 then Exit;
+  if PageLayout then Row:=nil else Row:=Result;
   Field:=TMathNode(Node.Children[0]); Saved:=FTextStyle; FontName:=FDefaultFont;
   FontStyle:=FDefaultStyle; OldHeight:=FDefaultHeight; OldColor:=FDefaultColor; Options:=TStringList.Create;
   try
@@ -116,16 +135,35 @@ begin
       if Options.Values['numbers']='left' then LeftPadding:=NumberWidth+NumberSep;
       FTextStyle:=CodeStyle; FDefaultColor:=BaseColor; TokenStyle('');
     end;
-    LineHeight:=Max(1,Round(CodeStyle.Baseline*CodeStyle.Spread*Points)); if LineHeight<2 then LineHeight:=Max(1,Round(Em*1.2));
+    RowStep:=CodeStyle.Baseline*CodeStyle.Spread*Points;
+    if RowStep<1.5 then RowStep:=Max(1,Em*1.2);
     Piece:=Leaf('M',-1,Size,0); LineBaseline:=Piece.Baseline; Piece.Free;
-    P:=1; First:=0; X:=LeftPadding; Y:=0; ContentWidth:=0; NeedStyle:=True; LastKind:=lkPlain; RunLimit:=1;
+    TopInset:=0; BottomInset:=0; FramePadding:=0;
+    if Listing then begin
+      Frame:=Options.Values['frame'];
+      case Frame of
+        'none':Frame:='';
+        'leftline':Frame:='l';
+        'topline':Frame:='t';
+        'bottomline':Frame:='b';
+        'lines':Frame:='tb';
+        'single','shadowbox':Frame:='trbl';
+        else Frame:=LowerCase(Frame);
+      end;
+      if Frame<>'' then begin
+        FramePadding:=Max(1,Dimension('framesep','3pt')+Dimension('framerule','0.4pt'));
+        if Pos('t',Frame)>0 then TopInset:=Max(0,FramePadding+Dimension('framextopmargin','0pt'));
+        if Pos('b',Frame)>0 then BottomInset:=Max(0,FramePadding+Dimension('framexbottommargin','0pt'));
+      end;
+    end;
+    P:=1; First:=0; NextY:=TopInset; StartRow; ContentWidth:=0; NeedStyle:=True; LastKind:=lkPlain; RunLimit:=1;
     while P<=Length(Field.Text) do begin
       if Field.Text[P] in [#10,#13] then begin
         Count:=1;
         if (Field.Text[P]=#13) and (P<Length(Field.Text)) and (Field.Text[P+1]=#10) then Inc(Count);
         Piece:=Leaf('',Field.ID,Size,First); Piece.CharCount:=Count; SetLength(Piece.Stops,Count+1);
-        Piece.X:=X; Piece.Y:=Y; Result.Children.Add(Piece);
-        if (P>1) and (P+Count<=Length(Field.Text)) then begin Inc(Y,LineHeight); X:=LeftPadding; Inc(LineNumber); NumberPending:=True; end;
+        Piece.X:=X; Piece.Y:=Y; PlacePiece;
+        if (P>1) and (P+Count<=Length(Field.Text)) then begin StartRow; Inc(LineNumber); NumberPending:=True; end;
         Inc(P,Count);
       end else begin
         if NumberPending then begin
@@ -133,7 +171,7 @@ begin
             FTextStyle:=CodeStyle; FDefaultColor:=BaseColor; TokenStyle(NumberStyle);
             Piece:=Leaf(IntToStr(LineNumber),-1,Size,0); Piece.Y:=Y+LineBaseline-Piece.Baseline;
             if LeftPadding>0 then Piece.X:=LeftPadding-NumberSep-Piece.W else Piece.X:=Max(40,FMathWidth)+NumberSep;
-            Result.Children.Add(Piece); NeedStyle:=True;
+            PlacePiece; NeedStyle:=True;
           end;
           NumberPending:=False;
         end;
@@ -158,27 +196,28 @@ begin
           Piece.CharCount:=1; SetLength(Piece.Stops,2); Piece.Stops[1]:=Piece.W;
         end;
         if BreakLines and (X+Piece.W>FMathWidth-4) and (X>LeftPadding) then begin
-          Inc(Y,LineHeight); X:=LeftPadding;
+          StartRow;
           if C=#9 then begin Piece.W:=TabSize*CellWidth; Piece.Stops[1]:=Piece.W; end;
         end;
         Piece.X:=X; Piece.Y:=Y+LineBaseline-Piece.Baseline;
         if (C=' ') and (Node.Text='verbatim*') then Piece.Shape:=18;
-        Result.Children.Add(Piece); Inc(X,Piece.W); ContentWidth:=Max(ContentWidth,X);
+        PlacePiece; Inc(X,Piece.W); ContentWidth:=Max(ContentWidth,X);
         Inc(P,Length(C));
       end;
       Inc(First,Count);
     end;
-    Piece:=Leaf('',Field.ID,Size,First); Piece.X:=X; Piece.Y:=Y; Result.Children.Add(Piece);
-    Result.W:=Max(12,ContentWidth); Result.H:=Y+Max(LineHeight,LineBaseline); Result.Baseline:=LineBaseline;
+    Piece:=Leaf('',Field.ID,Size,First); Piece.X:=X; Piece.Y:=Y; PlacePiece;
+    LastBaseline:=Y+LineBaseline;
+    Result.W:=Max(12,ContentWidth); Result.H:=Y+Max(LineHeight,LineBaseline)+BottomInset;
+    Result.Baseline:=TopInset+LineBaseline;
     if Listing then begin
-      Result.Shape:=9; Result.Color:=BaseColor; Frame:=Options.Values['frame'];
-      CustomFrame:=(Frame<>'single') and (Frame<>'lines') and (Frame<>'topline') and (Frame<>'bottomline');
-      if (Frame<>'') and (Frame<>'none') then begin
+      Result.Shape:=9; Result.Color:=BaseColor;
+      if Frame<>'' then begin
         C:=Options.Values['rulecolor']; if C<>'' then begin FDefaultColor:=BaseColor; TokenStyle(C); Result.Color:=FDefaultColor; end;
-        if (Frame='single') or (Frame='lines') or (Frame='topline') or (CustomFrame and (Pos('t',Frame)>0)) then Line(LeftPadding,0,Max(ContentWidth,FMathWidth),0);
-        if (Frame='single') or (Frame='lines') or (Frame='bottomline') or (CustomFrame and (Pos('b',Frame)>0)) then Line(LeftPadding,Result.H,Max(ContentWidth,FMathWidth),Result.H);
-        if (Frame='single') or (CustomFrame and (Pos('l',Frame)>0)) then Line(LeftPadding,0,LeftPadding,Result.H);
-        if (Frame='single') or (CustomFrame and (Pos('r',Frame)>0)) then Line(Max(ContentWidth,FMathWidth),0,Max(ContentWidth,FMathWidth),Result.H);
+        if Pos('t',Frame)>0 then Line(LeftPadding,0,Max(ContentWidth,FMathWidth),0);
+        if Pos('b',Frame)>0 then Line(LeftPadding,Result.H,Max(ContentWidth,FMathWidth),Result.H);
+        if Pos('l',Frame)>0 then Line(LeftPadding,0,LeftPadding,Result.H);
+        if Pos('r',Frame)>0 then Line(Max(ContentWidth,FMathWidth),0,Max(ContentWidth,FMathWidth),Result.H);
         Result.W:=Max(Result.W,FMathWidth);
       end;
       if Options.Values['backgroundcolor']<>'' then begin
@@ -187,4 +226,35 @@ begin
       if Options.Values['numbers']='right' then Result.W:=Max(Result.W,FMathWidth+NumberSep+NumberWidth);
     end;
   finally Options.Free; FTextStyle:=Saved; FDefaultColor:=OldColor; FDefaultFont:=FontName; FDefaultStyle:=FontStyle; FDefaultHeight:=OldHeight; end;
+end;
+
+type TSourceRow=class(TDraftBox)
+  First,Last:Boolean;
+end;
+
+procedure TParagraphDraft.AppendListing(Box:TDraftBox);
+var I,J,N:Integer; Row,Part:TDraftBox;
+begin
+  if not PageLayout or (Box.Children.Count<=1) then begin FRoot.Children.Add(Box); Exit; end;
+  { Vertical rules and the fill follow the page shifts of individual lines.
+    Horizontal rules stay on the first and last rows of the listing. }
+  try
+    for I:=0 to Box.Children.Count-1 do begin
+      if Box.CodeBackground then begin
+        Row:=TSourceRow.Create; FRoot.Children.Add(Row); Row.CodeBackground:=True;
+        TSourceRow(Row).First:=I=0; TSourceRow(Row).Last:=I=Box.Children.Count-1;
+        Part:=TDraftBox(Box.Children.Transfer(I,Row.Children));
+        if I>0 then Row.Y:=Part.Y-1;
+        Dec(Part.Y,Row.Y); Row.H:=Part.Y+Part.H+1; Row.Baseline:=Part.Y+Part.Baseline;
+      end else Row:=TDraftBox(Box.Children.Transfer(I,FRoot.Children));
+      Row.X:=Box.X; Row.W:=Box.W; Row.Shape:=Box.Shape; Row.FillColor:=Box.FillColor; Row.Color:=Box.Color;
+      if I=Box.Children.Count-1 then Row.H:=Box.H-Row.Y;
+      for J:=0 to High(Box.Lines) do with Box.Lines[J] do begin
+        if (B.Y<Row.Y) or (A.Y>Row.Y+Row.H) then Continue;
+        N:=Length(Row.Lines); SetLength(Row.Lines,N+1); Row.Lines[N]:=Box.Lines[J];
+        Row.Lines[N].A.Y:=Max(0,A.Y-Row.Y); Row.Lines[N].B.Y:=Min(Row.H,B.Y-Row.Y);
+      end;
+      Inc(Row.Y,Box.Y);
+    end;
+  finally Box.Free; end;
 end;

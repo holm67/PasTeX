@@ -34,7 +34,7 @@
         <CompilerOptions>
           <Version Value="11"/>
           <Target>
-            <Filename Value="bin/release/v0.10.0-rc.4/pastex-$(TargetCPU)-$(TargetOS)-$(LCLWidgetType)"/>
+            <Filename Value="bin/release/v0.10.0-rc.5/pastex-$(TargetCPU)-$(TargetOS)-$(LCLWidgetType)"/>
           </Target>
           <SearchPaths>
             <OtherUnitFiles Value="src"/>

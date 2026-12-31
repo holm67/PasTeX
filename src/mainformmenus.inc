@@ -71,7 +71,6 @@ begin
     MathMenu.Caption:='Equations'; MathMenu.OnClick:=nil;
     Move(StructuresMenu,MathMenu); Move(TemplatesMenu,MathMenu); Move(SymbolsMenu,MathMenu);
   end;
-  Group:=Find(InsertMenu,'Formula layouts'); if Group<>nil then Group.Visible:=False;
   if TableMenu<>nil then begin
     Group:=Find(TableMenu,'Rows and columns');
     if Group<>nil then while Group.Count>0 do begin
@@ -133,6 +132,6 @@ begin
   FRibbonCollapsed:=not FRibbonCollapsed;
   UpdateRibbonVisibility;
   Item:=TMenuItem(FindComponent('CollapseRibbonMenu')); if Item<>nil then SetMenuChecked(Item,FRibbonCollapsed);
-  Ini:=TIniFile.Create(GetAppConfigFile(False));
-  try Ini.WriteBool('View','CollapsedRibbon',FRibbonCollapsed); finally Ini.Free; end;
+  Ini:=EditSettings;
+  try Ini.WriteBool('View','CollapsedRibbon',FRibbonCollapsed); Ini.UpdateFile; finally Ini.Free; end;
 end;

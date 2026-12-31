@@ -57,6 +57,7 @@ type
     function Boundaries:TSourceBoundaries;
     procedure Sources(Project:TTeXProject);
     procedure ChangedFiles(Files:TStrings);
+    function IncludedFileWithID(const Key:string):string;
     procedure Save(const RootPath:string);
     property Text:string read FText;
     property Root:string read FRoot;
@@ -148,12 +149,15 @@ var Buffer:TProjectText;
       Exit;
     end;
     Result.Folders:=Folders; Result.First:=0; Result.After:=Length(Source); Base:=0;
-    if Mode<>0 then begin
+    if Mode=1 then begin
+      { The master retains its entire body and ending. Only a standalone
+        subfile needs a full parse to identify its closing boundary. }
+      Base:=TeXHeaderLength(Source); FHeader:=Copy(Source,1,Base); Result.Preamble:=FHeader;
+    end else if Mode=2 then begin
       Doc:=TTeXDocument.Create;
       try
-        Doc.Parse(Source); Base:=Length(Doc.Preamble); Result.Preamble:=Doc.Preamble;
-        if Mode=1 then FHeader:=Doc.Preamble
-        else if Base>0 then begin Result.First:=Base; Result.After:=Length(Source)-Length(Doc.Ending); end;
+        Doc.Parse(Source); Base:=Length(Doc.Preamble);
+        if Base>0 then begin Result.First:=Base; Result.After:=Length(Source)-Length(Doc.Ending); end;
       finally Doc.Free; end;
     end;
     if MayHaveInputs(Source) then Result.Inputs:=DocumentInputs(Copy(Source,Base+1,Result.After-Base),Path,FHeader,FEngine,Folders,@HasBuffer)
@@ -188,7 +192,7 @@ var Buffer:TProjectText;
         if FBytes>MaxProjectBytes then begin Warning:='Expanded project exceeds 8 MiB'; Break; end;
         Buffer.Append(Source,P,Link.First);
         Expand(Link.Path,N,Link.First,Link.After,Link.Subfile,Link.ClearPage,
-          InputNeedsSpace(Source,Link.First),not Link.ClearPage and InputEndsLine(Source,Link.After,B,FollowingLine),Link.Folders);
+          EndsTeXControlWord(Source,Link.First),not Link.ClearPage and InputEndsLine(Source,Link.After,B,FollowingLine),Link.Folders);
         P:=Link.After;
       end;
       Buffer.Append(Source,P,B);
@@ -445,6 +449,13 @@ begin
   Files.Clear;
   for I:=0 to FFiles.Count-1 do if FFiles.ValueFromIndex[I]<>FOriginal.Values[FFiles.Names[I]] then Files.Add(FFiles.Names[I]);
 end;
+function TLinkedSource.IncludedFileWithID(const Key:string):string;
+var I:Integer;
+begin
+  for I:=0 to FFiles.Count-1 do
+    if (FFiles.Names[I]<>FRoot) and (DocumentFileID(FFiles.Names[I])=Key) then Exit(FFiles.Names[I]);
+  Result:='';
+end;
 procedure TLinkedSource.Save(const RootPath:string);
 var Changed,Targets:TStringList; I:Integer; Path,Value,Disk,RootName,Key:string; Pending:TObjectList;
 begin
@@ -452,9 +463,8 @@ begin
   if not SameFileName(ExtractFileDir(RootName),ExtractFileDir(FRoot)) then
     raise Exception.Create('Save this project in its current directory to preserve relative subfile paths.');
   if not SameFileName(RootName,FRoot) then begin
-    Key:=DocumentFileID(RootName);
-    for I:=0 to FFiles.Count-1 do if (FFiles.Names[I]<>FRoot) and (DocumentFileID(FFiles.Names[I])=Key) then
-      raise Exception.Create('Choose a main file separate from the included file '+FFiles.Names[I]);
+    Path:=IncludedFileWithID(DocumentFileID(RootName));
+    if Path<>'' then raise Exception.Create('Choose a main file separate from the included file '+Path);
   end;
   Changed:=TStringList.Create; Targets:=TStringList.Create; Pending:=TObjectList.Create(True);
   try

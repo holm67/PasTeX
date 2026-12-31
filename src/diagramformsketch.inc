@@ -36,7 +36,7 @@ begin
   FSketchStyleTool:=EnsureRange(SketchTool.ItemIndex,0,10); SketchOptions.Text:=FSketchStyles[FSketchStyleTool]; UpdateSketchActions;
   for I:=0 to ComponentCount-1 do if (Components[I] is TSpeedButton) and
     (TSpeedButton(Components[I]).Parent=FindComponent('SketchTools')) and (Copy(Components[I].Name,1,11)='DrawingTool') then
-    TSpeedButton(Components[I]).Down:=TComponent(Components[I]).Tag=FSketchStyleTool;
+    SetButtonDown(TSpeedButton(Components[I]),TComponent(Components[I]).Tag=FSketchStyleTool);
   if SketchTool.ItemIndex in [4,6] then FStatus.Caption:='Click path points; Enter or double-click finishes. Click the first point to close. Escape cancels.'
   else if SketchTool.ItemIndex=9 then FStatus.Caption:='Click two opposite corners to draw a rectangle. Escape cancels.'
   else if SketchTool.ItemIndex=10 then FStatus.Caption:='Click the center, then a point on the circumference. Escape cancels.'

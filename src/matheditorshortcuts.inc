@@ -54,22 +54,9 @@ begin
 end;
 procedure TMathEditor.WrapMathSelection(const Prefix,Suffix:string; ReplaceContent:Boolean);
 var A,B,Caret:Integer; IsMath:Boolean; Opening,Closing,Source:string;
-  procedure InsideFormula(Node:TMathNode);
-  var First,Last,I:Integer;
-  begin
-    if Node=nil then Exit;
-    if Node.Kind=mkFormula then begin
-      First:=MathSourceOffset(Node)-Length(Node.Prefix); Last:=First+Length(Node.TeX);
-      if (A=First) and (B=Last) then begin
-        Inc(A,Length(Node.Prefix)); Dec(B,Length(Node.Suffix)); IsMath:=True; Exit;
-      end;
-      if (A>=First+Length(Node.Prefix)) and (B<=Last-Length(Node.Suffix)) then IsMath:=True;
-    end;
-    for I:=0 to Node.Children.Count-1 do InsideFormula(TMathNode(Node.Children[I]));
-  end;
 begin
   IsMath:=InMath;
-  if SelectionRange(A,B) then begin IsMath:=not FParagraph; InsideFormula(FRoot); end
+  if SelectionRange(A,B) then IsMath:=(SelectedFormula(FRoot,A,B,False)<>nil) or not FParagraph
   else begin A:=SourceCaret; B:=A; end;
   Opening:=Prefix; Closing:=Suffix;
   if not IsMath then begin Opening:='$'+Opening; Closing:=Closing+'$'; end;

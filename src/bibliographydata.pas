@@ -18,15 +18,17 @@ type
   TBibliographyData=class
   private
     FEntries:TObjectList;
-    FKeys,FOrder,FNumbers,FCitationOffsets:TStringList;
+    FKeys,FOrder,FNumbers,FCitationOffsets,FFiles:TStringList;
     FStamp,FNumberStamp,FStyle,FCiteStyle:string;
     FEnabled,FCitationOrder,FBiblatex:Boolean;
     procedure ReadDatabase(const Source:string; Aliases:TStrings; var ExpansionLeft:Integer);
     procedure UpdateNumbers(Cited:TStrings);
+    function DatabaseStamp(const Directory:string):string;
   public
     constructor Create;
     destructor Destroy; override;
     procedure Load(const Source,Directory:string; Manual:TStrings=nil);
+    function ShiftCitations(const Directory:string; OldEnd,Delta:Integer):Boolean;
     function LayoutSignature:string;
     function CitationOffset(const Key:string):Integer;
     function Citation(const Keys,Command,PreNote,PostNote:string; Numbers:TStrings):string;
@@ -48,7 +50,7 @@ begin
     else if Source[P]='~' then begin Result:=Result+' '; Inc(P); end
     else if Source[P]='\' then begin
       Command:=ReadTeXCommand(Source,P);
-      if Length(Command)=1 then Result:=Result+Command else if (Command='LaTeX') or (Command='TeX') then Result:=Result+Command;
+      if Length(Command)=1 then Result:=Result+Command else if IsKernelLogo(Command) then Result:=Result+Command;
     end else begin Result:=Result+Source[P]; Inc(P); end;
   end;
   Result:=Trim(Result);
@@ -98,11 +100,13 @@ begin
   inherited; FEntries:=TObjectList.Create(True); FKeys:=TStringList.Create;
   FKeys.Sorted:=True; FKeys.CaseSensitive:=True; FOrder:=TStringList.Create; FOrder.CaseSensitive:=True; FOrder.Sorted:=True;
   FNumbers:=TStringList.Create;
+  FFiles:=TStringList.Create;
+  {$IFDEF UNIX}FFiles.CaseSensitive:=True;{$ENDIF}
   FCitationOffsets:=TStringList.Create; FCitationOffsets.CaseSensitive:=True;
   FCitationOffsets.UseLocale:=False; FCitationOffsets.Sorted:=True;
 end;
 destructor TBibliographyData.Destroy;
-begin FCitationOffsets.Free; FNumbers.Free; FOrder.Free; FKeys.Free; FEntries.Free; inherited; end;
+begin FFiles.Free; FCitationOffsets.Free; FNumbers.Free; FOrder.Free; FKeys.Free; FEntries.Free; inherited; end;
 function TBibliographyData.CitationOffset(const Key:string):Integer;
 begin
   Result:=FCitationOffsets.IndexOf(Key);
@@ -110,6 +114,23 @@ begin
 end;
 function TBibliographyData.LayoutSignature:string;
 begin Result:=''; if FEnabled then Result:=FStamp+#1+FNumbers.Text; end;
+function TBibliographyData.DatabaseStamp(const Directory:string):string;
+var Path:string;
+begin
+  Result:=Directory+#0+FFiles.Text+#0+FStyle+#0+FCiteStyle;
+  for Path in FFiles do Result:=Result+#0+PreviewFileStamp(Path);
+  Result:=Result+IntToStr(Ord(FEnabled))+IntToStr(Ord(FBiblatex));
+end;
+function TBibliographyData.ShiftCitations(const Directory:string; OldEnd,Delta:Integer):Boolean;
+var I,P:Integer;
+begin
+  Result:=not FEnabled or (FStamp=DatabaseStamp(Directory));
+  if not Result or (Delta=0) then Exit;
+  for I:=0 to FCitationOffsets.Count-1 do begin
+    P:=PtrInt(FCitationOffsets.Objects[I]);
+    if P>OldEnd then FCitationOffsets.Objects[I]:=TObject(PtrInt(P+Delta));
+  end;
+end;
 procedure TBibliographyData.UpdateNumbers(Cited:TStrings);
 var Stamp,Key:string; I:Integer; All:Boolean; E:TBibliographyEntry;
   procedure NumberEntry(Entry:TBibliographyEntry);
@@ -188,12 +209,11 @@ begin
   end;
 end;
 procedure TBibliographyData.Load(const Source,Directory:string; Manual:TStrings);
-var Files,Lines,Cited:TStringList; P,Q,I,ExpansionLeft,ItemNumber:Integer; Command,Name,Options,Path,Stamp,Key,Database:string;
+var Lines,Cited:TStringList; P,Q,I,ExpansionLeft,ItemNumber:Integer; Command,Name,Options,Path,Stamp,Key,Database:string;
     Settings:TBibSettings; Stream:TFileStream; BytesRead:Int64;
 begin
-  Files:=TStringList.Create; Lines:=TStringList.Create; Cited:=TStringList.Create;
+  FFiles.Clear; Lines:=TStringList.Create; Cited:=TStringList.Create;
   try
-    {$IFDEF UNIX}Files.CaseSensitive:=True;{$ENDIF}
     P:=1; FEnabled:=False; FBiblatex:=False; FStyle:='numeric'; FCiteStyle:=''; FCitationOrder:=False; ItemNumber:=0;
     if Manual<>nil then Manual.Clear;
     FCitationOffsets.Clear;
@@ -208,14 +228,15 @@ begin
           FStyle:=Settings.Style; FCiteStyle:=Settings.Citation;
           FCitationOrder:=(Settings.Sorting='none') or ((Settings.Sorting='') and (FStyle='ieee'));
         end;
-      end else if ReadBibResources(Source,Command,Directory,P,Files) then begin
+      end else if ReadBibResources(Source,Command,Directory,P,FFiles) then begin
         if Command='bibliography' then FEnabled:=True;
       end else if Command='bibliographystyle' then begin
         FStyle:=ReadTeXGroup(Source,P,'{','}');
         FCitationOrder:=(FStyle='unsrt') or (FStyle='unsrtnat') or (FStyle='ieeetr');
+      end else if (Command='begin') and (ItemNumber>0) then begin
+        I:=P; if ReadTeXGroup(Source,I,'{','}')='thebibliography' then ItemNumber:=0;
       end else if (Command='bibitem') and (Manual<>nil) then begin
-        Inc(ItemNumber); Options:=ReadTeXGroup(Source,P,'[',']'); Key:=Trim(ReadTeXGroup(Source,P,'{','}'));
-        if Options='' then Options:=IntToStr(ItemNumber);
+        Key:=ReadBibItem(Source,P,Options,@ItemNumber);
         if Key<>'' then Manual.Values[Key]:=Options;
       end else if IsCitationCommand(Command) then begin
         if Copy(Source,P,1)='*' then Inc(P); SkipTeXSpace(Source,P);
@@ -230,14 +251,12 @@ begin
       end;
     end;
     if FCiteStyle='' then FCiteStyle:=FStyle;
-    Stamp:=Directory+#0+Files.Text+#0+FStyle+#0+FCiteStyle;
-    for Path in Files do Stamp:=Stamp+#0+PreviewFileStamp(Path);
-    Stamp:=Stamp+IntToStr(Ord(FEnabled))+IntToStr(Ord(FBiblatex));
+    Stamp:=DatabaseStamp(Directory);
     if Stamp=FStamp then begin UpdateNumbers(Cited); Exit; end;
     FStamp:=Stamp; FNumberStamp:=''; FKeys.Clear; FNumbers.Clear; FOrder.Clear; FEntries.Clear;
     if not FEnabled then Exit;
     Lines.Clear; BytesRead:=0; ExpansionLeft:=MaxBibliographyBytes;
-    for Path in Files do if FileExists(Path) then begin
+    for Path in FFiles do if FileExists(Path) then begin
       if (FEntries.Count>=10000) or (BytesRead>=MaxBibliographyBytes) then Break;
       try
         Stream:=TFileStream.Create(Path,fmOpenRead or fmShareDenyNone);
@@ -250,7 +269,7 @@ begin
       except on E:EFOpenError do FStamp:=''; on E:EReadError do FStamp:=''; end;
     end;
     UpdateNumbers(Cited);
-  finally Cited.Free; Lines.Free; Files.Free; end;
+  finally Cited.Free; Lines.Free; end;
 end;
 function TBibliographyData.FormattedItems(const Options:string):TBibliographyItems;
 type TFilter=record Field,Value:string; Exclude:Boolean; end;

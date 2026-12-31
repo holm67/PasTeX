@@ -13,34 +13,42 @@ type
   end;
 function DocumentStatistics(const Source,Body:string):TDocumentStatistics;
 implementation
-uses SysUtils, Math, Character, Controls, ExtCtrls, LazUTF8, TeXMacros, UITheme;
+uses SysUtils, Character, Controls, ExtCtrls, LazUTF8, TeXMacros, TeXUnicode, TeXBibliography, UITheme, MathCommands, SourceRanges;
 function DocumentStatistics(const Source,Body:string):TDocumentStatistics;
-var P,Q,N,First,After,Finish:Integer; Code:Cardinal; Command,Environment,MathEnd:string; InWord:Boolean;
+var P,Q,First,After,Finish:Integer; Code:Cardinal; Command,Environment,MathEnd:string; InWord:Boolean;
   procedure SkipArgument;
   begin
     SkipTeXSpace(Body,P);
-    if Copy(Body,P,1)='[' then begin ReadTeXGroup(Body,P,'[',']'); SkipTeXSpace(Body,P); end;
+    if (P<=Length(Body)) and (Body[P]='*') then begin Inc(P); SkipTeXSpace(Body,P); end;
+    while (P<=Length(Body)) and (Body[P]='[') do begin ReadTeXGroup(Body,P,'[',']'); SkipTeXSpace(Body,P); end;
     if Copy(Body,P,1)='{' then ReadTeXGroup(Body,P,'{','}');
   end;
   procedure CharacterAt;
   begin
-    Code:=UTF8CodepointToUnicode(PChar(Body)+P-1,N); Inc(P,Max(1,N));
-    if ((Code>=$3400) and (Code<=$9FFF)) or ((Code>=$F900) and (Code<=$FAFF)) or
-      ((Code>=$20000) and (Code<=$323AF)) then begin Inc(Result.CJK); Inc(Result.Words); InWord:=False; end
+    if Body[P]<#128 then begin
+      case Body[P] of
+        'A'..'Z','a'..'z','0'..'9':begin if not InWord then Inc(Result.Words); InWord:=True; end;
+        #39,'-':;
+        else InWord:=False;
+      end;
+      Inc(P); Exit;
+    end;
+    Code:=NextUTF8CodePoint(Body,P);
+    if HanIdeograph(Code) then begin Inc(Result.CJK); Inc(Result.Words); InWord:=False; end
     else if (Code<=$FFFF) and TCharacter.IsLetterOrDigit(WideChar(Code)) then begin
       if not InWord then Inc(Result.Words); InWord:=True;
-    end else if not (Code in [39,45]) then InWord:=False;
+    end else InWord:=False;
   end;
 begin
   Result:=Default(TDocumentStatistics); Result.Characters:=UTF8Length(Source);
   if Source<>'' then Result.Lines:=1;
   for P:=1 to Length(Source) do
-    if (Source[P]=#10) or ((Source[P]=#13) and (Copy(Source,P+1,1)<>#10)) then Inc(Result.Lines);
+    if SourceLineEndsAt(Source,P) then Inc(Result.Lines);
   P:=1; InWord:=False; MathEnd:='';
   while P<=Length(Body) do begin
-    if Body[P]='%' then begin while (P<=Length(Body)) and not (Body[P] in [#10,#13]) do Inc(P); Continue; end;
+    if Body[P]='%' then begin P:=TeXLineEnd(Body,P); Continue; end;
     if MathEnd<>'' then begin
-      if Copy(Body,P,Length(MathEnd))=MathEnd then begin Inc(P,Length(MathEnd)); MathEnd:=''; end
+      if (Body[P]=MathEnd[1]) and (Copy(Body,P,Length(MathEnd))=MathEnd) then begin Inc(P,Length(MathEnd)); MathEnd:=''; end
       else if Body[P]='\' then ReadTeXCommand(Body,P) else Inc(P);
       Continue;
     end;
@@ -50,22 +58,21 @@ begin
     if Body[P]='\' then begin
       Q:=P; if ReadTeXDefinition(Body,Q) then begin P:=Q; Continue; end;
       Command:=ReadBodyCommand(Body,P);
+      if SkipURLTarget(Body,Command,P) then Continue;
       if (Command='(') or (Command='[') then begin
         if Command='(' then MathEnd:='\)' else MathEnd:='\]'; InWord:=False;
       end else if (Command='begin') or (Command='end') then begin
         SkipTeXSpace(Body,P); Environment:=ReadTeXGroup(Body,P,'{','}'); InWord:=False;
-        if (Command='begin') and ((Environment='equation') or (Environment='equation*') or
-          (Environment='align') or (Environment='align*') or (Environment='gather') or (Environment='gather*')) then
+        if (Command='begin') and (EquationKind(Environment)<>ekNone) then
           MathEnd:='\end{'+Environment+'}';
-      end else if (Command='label') or (Command='ref') or (Command='eqref') or (Command='autoref') or
-        (Command='cite') or (Command='citep') or (Command='citet') or (Command='input') or
-        (Command='include') or (Command='includegraphics') or (Command='url') then SkipArgument
-      else if Command='href' then SkipArgument
+      end else if IsLabelReference(Command) then ReadReferenceKeys(Body,Command,P)
+      else if (Command='label') or IsCitationCommand(Command) or (Command='input') or (Command='include') or
+        (Command='includegraphics') or (Command='hypertarget') or (Command='hyperlink') then SkipArgument
       else if ReadInlineLiteral(Body,Command,P,First,After) then begin
         Finish:=P; P:=First;
         while P<After do CharacterAt;
         P:=Finish;
-      end else if (Command='LaTeX') or (Command='TeX') then begin
+      end else if IsKernelLogo(Command) then begin
         if not InWord then Inc(Result.Words); InWord:=True;
       end else if (Command='\') or (Command='newline') or (Command='par') or (Command='item') then InWord:=False;
       Continue;

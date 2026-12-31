@@ -21,7 +21,7 @@ var Model:TCommutativeDiagram; Scene:TNativeDiagram; Tree,Diagram:TMathNode; Dra
       for I:=0 to High(Box.Lines) do begin
         Item.Points[I].X:=(X+Box.Lines[I].A.X)/Precision; Item.Points[I].Y:=(-Y-Box.Lines[I].A.Y)/Precision;
       end;
-      Scene.Items.Add(Item); Inc(Bytes,TPrimitive.InstanceSize+Length(Item.Points)*SizeOf(TDiagramPoint)); Exit;
+      Scene.Items.Add(Item); Exit;
     end;
     if Box.Shape=9 then begin
       Item:=nil;
@@ -31,11 +31,10 @@ var Model:TCommutativeDiagram; Scene:TNativeDiagram; Tree,Diagram:TMathNode; Dra
           Item:=TPrimitive.Create; Item.Kind:=0; Item.Stroke:=Box.Color; Item.Weight:=Max(0.25,Box.TextEm/Precision);
           Item.Cap:=1; Item.Join:=1; SetLength(Item.Points,1);
           Item.Points[0].X:=(X+Box.Lines[I].A.X)/Precision; Item.Points[0].Y:=(-Y-Box.Lines[I].A.Y)/Precision;
-          Scene.Items.Add(Item); Inc(Bytes,TPrimitive.InstanceSize+SizeOf(TDiagramPoint));
+          Scene.Items.Add(Item);
         end;
         K:=Length(Item.Points); SetLength(Item.Points,K+1);
         Item.Points[K].X:=(X+Box.Lines[I].B.X)/Precision; Item.Points[K].Y:=(-Y-Box.Lines[I].B.Y)/Precision;
-        Inc(Bytes,SizeOf(TDiagramPoint));
       end;
       Exit;
     end;
@@ -54,7 +53,7 @@ var Model:TCommutativeDiagram; Scene:TNativeDiagram; Tree,Diagram:TMathNode; Dra
       Item.LabelTree:=ParseParagraph(Item.Text,Scene.Macros); Bounds:=Scene.LayoutLabel(Item,Measure.Canvas,1);
       Item.LabelW:=Max(6,Bounds.Width); Item.LabelH:=Max(8,Bounds.Height);
       SetLength(Item.Points,1); Item.Points[0].X:=(X+Box.W/2)/Precision; Item.Points[0].Y:=(-Y-Box.H/2)/Precision;
-      Inc(Bytes,TPrimitive.InstanceSize+4096+Length(Item.Text)*64); Exit;
+      Exit;
     end;
     for I:=0 to Box.Children.Count-1 do Extract(TDraftBox(Box.Children[I]),X,Y);
   end;
@@ -63,14 +62,12 @@ begin
   Draft:=TParagraphDraft.Create; Measure:=TBitmap.Create; Measure.SetSize(1,1);
   try
     if not Model.Load(Source) then Exit;
-    Scene:=TNativeDiagram.Create; Scene.FontPoints:=DocumentFontPoints(Context);
-    Scene.Macros:=TMacroRegistry.Create; Scene.Macros.Load(Context,Directory,Engine);
-    Scene.ConfigureLabels(Context,Directory,Engine,Scene.Macros);
+    Scene:=TNativeDiagram.Create; Scene.ConfigureLabels(Context,Directory,Engine);
     Tree:=ParseParagraph(Source,Scene.Macros); Diagram:=FindDiagram(Tree); if Diagram=nil then Exit;
     Draft.Macros:=Scene.Macros; Draft.HeadingContext:=Context; Draft.Directory:=Directory;
     Draft.TeXEngine:=Engine; Draft.DocumentFontSize:=Scene.FontPoints; Draft.HideEditingMarks:=True;
     Draft.Layout(Measure.Canvas,Tree,2048*Precision,True,Scene.FontPoints*Precision,nil,Source,Precision,Scene.FontPoints*Precision*72/72.27);
     Extract(Draft.RootBox,0,0); Scene.Measure; Scene.UnitScale:=72/2.54;
-    Result:=Scene; Scene:=nil;
+    Bytes:=Scene.RetainedBytes; Result:=Scene; Scene:=nil;
   finally Scene.Free; Measure.Free; Draft.Free; Tree.Free; Model.Free; end;
 end;

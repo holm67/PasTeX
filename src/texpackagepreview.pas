@@ -24,6 +24,9 @@ const
   Derivatives:array[0..5] of string=('odv','pdv','mdv','fdv','adv','jdv');
   Differentials:array[0..4] of string=('odif','pdif','mdif','fdif','adif');
 function PackageLiteralArgument(const Adapter,Name:string; Index:Integer):Boolean;
+function PackageTextBox(const Adapter:string):Boolean;
+function IsResizeBox(const Name:string):Boolean;
+function IsGraphicBox(const Name:string):Boolean;
 function PackageVisibleArgument(const Adapter,Name:string; Index:Integer):Boolean;
 function PackagePreviewSupported(const Adapter,Name,Source:string):Boolean;
 function PackageTextTemplate(const Adapter,Name,Body,Context:string):string;
@@ -43,6 +46,13 @@ procedure PackagePreviewCommands(const PackageName:string; Dest:TStrings);
 var Name:string;
 begin
   Dest.Clear;
+  case PackageName of
+    'graphics','graphicx','adjustbox','pdfpages','tikz','tikz-cd','pgf','pgfplots':begin
+      Add('resizebox','m m m','','box'); Add('resizebox*','m m m','','box');
+      Add('scalebox','m o m','','box'); Add('reflectbox','m','','box');
+      Add('rotatebox','o m m','','box');
+    end;
+  end;
   case PackageName of
     'latex':begin
       Add('mathchoice','m m m m','','mathchoice');
@@ -107,6 +117,7 @@ begin
     'adjustbox':begin
       Add('adjustbox','m m','','adjustbox');
       Add('minsizebox','m m m','','box'); Add('maxsizebox','m m m','','box');
+      Add('minsizebox*','m m m','','box'); Add('maxsizebox*','m m m','','box');
     end;
     'makecell':begin Add('makecell','O{c} m','','stack'); Add('thead','O{c} m','','stack'); end;
     'enumitem':Add('setlist','o m','','metadata');
@@ -129,6 +140,21 @@ begin
   ReadTeXGroup(Source,Position,'{','}'); ReadTeXGroup(Source,Position,'{','}'); SkipTeXSpace(Source,Position);
   if Copy(Source,Position,1)='{' then Inc(Result);
 end;
+function IsResizeBox(const Name:string):Boolean;
+begin
+  Result:=(Name='resizebox') or (Name='resizebox*') or (Name='minsizebox') or (Name='minsizebox*') or
+    (Name='maxsizebox') or (Name='maxsizebox*');
+end;
+function IsGraphicBox(const Name:string):Boolean;
+begin
+  Result:=(Name='scalebox') or (Name='reflectbox') or (Name='rotatebox') or
+    IsResizeBox(Name);
+end;
+function ThirdBoxArgument(const Name:string):Boolean;
+begin
+  Result:=(Name='makebox') or (Name='framebox') or
+    ((Name<>'reflectbox') and IsGraphicBox(Name));
+end;
 function PackageLiteralArgument(const Adapter,Name:string; Index:Integer):Boolean;
 begin
   if (Adapter='metadata') or (Adapter='directive') or (Adapter='savedbox') then Exit(True);
@@ -140,12 +166,16 @@ begin
   Result:=((Adapter='adjustbox') and (Index=1)) or ((Adapter='colorbox') and ((Index<=2) or ((Name='fcolorbox') and (Index=3)))) or (Adapter='literal') or ((Adapter='diagbox') and (Index=1)) or (Adapter='units') or (Adapter='url') or (Adapter='symbol') or
     (Adapter='space') or ((Adapter='box') and
       (((Name='rule') or (Name='hdashrule')) or ((Name='raisebox') and (Index<4)) or
-       (((Name='minsizebox') or (Name='maxsizebox')) and (Index<3)) or
-       (((Name='makebox') or (Name='framebox')) and (Index<3)) or
+       (ThirdBoxArgument(Name) and (Index<3)) or
        ((Name='parbox') and (Index<5)))) or
     ((Adapter='derivative') and (Index=1)) or
     ((Adapter='link') and (((Name='href') and (Index<=2)) or
       ((Name<>'href') and (Index=1))));
+end;
+function PackageTextBox(const Adapter:string):Boolean;
+begin
+  Result:=(Adapter='box') or (Adapter='overlap') or (Adapter='diagbox') or
+    (Adapter='adjustbox') or (Adapter='colorbox');
 end;
 function PackageVisibleArgument(const Adapter,Name:string; Index:Integer):Boolean;
 begin
@@ -158,8 +188,7 @@ begin
   if Adapter='diagbox' then Exit(Index>1);
   if (Adapter='units') or (Adapter='derivative') then Result:=Index>1
   else if Adapter='box' then begin
-    if (Name='minsizebox') or (Name='maxsizebox') then Exit(Index=3);
-    if (Name='makebox') or (Name='framebox') then Result:=Index=3
+    if ThirdBoxArgument(Name) then Result:=Index=3
     else if Name='parbox' then Result:=Index=5
     else if Name='raisebox' then Result:=Index=4
     else Result:=(Name<>'rule') and (Name<>'hdashrule');
@@ -252,7 +281,10 @@ begin
     Settings:=TStringList.Create;
     try
       P:=1; ReadTeXCommand(Source,P); Options(ReadTeXGroup(Source,P,'{','}'),Settings);
-      for I:=0 to Settings.Count-1 do if Pos('|'+Settings.Names[I]+'|','|width|height|totalheight|max width|max height|min width|min height|scale|center|left|right|frame|margin|padding|keepaspectratio|')=0 then Exit(False);
+      for I:=0 to Settings.Count-1 do if Pos('|'+Settings.Names[I]+'|',
+        '|width|height|totalheight|max width|max height|max totalheight|min width|min height|min totalheight|'+
+        'min size|max size|min totalsize|max totalsize|scale|reflect|rotate|angle|origin|valign|'+
+        'center|left|right|frame|fbox|margin|padding|keepaspectratio|')=0 then Exit(False);
     finally Settings.Free; end;
     Exit;
   end;

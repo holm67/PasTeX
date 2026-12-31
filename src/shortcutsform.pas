@@ -30,7 +30,7 @@ type
 procedure LoadEditorShortcuts(Menu:TMainMenu);
 function EditorShortcutCommand(Root:TMenuItem; Key:TShortCut):TMenuItem;
 implementation
-uses IniFiles, LCLType, LCLProc, Dialogs, UITheme, LazUTF8;
+uses AtomicFiles, IniFiles, LCLType, LCLProc, Dialogs, UITheme, LazUTF8;
 var DefaultKeys:specialize TFPGMap<string,TShortCut>;
 function TShortcutBinding.Description:string;
 begin Result:=Path+'    '+ShortCutToText(Key); end;
@@ -174,7 +174,7 @@ begin
   Hotkey.Text:=ShortCutToText(FHotkey); Key:=0;
 end;
 procedure TShortcutsForm.Action(Sender:TObject);
-var Binding,Other:TShortcutBinding; Ini:TMemIniFile; OldKey:string;
+var Binding,Other:TShortcutBinding; Ini:TIniFile; OldKey:string;
 begin
   Binding:=Current;
   case TComponent(Sender).Tag of
@@ -190,7 +190,7 @@ begin
       Filter(nil);
     end;
     3:begin
-      ForceDirectories(GetAppConfigDir(False)); Ini:=TMemIniFile.Create(GetAppConfigFile(False),[ifoCaseSensitive]);
+      Ini:=EditSettings([ifoCaseSensitive]);
       try
         for Other in FCommands do begin
           OldKey:=PreviousShortcut(Other.Item,Other.Path);

@@ -4,6 +4,12 @@ unit UITheme;
 interface
 uses Classes, SysUtils, Types, Graphics, Controls, TypInfo, StdCtrls, Buttons, ComCtrls, Forms;
 type TAppearanceMode=(amLight,amDark,amSystem);
+  TRibbonChoice=class(TComboBox)
+  {$IFDEF LCLgtk3}
+  protected
+    procedure CreateWnd; override;
+  {$ENDIF}
+  end;
   TEditorPageControl=class(TPageControl)
   protected
     procedure DestroyWnd; override;
@@ -15,23 +21,34 @@ function InkColor:TColor;
 function UIBackground:TColor;
 function ThemeText(Value:TColor):TColor;
 procedure DrawSourceDisclosure(Canvas:TCanvas; const Bounds:TRect; Expanded:Boolean);
+procedure SetButtonDown(Button:TSpeedButton; Value:Boolean);
 procedure ApplyTheme(Root:TControl);
 procedure RefreshTabTheme(Pages:TPageControl);
 procedure RetainTabPages(Pages:TPageControl);
 procedure CancelTabUpdates(Pages:TPageControl);
 procedure SetPageVisible(Page:TTabSheet; Visible:Boolean);
+procedure SelectTabPage(Page:TTabSheet);
 procedure ClearListBox(List:TListBox);
+procedure ReleaseDeferredWidgets;
 procedure SetAppearance(Mode:TAppearanceMode);
 function RefreshSystemAppearance:Boolean;
 implementation
-uses Process, IniFiles, Math, LCLType, LCLIntf, SynEdit, SourceStyle
+uses Process, ManagedProcess, IniFiles, Math, LCLType, LCLIntf, SynEdit, SourceStyle
   {$IF DEFINED(LCLqt5) or DEFINED(LCLqt6)}, QtWidgets, QtObjects{$ENDIF}
   {$IFDEF MSWINDOWS}, Registry, Windows{$ENDIF}
   {$IFDEF LCLqt5}, Qt5{$ENDIF}
   {$IFDEF LCLqt6}, Qt6{$ENDIF}
   {$IFDEF LCLgtk2}, Gtk2, Gdk2{$ENDIF}
-  {$IFDEF LCLgtk3}, LazGtk3, LazGdk3, LazGObject2, LazGLib2, Gtk3Widgets{$ENDIF};
+  {$IFDEF LCLgtk3}, LazGtk3, LazGdk3, LazGObject2, LazGLib2, LazPango1, Gtk3Widgets{$ENDIF};
 var InitialSystemDark:Boolean; LastSystemPoll:QWord; CapturedSystemPalette:Boolean;
+procedure ReleaseDeferredWidgets;
+begin
+  {$IF DEFINED(LCLqt5) OR DEFINED(LCLqt6)}
+  { LCL drives Qt with processEvents. Dispatch deferred deletes between
+    callbacks, outside nested dialog loops. }
+  if Application.ModalLevel=0 then QCoreApplication_sendPostedEvents(nil,Ord(QEventDeferredDelete));
+  {$ENDIF}
+end;
 procedure ClearListBox(List:TListBox);
 {$IFDEF LCLgtk3}var I:Integer;{$ENDIF}
 begin
@@ -54,7 +71,7 @@ end;
 procedure StartAppearanceProbe(Theme:Boolean);
 begin
   if (AppearanceProbe<>nil) or (Pos('KDE',UpperCase(GetEnvironmentVariable('XDG_CURRENT_DESKTOP')))>0) then Exit;
-  AppearanceProbe:=TProcess.Create(nil); ProbeTheme:=Theme;
+  AppearanceProbe:=TManagedProcess.Create(nil); ProbeTheme:=Theme;
   AppearanceProbe.Executable:='gsettings'; AppearanceProbe.Options:=[poUsePipes,poNoConsole];
   AppearanceProbe.Parameters.Add('get'); AppearanceProbe.Parameters.Add('org.gnome.desktop.interface');
   if Theme then AppearanceProbe.Parameters.Add('gtk-theme') else AppearanceProbe.Parameters.Add('color-scheme');
@@ -288,22 +305,42 @@ begin
   end;
   {$ENDIF}
 end;
-procedure SetPageVisible(Page:TTabSheet; Visible:Boolean);
-{$IFDEF LCLgtk3}var Widget:PGtkWidget;{$ENDIF}
+{$IFDEF LCLgtk3}
+procedure ChangeTab(Page:TTabSheet; Activate,Visible:Boolean);
+var Widget:PGtkWidget; Book:TGtk3Notebook; Pages:TPageControl;
 begin
-  if Page.TabVisible=Visible then Exit;
-  {$IFDEF LCLgtk3}
-  Widget:=nil;
-  if not Visible and Page.HandleAllocated then begin
-    Widget:=TGtk3Widget(Page.Handle).Widget;
-    if Widget<>nil then g_object_ref(Widget);
+  Pages:=Page.PageControl; Book:=nil; Widget:=nil;
+  if Pages.HandleAllocated then begin
+    Book:=TGtk3Notebook(Pages.Handle); Book.BeginUpdate;
   end;
   try
-    { Removing a GTK page otherwise destroys its native children before LCL
-      clears their handles. Keep it alive until DestroyHandle has finished. }
-    Page.TabVisible:=Visible;
-  finally if Widget<>nil then g_object_unref(Widget); end;
-  {$ELSE}Page.TabVisible:=Visible;{$ENDIF}
+    if Activate then Pages.ActivePage:=Page
+    else begin
+      { Keep removed pages alive until LCL has cleared the child handles. }
+      if not Visible and Page.HandleAllocated then begin
+        Widget:=TGtk3Widget(Page.Handle).Widget;
+        if Widget<>nil then g_object_ref(Widget);
+      end;
+      Page.TabVisible:=Visible;
+    end;
+    { GTK counts visible pages. LCL sends the index in the full page list
+      both when selecting a page and when hiding a different page. }
+    if (Book<>nil) and (Pages.ActivePage<>nil) then Book.SetPageIndex(Pages.ActivePage.VisibleIndex);
+  finally
+    if Widget<>nil then g_object_unref(Widget);
+    if Book<>nil then Book.EndUpdate;
+  end;
+end;
+{$ENDIF}
+procedure SetPageVisible(Page:TTabSheet; Visible:Boolean);
+begin
+  if Page.TabVisible=Visible then Exit;
+  {$IFDEF LCLgtk3}ChangeTab(Page,False,Visible);{$ELSE}Page.TabVisible:=Visible;{$ENDIF}
+end;
+procedure SelectTabPage(Page:TTabSheet);
+begin
+  if Page=nil then Exit;
+  {$IFDEF LCLgtk3}ChangeTab(Page,True,True);{$ELSE}Page.PageControl.ActivePage:=Page;{$ENDIF}
 end;
 procedure CancelTabUpdates(Pages:TPageControl);
 {$IFDEF LCLgtk3}var Widget:PGtkWidget;{$ENDIF}
@@ -321,8 +358,32 @@ begin
   end;
   {$ENDIF}
 end;
+{$IFDEF LCLgtk3}
+procedure TRibbonChoice.CreateWnd;
+var Combo:PGtkWidget; Renderers:PGList;
+begin
+  inherited CreateWnd;
+  if Style<>csDropDownList then Exit;
+  { Keep the arrow inside its ribbon group. The popup may use the full
+    width of long headings and user-defined environment names. }
+  Combo:=TGtk3Widget(Handle).Widget;
+  gtk_combo_box_set_popup_fixed_width(PGtkComboBox(Combo),False);
+  Renderers:=gtk_cell_layout_get_cells(PGtkCellLayout(Combo));
+  if Renderers<>nil then begin
+    g_object_set(PGObject(Renderers^.data),'ellipsize',[Ord(PANGO_ELLIPSIZE_END),nil]);
+    g_list_free(Renderers);
+  end;
+end;
+{$ENDIF}
 procedure TEditorPageControl.DestroyWnd;
 begin CancelTabUpdates(Self); inherited DestroyWnd; end;
+procedure SetButtonDown(Button:TSpeedButton; Value:Boolean);
+begin
+  Button.Down:=Value;
+  { Use GTK's pressed button. The flat checked state covers the glyph
+    with a solid rectangle on some themes. }
+  {$IFDEF LCLgtk3}Button.Flat:=not Button.Down;{$ENDIF}
+end;
 procedure ApplyTheme(Root:TControl);
 var I:Integer; Obj:TObject;
 begin
@@ -336,7 +397,8 @@ begin
   end;
   if Root is TLabel then TLabel(Root).Transparent:=True;
   if Root is TSpeedButton then begin
-    TSpeedButton(Root).Flat:=True; TSpeedButton(Root).Font.Color:=InkColor;
+    TSpeedButton(Root).Flat:={$IFDEF LCLgtk3}not TSpeedButton(Root).Down{$ELSE}True{$ENDIF};
+    TSpeedButton(Root).Font.Color:=InkColor;
     TSpeedButton(Root).Color:=UIBackground;
   end;
   if Root is TWinControl then for I:=0 to TWinControl(Root).ControlCount-1 do ApplyTheme(TWinControl(Root).Controls[I]);

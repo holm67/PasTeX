@@ -6,6 +6,7 @@ uses TeXFontData;
 function ShapeOpenType(const FileName,Text,Features:string):TTeXTextRun;
 function OpenTypeShapingAvailable:Boolean;
 function OpenTypeShapingFaceCount:Integer;
+procedure TrimOpenTypeFaces(MaxIdle:QWord=1000);
 implementation
 uses Classes, SysUtils, Math, Dynlibs, PlatformLibraries, TeXUnicode;
 type
@@ -15,12 +16,12 @@ type
   PHBPosition=^THBPosition;
   THBExtent=record X,Y,W,H:LongInt; end;
   THBFeature=record Tag,Value,First,Last:LongWord; end;
-  TShapeFace=class
+  TShapeFace=class(TTeXFace)
     Font:Pointer;
     Units:LongWord;
     destructor Destroy; override;
   end;
-var LibraryHandle:TLibHandle; Loaded,Ready:Boolean; Faces:TStringList;
+var LibraryHandle:TLibHandle; Loaded,Ready:Boolean; Faces:TTeXFaceCache;
     BlobFile:function(Name:PChar):Pointer; cdecl;
     BlobData:function(Data:Pointer; Count,Mode:LongWord; User,Destroy:Pointer):Pointer; cdecl;
     BlobDestroy,FaceDestroy,FontDestroy,BufferDestroy:procedure(Value:Pointer); cdecl;
@@ -64,11 +65,10 @@ begin
   Bind(ReadFeature,'hb_feature_from_string'); Result:=Ready;
 end;
 function FontFace(const Name:string):TShapeFace;
-var I:Integer; Blob,Face:Pointer; Stream:TMemoryStream;
+var Blob,Face:Pointer; Stream:TMemoryStream;
 begin
   Result:=nil; if not OpenTypeShapingAvailable then Exit;
-  I:=Faces.IndexOf(Name);
-  if I>=0 then begin Result:=TShapeFace(Faces.Objects[I]); Faces.Move(I,Faces.Count-1); Exit; end;
+  Result:=TShapeFace(Faces.FindFace(Name)); if Result<>nil then Exit;
   Blob:=nil; Face:=nil; Stream:=nil;
   try
     if Assigned(BlobFile) then Blob:=BlobFile(PChar(Name));
@@ -84,8 +84,7 @@ begin
     if (Result.Font=nil) or (Result.Units=0) then begin FreeAndNil(Result); Exit; end;
     { XeTeX shapes in design units with device adjustments disabled. }
     FontFuncs(Result.Font); FontScale(Result.Font,Result.Units,Result.Units);
-    if Faces.Count>=8 then begin Faces.Objects[0].Free; Faces.Delete(0); end;
-    Faces.AddObject(Name,Result);
+    Faces.Keep(Result,Name,8);
   finally if Face<>nil then FaceDestroy(Face); if Blob<>nil then BlobDestroy(Blob); Stream.Free; end;
 end;
 function ShapeOpenType(const FileName,Text,Features:string):TTeXTextRun;
@@ -154,10 +153,10 @@ begin
 end;
 function OpenTypeShapingFaceCount:Integer;
 begin Result:=Faces.Count; end;
-var I:Integer;
+procedure TrimOpenTypeFaces(MaxIdle:QWord);
+begin Faces.TrimIdle(MaxIdle); end;
 initialization
-  Faces:=TStringList.Create; Faces.CaseSensitive:=True;
+  Faces:=TTeXFaceCache.Create(True);
 finalization
-  for I:=0 to Faces.Count-1 do Faces.Objects[I].Free;
   Faces.Free; if LibraryHandle<>NilHandle then UnloadLibrary(LibraryHandle);
 end.

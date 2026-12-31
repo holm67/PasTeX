@@ -7,7 +7,6 @@ var BlackboardFont,ScriptFont,FrakturFont:string;
 function ResolveTeXFont(const PostScript:string):string;
 function MathFallbackFont:string;
 function WidgetTeXFace(const Family:string; Size:Integer):string;
-function ContainsCJK(const Text:string):Boolean;
 function DefaultCJKFont(const Preamble:string; Style:TFontStyles=[]; const Family:string='rm'):string;
 function CJKTextFont(const Preamble,Family,Series,Shape:string):string;
 function DocumentTextFace(const Preamble,Family,Series,Shape,Directory:string; CJK:Boolean; const Engine:string='pdflatex'):TFontFace;
@@ -15,7 +14,7 @@ function OpenTypeFontFile(const Family:string; Style:TFontStyles=[]):string;
 function MathInkMetrics(const Text,Style:string; out Height,Depth:Double):Boolean;
 function MathAccentSkew(const Text,Style:string):Double;
 implementation
-uses Classes, SysUtils, Dynlibs, Math, Forms, LazUTF8, LazFileUtils, TeXMacros, TeXFontData, OpenTypeFonts, TeXUnicode, TeXPackageSources
+uses Classes, SysUtils, Dynlibs, Math, Forms, LazUTF8, LazFileUtils, TeXMacros, TeXFontData, OpenTypeFonts, TeXPackageSources
   {$IFDEF MSWINDOWS}, Windows{$ENDIF}
   {$IFDEF LCLqt5}, Qt5{$ENDIF}{$IFDEF LCLqt6}, Qt6{$ENDIF};
 type TFcAdd=function(Config:Pointer; FileName:PChar):LongBool; cdecl;
@@ -208,19 +207,11 @@ begin
   if OpenTypeFiles.Count>=256 then OpenTypeFiles.Delete(0);
   OpenTypeFiles.Add(Key+'='+Result);
 end;
-function ContainsCJK(const Text:string):Boolean;
-var P:Integer;
-begin
-  P:=1; Result:=False;
-  while P<=Length(Text) do begin
-    if CJKCodePoint(NextUTF8CodePoint(Text,P)) then Exit(True);
-  end;
-end;
 function DocumentTextFace(const Preamble,Family,Series,Shape,Directory:string; CJK:Boolean; const Engine:string):TFontFace;
 var Fontset,Source,Path,Subfamily,Resolved,Active:string; P,Q,I:Integer; Style:TFontStyles;
 begin
   if (Preamble<>FontContext) or (Directory<>FontDirectory) or (Engine<>FontEngine) then begin
-    FontContext:=Preamble; FontDirectory:=Directory; FontEngine:=Engine; FaceCache:=nil; Fontset:='';
+    FontDirectory:=Directory; FontEngine:=Engine; FaceCache:=nil; Fontset:='';
     Active:=ActiveTeXSource(Preamble,Engine); P:=Pos('fontset',Active);
     if P>0 then begin
       Inc(P,7); SkipTeXSpace(Active,P);
@@ -237,6 +228,9 @@ begin
       ReadTeXSource(ResolveTeXSource('ctex-fontset-'+Fontset+'.def',Directory));
     ConfiguredFonts:=DocumentFonts(ActiveTeXSource(Source,Engine)+LineEnding+Active);
   end;
+  { Equal preambles can have different buffers. Retain the one used by
+    this paragraph so later glyphs only compare string pointers. }
+  if Pointer(FontContext)<>Pointer(Preamble) then FontContext:=Preamble;
   for I:=0 to High(FaceCache) do
     if (FaceCache[I].CJK=CJK) and (FaceCache[I].Family=Family) and
       (FaceCache[I].Series=Series) and (FaceCache[I].Shape=Shape) then Exit(FaceCache[I].Face);

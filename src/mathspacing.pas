@@ -14,13 +14,13 @@ type
   TTeXGlue=packed record Width,Stretch,Shrink:Double; StretchOrder,ShrinkOrder:TGlueOrder; end;
   TParagraphSkip=(psLeft,psRight,psFinal);
   TTeXParagraphSkips=array[TParagraphSkip] of TTeXGlue;
-  TTeXPenaltyKind=(ppClub,ppWidow,ppInterline,ppBroken,
+  TTeXPenaltyKind=(ppClub,ppWidow,ppInterline,ppBroken,ppDisplay,
     lpPreTolerance,lpTolerance,lpLine,lpHyphen,lpExplicit,lpBinOp,lpRel,
     lpAdjacent,lpDoubleHyphen,lpFinalHyphen,lpLeftMin,lpRightMin,lpUpperCase);
   TTeXPenaltyMode=(pmHorizontal,pmVertical,pmCurrent);
   TTeXPenalties=array[TTeXPenaltyKind] of Integer;
   PTeXPenalties=^TTeXPenalties;
-  TLayoutLength=(llTopSkip,llBaselineSkip,llLineSkip,llLineSkipLimit,llParSkip,llEmergencyStretch,llParIndent);
+  TLayoutLength=(llMaxDepth,llTopSkip,llBaselineSkip,llLineSkip,llLineSkipLimit,llParSkip,llEmergencyStretch,llParIndent);
   TLayoutLengths=set of TLayoutLength;
   TParagraphLengths=packed record
     Width:array[llBaselineSkip..llParIndent] of Double;
@@ -53,9 +53,9 @@ type
     Add,Global:Boolean;
   end;
 const
-  DefaultPenalties:TTeXPenalties=(150,150,0,100,100,200,10,50,50,700,500,10000,10000,5000,2,3,1);
-  LayoutTargets:array[lmTopSkip..lmParIndent] of TLayoutLength=
-    (llTopSkip,llBaselineSkip,llLineSkip,llLineSkipLimit,llParSkip,llEmergencyStretch,llParIndent);
+  DefaultPenalties:TTeXPenalties=(150,150,0,100,10000,100,200,10,50,50,700,500,10000,10000,5000,2,3,1);
+  LayoutTargets:array[lmMaxDepth..lmParIndent] of TLayoutLength=
+    (llMaxDepth,llTopSkip,llBaselineSkip,llLineSkip,llLineSkipLimit,llParSkip,llEmergencyStretch,llParIndent);
   SkipTargets:array[lmLeftSkip..lmParFillSkip] of TParagraphSkip=(psLeft,psRight,psFinal);
   JustifiedParagraphSkips:TTeXParagraphSkips=(
   (Width:0; Stretch:0; Shrink:0; StretchOrder:goNormal; ShrinkOrder:goNormal),
@@ -145,11 +145,27 @@ begin
   if (P<=Length(Source)) and (Source[P] in [' ',#9,#10,#13]) then Inc(P);
   Position:=P; Result:=True;
 end;
+function ReadPenaltyRank(const Source:string; var Position:Integer; out Rank:Integer):Boolean;
+var P:Integer; Digits:string;
+begin
+  Rank:=4; P:=Position; SkipTeXSpace(Source,P);
+  if Copy(Source,P,1)<>'[' then Exit(True);
+  Digits:=ReadTeXGroup(Source,P,'[',']');
+  Result:=(Copy(Source,P-1,1)=']') and TryStrToInt(Trim(Digits),Rank) and (Rank>=0) and (Rank<=4);
+  if Result then Position:=P;
+end;
 function ReadPenaltySetting(const Source,Command:string; var Position:Integer;
   out Kind:TTeXPenaltyKind; out Value:Integer):Boolean;
+const DisplayRanks:array[0..4] of Integer=(10000,9999,6999,2999,0);
 var P:Integer;
 begin
   case Command of
+    'allowdisplaybreaks':begin
+      Kind:=ppDisplay;
+      if not ReadPenaltyRank(Source,Position,P) then Exit(False);
+      Value:=DisplayRanks[P]; Exit(True);
+    end;
+    'interdisplaylinepenalty':Kind:=ppDisplay;
     'clubpenalty':Kind:=ppClub;
     'widowpenalty':Kind:=ppWidow;
     'interlinepenalty','samepage':Kind:=ppInterline;
@@ -182,19 +198,23 @@ end;
 function ReadBreakPenalty(const Source,Command:string; var Position:Integer;
   out Penalty:Integer; out Mode:TTeXPenaltyMode):Boolean;
 const Ranks:array[0..4] of Integer=(0,51,151,301,10000);
-var P,Rank:Integer; Digits:string;
+var Rank:Integer;
 begin
-  P:=Position; Mode:=pmCurrent;
+  Mode:=pmCurrent;
   case Command of
-    'linebreak','nolinebreak','pagebreak','nopagebreak':begin
-      if (Command='pagebreak') or (Command='nopagebreak') then Mode:=pmVertical else Mode:=pmHorizontal;
-      Rank:=4; SkipTeXSpace(Source,P);
-      if Copy(Source,P,1)='[' then begin
-        Digits:=ReadTeXGroup(Source,P,'[',']');
-        if (Copy(Source,P-1,1)<>']') or not TryStrToInt(Trim(Digits),Rank) or (Rank<0) or (Rank>4) then Exit(False);
-        Position:=P;
-      end;
+    'linebreak','nolinebreak','pagebreak','nopagebreak','displaybreak':begin
+      if (Command='linebreak') or (Command='nolinebreak') then Mode:=pmHorizontal else Mode:=pmVertical;
+      if not ReadPenaltyRank(Source,Position,Rank) then Exit(False);
       Penalty:=Ranks[Rank]; if Command[1]<>'n' then Penalty:=-Penalty;
+    end;
+    'columnbreak','newcolumn':begin
+      Mode:=pmVertical; Rank:=4;
+      if (Command='columnbreak') and not ReadPenaltyRank(Source,Position,Rank) then Exit(False);
+      case Rank of
+        0:Penalty:=-1000;
+        4:Penalty:=-10000;
+        else Penalty:=-3333*Rank;
+      end;
     end;
     'break':Penalty:=-10000;
     'nobreak':Penalty:=10000;
@@ -286,7 +306,7 @@ begin
     'nonscript':Result:=skConditional;
     'space','relax','protect':Result:=skIgnored;
     ',','thinspace',':','>','medspace',';','thickspace','!','negthinspace','negmedspace','negthickspace',
-    'quad','qquad','enskip',' ','hspace','mspace','hskip','mskip','hfil','hfill','hss','hfilneg':Result:=skGlue;
+    'quad','qquad','enskip',' ','newblock','hspace','mspace','hskip','mskip','hfil','hfill','hss','hfilneg':Result:=skGlue;
     else Result:=skNone;
   end;
 end;
@@ -592,7 +612,7 @@ begin
     if Cmd='multiply' then Result:=ScaleQuantity(Amount,Factor.Value,1)
     else Result:=ScaleQuantity(Amount,1,Factor.Value,True);
     if Result then SetSpaceValue(Assignment.Space,Amount);
-  end else if not (Assignment.Target in [llLineSkipLimit,llParIndent,llEmergencyStretch]) then begin
+  end else if not (Assignment.Target in [llMaxDepth,llLineSkipLimit,llParIndent,llEmergencyStretch]) then begin
     if Braced then Result:=ReadVerticalSkip(Source,'vspace',P,Assignment.Space,Engine,Lengths)
     else Result:=ReadVerticalSkip(Source,'vskip',P,Assignment.Space,Engine,Lengths);
   end else if Braced then begin
@@ -717,6 +737,10 @@ begin
     'negmedspace':MuSpace(-4);
     'negthickspace':MuSpace(-5);
     'enspace','enskip':begin Space.Width.Value:=0.5; Space.Width.Units:='em'; end;
+    'newblock':begin
+      Space.Width.Value:=0.11; Space.Stretch.Value:=0.33; Space.Shrink.Value:=0.07;
+      Space.Width.Units:='em'; Space.Stretch.Units:='em'; Space.Shrink.Units:='em';
+    end;
     'quad','qquad':begin Space.Width.Value:=1+Ord(Cmd='qquad'); Space.Width.Units:='em'; end;
     ' ','space':begin Space.Width.Value:=1/3; Space.Width.Units:='em'; end;
     'hfil','hfilneg','hss','hfill','hrulefill','dotfill':begin

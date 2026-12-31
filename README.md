@@ -4,7 +4,7 @@ PasTeX is a visual LaTeX editor for Linux and Windows. Edit text and equations
 in place, preview the document in continuous or paged view, and navigate
 between source and compiled PDF with SyncTeX.
 
-Release candidate 0.10.0-rc.4.
+Release candidate 0.10.0-rc.5.
 
 ## Build and run
 

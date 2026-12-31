@@ -9,8 +9,6 @@ type
     {$ENDIF}
   end;
   TDiagramScrollBox=class(TScrollBox)
-  protected
-    {$IFDEF LCLgtk3}function GetClientOrigin:TPoint; override;{$ENDIF}
   public
     procedure ScrollBy(DeltaX,DeltaY:Integer); override;
   end;
@@ -59,8 +57,6 @@ begin
   { Borderless panels keep their logical size while GTK allocates hidden tabs. }
   Result:=Rect(0,0,Width,Height);
 end;
-function TDiagramScrollBox.GetClientOrigin:TPoint;
-begin Result:=PreviewViewportOrigin(Self); end;
 {$ENDIF}
 procedure TDiagramScrollBox.ScrollBy(DeltaX,DeltaY:Integer);
 begin
@@ -324,7 +320,7 @@ begin
   for I:=0 to High(ToolNames) do begin
     Tool:=TSpeedButton.Create(Self); Tool.Parent:=Row; Tool.Name:='DrawingTool'+ToolNames[I]; Tool.Tag:=I;
     Tool.Flat:=True; Tool.Height:=30; Tool.GroupIndex:=41; Tool.AllowAllUp:=False; Tool.OnClick:=@SketchToolClick;
-    Tool.Hint:=SketchTool.Items[I]; Tool.ShowHint:=True; Tool.Down:=I=0;
+    Tool.Hint:=SketchTool.Items[I]; Tool.ShowHint:=True; SetButtonDown(Tool,I=0);
   end;
   FPathFinish:=TSpeedButton.Create(Self); FPathFinish.Parent:=Row; FPathFinish.Name:='FinishSketchPath';
   FPathFinish.Flat:=True; FPathFinish.OnClick:=@SketchFinish; FPathFinish.Hint:='Finish path · Enter or double-click';

@@ -1,6 +1,6 @@
 unit SourceRanges;
 { SPDX-License-Identifier: GPL-3.0-or-later }
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$modeswitch advancedrecords}
 interface
 uses Types;
 type
@@ -13,11 +13,22 @@ type
     Ending,Collapsed:Boolean;
   end;
   TSourceBoundaries=array of TSourceBoundary;
+  { Ordered replacements use zero-based byte ranges in the original source. }
+  TSourceEdits=record
+  private
+    FItems:array of record First,After:Integer; Text:string; end;
+    FCount:Integer;
+  public
+    procedure Add(const Source:string; First,After:Integer; const Text:string);
+    function Apply(const Source:string):string;
+    function MapOffset(Offset:Integer; WithinText:Boolean=False):Integer;
+  end;
 function SourceLineOffset(const Source:string; Line:Integer):Integer;
 function SourceBytePoint(const Source:string; Offset:Integer):TPoint;
 function AdvanceSourcePoint(const Source:string; First,After:Integer; Start:TPoint):TPoint;
 function ClipSourceRanges(const Ranges:TSourceRanges; Offset,Count:Integer):TSourceRanges;
 function SourceCovered(const Source:string; const Ranges:TSourceRanges):Boolean;
+function SourceLineEndsAt(const Source:string; P:Integer):Boolean; inline;
 function SourceLineBreak(const Source:string):string;
 function MatchSourceBreaks(const Source,Text:string; First,After:Integer):string;
 procedure InsertSourceLines(var Source:string; Position:Integer; const Text:string);
@@ -37,6 +48,55 @@ function SearchSource(const Source,Query,Replacement:string; Start,Limit,Origin:
   Options:TSourceSearchOptions):TSourceMatches;
 implementation
 uses Math, SysUtils, TeXUnicode;
+procedure TSourceEdits.Add(const Source:string; First,After:Integer; const Text:string);
+var Last:Integer;
+begin
+  Last:=FCount-1;
+  if (First<0) or (First>After) or (After>Length(Source)) then Exit;
+  if (Last>=0) and (First=FItems[Last].First) and (After=FItems[Last].After) then begin
+    FItems[Last].Text:=Text; Exit;
+  end;
+  if (Last>=0) and (First<FItems[Last].After) then Exit;
+  if (After-First=Length(Text)) and ((Text='') or CompareMem(@Source[First+1],@Text[1],Length(Text))) then Exit;
+  if FCount=Length(FItems) then SetLength(FItems,8+FCount*2);
+  FItems[FCount].First:=First; FItems[FCount].After:=After; FItems[FCount].Text:=Text;
+  Inc(FCount);
+end;
+function TSourceEdits.Apply(const Source:string):string;
+var I:Integer; N,P,Q,Count:SizeInt;
+begin
+  if FCount=0 then Exit(Source);
+  if FItems[FCount-1].After>Length(Source) then raise ERangeError.Create('Source edit extends past the document.');
+  N:=Length(Source);
+  for I:=0 to FCount-1 do with FItems[I] do Inc(N,Length(Text)-(After-First));
+  SetLength(Result,N); P:=1; Q:=1;
+  for I:=0 to FCount-1 do with FItems[I] do begin
+    Count:=First-P+1;
+    if Count>0 then Move(Source[P],Result[Q],Count);
+    Inc(Q,Count); Count:=Length(Text);
+    if Count>0 then Move(Text[1],Result[Q],Count);
+    Inc(Q,Count); P:=After+1;
+  end;
+  if P<=Length(Source) then Move(Source[P],Result[Q],Length(Source)-P+1);
+end;
+function TSourceEdits.MapOffset(Offset:Integer; WithinText:Boolean):Integer;
+var I,Delta,N:Integer;
+begin
+  Delta:=0;
+  for I:=0 to FCount-1 do with FItems[I] do begin
+    if Offset<First then Break;
+    if Offset<=After then begin
+      N:=Length(Text);
+      if WithinText and (Offset<After) and (Offset-First<N) then begin
+        N:=Offset-First;
+        while (N>0) and ((Byte(Text[N+1]) and $C0)=$80) do Dec(N);
+      end;
+      Exit(First+Delta+N);
+    end;
+    Inc(Delta,Length(Text)-(After-First));
+  end;
+  Result:=Offset+Delta;
+end;
 function SearchSource(const Source,Query,Replacement:string; Start,Limit,Origin:Integer;
   Options:TSourceSearchOptions):TSourceMatches;
 var Pattern:array of record Letter:Cardinal; Fallback,Offset:Integer; end;
@@ -100,11 +160,19 @@ begin
     end;
   finally Buffer.Free; end;
 end;
+function SourceLineEndsAt(const Source:string; P:Integer):Boolean;
+begin
+  Result:=(Source[P]=#10) or ((Source[P]=#13) and ((P=Length(Source)) or (Source[P+1]<>#10)));
+end;
 function SourceLineBreak(const Source:string):string;
 var P:Integer;
 begin
   P:=Pos(#10,Source);
-  if P=0 then Result:=LineEnding else if (P>1) and (Source[P-1]=#13) then Result:=#13#10 else Result:=#10;
+  if P=0 then begin
+    if Pos(#13,Source)>0 then Exit(#13);
+    Exit(LineEnding);
+  end;
+  if (P>1) and (Source[P-1]=#13) then Result:=#13#10 else Result:=#10;
 end;
 procedure InsertSourceLines(var Source:string; Position:Integer; const Text:string);
 var Code,EOL:string;
@@ -173,7 +241,7 @@ begin
   end;
   if LF<=Limit then Result:=LF;
   CR:=IndexByte(Source[Start+1],LF-Start-1,13);
-  if (CR>=0) and ((Start+CR+1=Length(Source)) or (Source[Start+CR+2]<>#10)) then
+  if (CR>=0) and SourceLineEndsAt(Source,Start+CR+1) then
     Result:=Start+CR+1;
 end;
 function MatchSourceBreaks(const Source,Text:string; First,After:Integer):string;

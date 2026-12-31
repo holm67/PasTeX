@@ -36,6 +36,7 @@ type
   TMathNode = class
   public
     Kind: TMathKind;
+    ListMode:TTeXConditionalMode;
     Text, Prefix, Suffix: string;
     Parent: TMathNode;
     PreviewOrigin:TMathNode; { non-owning source of a copied preview argument }
@@ -51,8 +52,18 @@ type
     function Add(N: TMathNode): TMathNode;
     procedure ReplaceChild(Index:Integer; N:TMathNode);
     procedure AdoptChildren(FromNode:TMathNode; First:Integer=0);
+    function SourceStart:Integer; inline;
+    function BodyLength:Integer; inline;
+    function BodySource(const Source:string):string;
     function TeX: string;
+    function MatchesSource(const Source:string; First:Integer=0; After:Integer=-1):Boolean;
     function FractionStart:Integer;
+    function RowBreak:Boolean; inline;
+    function GridSeparator:Boolean; inline;
+    function Intertext:Boolean; inline;
+    function DisplayBreak:Boolean; inline;
+    function EquationMark:Boolean; inline;
+    function HasDefinitionFields:Boolean; inline;
   end;
   TDelimitedArgument=class(TMathNode)
     Opening,Closing:string;
@@ -76,6 +87,7 @@ type
     Previous:QWord;
   public
     constructor Create(Root:TMathNode);
+    class function ForRead(Root:TMathNode):TMathSourceIndex; static;
     destructor Destroy; override;
   end;
   { A non-owning lookup for a parsed tree. Sparse external IDs fall back to
@@ -97,7 +109,10 @@ function ParameterNode(const Source:string; var Position:Integer; Limit:Integer;
 function RegisterOutputNode(const Source:string; var Position:Integer; Limit:Integer;
   Registry:TMacroRegistry; Kind:TMathKind):TMathNode;
 const MathTextKinds=[mkText,mkRaw,mkCommand,mkProse,mkTextCommand];
+function ReferenceNode(const Source,Command:string; Start:Integer; var P:Integer; Limit:Integer;
+  FieldKind:TMathKind):TMathNode;
 function SourceCommand(const Code:string; Editing:Boolean=False):TMathNode;
+function CommentNode(const Source:string; var Position:Integer; Limit:Integer):TMathNode;
 procedure StartPreviewCommand(Node:TMathNode; Info:TMacroInfo; const Source:string; var P:Integer; Limit:Integer);
 procedure ReadPreviewSeparator(Node:TMathNode; Info:TMacroInfo; Index:Integer; const Source:string; var P:Integer; Limit:Integer);
 function ArgumentContent(Arg:TMathNode):string;
@@ -109,8 +124,11 @@ function MathEnvironmentName(Node:TMathNode):string;
 function MathPreviewNode(Node:TMathNode):TMathNode;
 function IsFigureNode(Node:TMathNode):Boolean;
 function IsBoxNode(Node:TMathNode):Boolean;
+function MathTextActive:Boolean; inline;
+function OuterMathMode(Display:Boolean; const Environment:string):Boolean;
 function ParseMath(const Source: string; out Root: TMathNode; out Error: string;
-  Macros: TMacroRegistry = nil; Tolerant:Boolean=False; TextParser:TMathTextParser=nil; AncestorScopes:TList=nil): Boolean;
+  Macros:TMacroRegistry=nil; Tolerant:Boolean=False; TextParser:TMathTextParser=nil;
+  AncestorScopes:TList=nil; OuterDisplay:Boolean=False):Boolean;
 procedure PrepareCommutativeDiagrams(Node:TMathNode; Macros:TMacroRegistry; TextParser:TMathTextParser=nil);
 function FindMath(const Source:string; StartAt:Integer=1; FirstOnly:Boolean=False):TMathSpans;
 function SymbolDisplay(const Command: string): string;
@@ -140,12 +158,16 @@ implementation
 uses StrUtils, TeXFontData, TeXTables, CommandDefinition, TeXPackagePreview, MathCommands, CommutativeDiagrams, TeXBibliography, MathSpacing, BeamerModel, TeXDimensions;
 threadvar ActiveSourceStamp,NextSourceStamp:QWord;
           TextParserDepth:Integer;
+function MathTextActive:Boolean;
+begin Result:=TextParserDepth<>0; end;
+function OuterMathMode(Display:Boolean; const Environment:string):Boolean;
+begin Result:=Display and not (EquationKind(Environment) in GridEquations); end;
 function InlineLiteralGroup(Node:TMathNode):Boolean;
 var P:Integer;
 begin
   P:=1;
-  Result:=(Node.Kind=mkGroup) and (Length(Node.Prefix)>1) and
-    (Node.Prefix[2] in ['v','V','l','m']) and IsInlineLiteral(ReadBodyCommand(Node.Prefix,P));
+  Result:=(Node.Kind=mkGroup) and ((Node.Text='\verb') or ((Length(Node.Prefix)>1) and
+    (Node.Prefix[2] in ['v','V','l','m']) and IsInlineLiteral(ReadBodyCommand(Node.Prefix,P))));
 end;
 function InlineLiteralNode(const Source,Command:string; Start:Integer; var P:Integer; Limit:Integer):TMathNode;
 var First,After:Integer;
@@ -155,6 +177,42 @@ begin
   Result.Prefix:=Copy(Source,Start,First-Start);
   Result.Add(TMathNode.Create(mkProse,Copy(Source,First,After-First)));
   Result.Suffix:=Copy(Source,After,P-After);
+end;
+function CommentNode(const Source:string; var Position:Integer; Limit:Integer):TMathNode;
+var First:Integer;
+begin
+  First:=Position; Position:=TeXLineEnd(Source,Position,Limit);
+  if Position<=Limit then begin
+    if (Position<Limit) and (Source[Position]=#13) and (Source[Position+1]=#10) then Inc(Position);
+    Inc(Position);
+  end;
+  Result:=TMathNode.Create(mkComment);
+  Result.Add(TMathNode.Create(mkProse,Copy(Source,First,Position-First)));
+end;
+function ReferenceNode(const Source,Command:string; Start:Integer; var P:Integer; Limit:Integer;
+  FieldKind:TMathKind):TMathNode;
+var Q,Open:Integer; Value:string; Field:TMathNode; Closed:Boolean;
+begin
+  Result:=nil; Q:=P;
+  if Command='label' then begin
+    ReadTeXGroup(Source,Q,'[',']'); SkipTeXSpace(Source,Q); Open:=Q;
+    if (Q>Limit) or (Source[Q]<>'{') then Exit;
+    Value:=ReadTeXGroup(Source,Q,'{','}',False,@Closed);
+    if Q-1>Limit then Exit;
+    Result:=TMathNode.Create(mkCommand,Copy(Source,Start,P-Start));
+    Field:=Result.Add(TMathNode.Create(mkGroup));
+    Field.Prefix:=Copy(Source,P,Open-P+1);
+    Field.Add(TMathNode.Create(FieldKind,Value));
+    if Closed then Field.Suffix:='}';
+  end else if IsLabelReference(Command) then begin
+    if (Q<=Limit) and (Source[Q]='*') then Inc(Q);
+    SkipTeXSpace(Source,Q);
+    if (Q>Limit) or (Source[Q]<>'{') then Exit;
+    Q:=P; ReadReferenceKeys(Source,Command,Q);
+    if Q-1>Limit then Exit;
+    Result:=TMathNode.Create(mkTextCommand,Copy(Source,Start,Q-Start));
+  end else Exit;
+  P:=Q;
 end;
 function SourceCommand(const Code:string; Editing:Boolean):TMathNode;
 begin
@@ -295,6 +353,7 @@ begin
     P:=1; Name:=ReadTeXCommand(Code,P); if Name='begin' then Name:=ReadTeXGroup(Code,P,'{','}');
   end;
   Result:=(Name='mbox') or (Name='fbox') or (Name='makebox') or (Name='framebox') or
+    IsGraphicBox(Name) or (Name='adjustbox') or
     (Name='parbox') or (Name='raisebox') or (Name='boxed') or (Name='colorbox') or
     (Name='fcolorbox') or (Name='hbox') or (Name='vbox') or (Name='vtop') or
     (Name='minipage') or (Name='tcolorbox');
@@ -362,7 +421,7 @@ var Command,Current,Argument:TMathNode; I,First,Last,Leading,Start,Q:Integer; Op
   var J,A:Integer;
   begin
     Result:=nil;
-    if (CommandStart>=0) and (Node.Kind in [mkCommand,mkEnvironment]) and (MathSourceOffset(Node)-Length(Node.Prefix)=CommandStart) then begin
+    if (CommandStart>=0) and (Node.Kind in [mkCommand,mkEnvironment]) and (Node.SourceStart=CommandStart) then begin
       for J:=0 to Node.Children.Count-1 do begin
         Result:=TMathNode(Node.Children[J]);
         if SuppliedDefault(Result) and (ArgumentContent(Result)=Result.Text) then Exit;
@@ -398,7 +457,7 @@ begin
     if Copy(Source,Q,Length(Opening))=Opening then Continue;
     Prefix:=Copy(Argument.Prefix,1,Leading);
     if (Last<Length(Source)) and (Source[Last+1] in ['A'..'Z','a'..'z','@']) and
-       EndsTeXControlWord(Copy(Source,1,First)) then begin Prefix:=Prefix+' '; Inc(First); end;
+       EndsTeXControlWord(Source,First) then begin Prefix:=Prefix+' '; Inc(First); end;
     if (Argument=Current) and (Caret>=Start) and (Caret<=Start+Length(Argument.Text)) then ResumeCaret:=Caret-Start;
     Adjust(Caret); if Anchor<>nil then Adjust(Anchor^); if Focus<>nil then Adjust(Focus^);
     Argument.Prefix:=Prefix; Argument.Suffix:='';
@@ -508,6 +567,12 @@ begin
   N.Parent:=Self; Children.FItems[Index]:=N;
   if not Children.FBorrowed then Previous.Free;
 end;
+function TMathNode.SourceStart:Integer;
+begin Result:=MathSourceOffset(Self)-Length(Prefix); end;
+function TMathNode.BodyLength:Integer;
+begin Result:=MathSourceLength(Self)-Length(Prefix)-Length(Suffix); end;
+function TMathNode.BodySource(const Source:string):string;
+begin Result:=Copy(Source,MathSourceOffset(Self)+1,BodyLength); end;
 function TMathNode.TeX:string;
 var I:Integer;
 begin
@@ -515,6 +580,39 @@ begin
   if Kind in MathTextKinds then Result:=Result+Text;
   for I:=0 to Children.Count-1 do Result:=Result+TMathNode(Children[I]).TeX;
   Result:=Result+Suffix;
+end;
+function TMathNode.MatchesSource(const Source:string; First,After:Integer):Boolean;
+  function Consume(const Value:string):Boolean;
+  begin
+    if Value='' then Exit(True);
+    Result:=(Length(Value)<=After-First) and CompareMem(@Source[First+1],Pointer(Value),Length(Value));
+    Inc(First,Length(Value));
+  end;
+  function Match(Node:TMathNode):Boolean;
+  var I:Integer;
+  begin
+    if not Consume(Node.Prefix) or ((Node.Kind in MathTextKinds) and not Consume(Node.Text)) then Exit(False);
+    for I:=0 to Node.Children.Count-1 do if not Match(TMathNode(Node.Children[I])) then Exit(False);
+    Result:=Consume(Node.Suffix);
+  end;
+begin
+  if After=-1 then After:=Length(Source);
+  Result:=(First>=0) and (First<=After) and (After<=Length(Source)) and Match(Self) and (First=After);
+end;
+function TMathNode.RowBreak:Boolean;
+begin Result:=(Kind=mkRaw) and (Length(Text)>=2) and (Text[1]='\') and (Text[2]='\'); end;
+function TMathNode.GridSeparator:Boolean;
+begin Result:=(Kind=mkRaw) and ((Text='&') or RowBreak); end;
+function TMathNode.Intertext:Boolean;
+begin Result:=(Kind=mkCommand) and ((Text='\intertext') or (Text='\shortintertext')); end;
+function TMathNode.DisplayBreak:Boolean;
+begin Result:=(Kind=mkRaw) and (Copy(Text,1,Length('\displaybreak'))='\displaybreak'); end;
+function TMathNode.HasDefinitionFields:Boolean;
+begin Result:=(Kind=mkDefinition) and (Children.Count=2); end;
+function TMathNode.EquationMark:Boolean;
+begin
+  Result:=((Kind=mkCommand) and ((Text='\tag') or (Text='\tag*') or (Text='\label'))) or
+    ((Kind=mkRaw) and ((Text='\notag') or (Text='\nonumber') or DisplayBreak));
 end;
 function MathEnvironmentName(Node:TMathNode):string;
 var P:Integer; Source:string;
@@ -645,7 +743,7 @@ var SourceIndex:TMathSourceIndex;
   function Find(Node:TMathNode):Integer;
   var I,J,First,Last,Start,Finish:Integer; N:TMathNode; Boundary:Boolean;
   begin
-    Result:=Offset; Start:=MathSourceOffset(Node)-Length(Node.Prefix);
+    Result:=Offset; Start:=Node.SourceStart;
     if (Offset<Start) or (Offset>Start+MathSourceLength(Node)) then Exit;
     I:=0;
     while I<Node.Children.Count do begin
@@ -658,7 +756,7 @@ var SourceIndex:TMathSourceIndex;
         end;
         for J:=First to Last do begin
           N:=TMathNode(Node.Children[J]); if not Script(N) then Continue;
-          Start:=MathSourceOffset(N)-Length(N.Prefix); Finish:=Start+MathSourceLength(N);
+          Start:=N.SourceStart; Finish:=Start+MathSourceLength(N);
           if (Offset=Start) and ((J>First) or IncludeBase) then Boundary:=True;
         end;
         if Boundary then Exit(Finish); I:=Last;
@@ -682,7 +780,7 @@ constructor TMathSourceIndex.Create(Root:TMathNode);
       Child:=TMathNode(Node.Children[I]); ChildOffset:=Offset+Result;
       { Layout groups borrow fields from their original source tree. Keep
         those fields' source positions when indexing the temporary group. }
-      if Child.Parent<>Node then ChildOffset:=MathSourceOffset(Child)-Length(Child.Prefix);
+      if Child.Parent<>Node then ChildOffset:=Child.SourceStart;
       Inc(Result,Index(Child,ChildOffset));
     end;
     Inc(Result,Length(Node.Suffix)); Node.SourceLength:=Result; Node.SourceStamp:=ActiveSourceStamp;
@@ -690,8 +788,13 @@ constructor TMathSourceIndex.Create(Root:TMathNode);
 var Offset:Integer;
 begin
   inherited Create; Previous:=ActiveSourceStamp;
-  Offset:=MathSourceOffset(Root)-Length(Root.Prefix);
+  Offset:=Root.SourceStart;
   Inc(NextSourceStamp); ActiveSourceStamp:=NextSourceStamp; Index(Root,Offset);
+end;
+class function TMathSourceIndex.ForRead(Root:TMathNode):TMathSourceIndex;
+begin
+  if (ActiveSourceStamp<>0) and (Root.SourceStamp=ActiveSourceStamp) then Exit(nil);
+  Result:=TMathSourceIndex.Create(Root);
 end;
 destructor TMathSourceIndex.Destroy;
 begin ActiveSourceStamp:=Previous; inherited Destroy; end;
@@ -708,8 +811,9 @@ begin
         if Trim(Child.Text)='' then Child.Slot:=msCaret else Empty:=False;
         Continue;
       end;
-      if (Child.Kind<>mkRaw) or ((Child.Text<>'&') and (Copy(Child.Text,1,2)<>'\\')) then begin
-        Empty:=False; Continue;
+      if not Child.GridSeparator then begin
+        if not Child.EquationMark then Empty:=False;
+        Continue;
       end;
     end;
     if Empty then begin
@@ -752,7 +856,10 @@ begin
   end;
 end;
 function MathArgumentCount(const Command:string):Integer;
+var Flags:TReferenceFlags;
 begin
+  if (Command='intertext') or (Command='shortintertext') or
+     (Command='shoveleft') or (Command='shoveright') then Exit(1);
   if Command='genfrac' then Exit(6);
   if (Command='hspace') or (Command='hspace*') or (Command='mspace') then Exit(1);
   if SpaceKind(Command)<>skNone then Exit(0);
@@ -760,8 +867,8 @@ begin
   if Command='substack' then Exit(1);
   if Command='bmod' then Exit(0);
   if (Command='mod') or (Command='pmod') or (Command='pod') then Exit(1);
-  if (Command='crefrange') or (Command='Crefrange') then Exit(2);
-  if IsLabelReference(Command) then Exit(1);
+  Flags:=ReferenceFlags(Command);
+  if Flags<>[] then Exit(1+Ord(rfRange in Flags));
   Result:=-1;
   if IsExtensibleMathArrow(Command) or (Command='reallywidehat') then Exit(1);
   if (Command='xrightarrow') or (Command='xleftarrow') or
@@ -792,14 +899,6 @@ begin
   Result:=(Node.Kind=mkFormula) and ((Node.Prefix='') or (Node.Prefix='$') or
     (Node.Prefix='\(') or (Copy(Node.Prefix,1,11)='\ensuremath') or
     (MathEnvironmentName(Node)='math'));
-end;
-function IsFormulaEnvironment(const Name:string):Boolean;
-begin
-  case Name of
-    'math','displaymath','equation','equation*','align','align*','alignat','alignat*',
-    'gather','gather*','multline','multline*','flalign','flalign*','eqnarray','eqnarray*':Result:=True;
-    else Result:=False;
-  end;
 end;
 function FixedRight(const Command:string):string;
 begin
@@ -859,8 +958,9 @@ end;
 type
   TMathParser = class
     Source:string;
-    P,Depth:Integer;
-    Tolerant,Closed:Boolean;
+    Unclosed:TUnclosedTests;
+    P,Depth,DisplayDepth:Integer;
+    Tolerant,Closed,RestrictedText:Boolean;
     Macros:TMacroRegistry;
     TextParser:TMathTextParser;
     Scopes:TList;
@@ -909,7 +1009,7 @@ begin
   while P<=Length(Source) do case Source[P] of
     '&','}':Break;
     '{':ReadTeXGroup(Source,P,'{','}');
-    '%':while (P<=Length(Source)) and not (Source[P] in [#10,#13]) do Inc(P);
+    '%':P:=TeXLineEnd(Source,P);
     '\':begin
       Q:=P; Cmd:=ReadTeXCommand(Source,Q);
       if (Cmd='\') or (Cmd='end') then Break;
@@ -946,8 +1046,9 @@ begin
   end;
 end;
 function TMathParser.SliceRow(First,After:Integer; Scoped:Boolean):TMathNode;
-var OuterSource:string; WasClosed:Boolean; Previous:Integer;
+var OuterSource:string; WasClosed:Boolean; Previous:Integer; OuterTests:TUnclosedTests;
 begin
+  OuterTests:=Unclosed; Unclosed:=nil;
   OuterSource:=Source; WasClosed:=Closed; Previous:=P;
   Source:=Copy(OuterSource,First,After-First); P:=1;
   try
@@ -958,7 +1059,7 @@ begin
       Result:=TMathNode.Create(mkText,Source);
     end; end;
   finally
-    Source:=OuterSource; Closed:=WasClosed; P:=Previous;
+    Source:=OuterSource; Closed:=WasClosed; P:=Previous; Unclosed:=OuterTests;
   end;
 end;
 function TMathParser.NestedAtom:TMathNode;
@@ -1019,7 +1120,7 @@ end;
 function TMathParser.Atom(PairDelimiters:Boolean):TMathNode;
 var A,Q,Count,I,Slot,NativeCount,First,After:Integer; Cmd,Env,Header,Family,Engine,Overlay,Role:string; Info:TMacroInfo; N:TMathNode; Known,NativeArrow,Literal,Complete:Boolean;
     Param:TDocumentParameter; Span:TArgumentRange; Seen:TTeXArgumentSet;
-    Space:THorizontalSpace;
+    Space:THorizontalSpace; Mode:TTeXConditionalMode; InText:Boolean;
 begin
   if P>Length(Source) then Exit(TMathNode.Create(mkText));
   if Source[P]='{' then Exit(Group('{','}'));
@@ -1027,8 +1128,13 @@ begin
   begin
     A:=P; Q:=P;
     Engine:='pdflatex'; if Macros<>nil then Engine:=Macros.Engine;
-    if ReadEngineConditional(Source,Engine,Q,First,After,Macros,cmMath) then begin
-      Result:=SliceRow(First,After); P:=Q;
+    if RestrictedText then Mode:=cmRestrictedText
+    else if Depth=DisplayDepth then Mode:=cmDisplayMath else Mode:=cmMath;
+    if ReadEngineConditional(Source,Engine,Q,First,After,Macros,Mode,@Unclosed) then begin
+      { A selected branch is part of the current list, unlike a math group. }
+      if Mode=cmDisplayMath then Inc(DisplayDepth);
+      try Result:=SliceRow(First,After); finally if Mode=cmDisplayMath then Dec(DisplayDepth); end;
+      P:=Q;
       Result.Prefix:=Copy(Source,A,First-A); Result.Suffix:=Copy(Source,After,Q-After);
       Exit;
     end;
@@ -1089,7 +1195,7 @@ begin
         if not Tolerant then raise Exception.Create('An environment needs a name.');
         Exit(SourceCommand(Copy(Source,A,P-A)));
       end;
-      if (MathGridKind(Env)=mgNone) and not IsFormulaEnvironment(Env) then begin
+      if (MathGridKind(Env)=mgNone) and (EquationKind(Env)=ekNone) then begin
         P:=EnvironmentEnd(Source,A,Env);
         if P<=Length(Source) then begin ReadTeXCommand(Source,P); ReadTeXGroup(Source,P,'{','}'); end;
         Exit(SourceCommand(Copy(Source,A,P-A)));
@@ -1099,7 +1205,7 @@ begin
         SkipTeXSpace(Source,P);
         if (P<=Length(Source)) and (Source[P]='[') then ReadTeXGroup(Source,P,'[',']');
       end;
-      if (MathGridKind(Env) in [mgArray,mgSubarray]) or (Env='alignedat') or (Env='alignat') or (Env='alignat*') then
+      if (MathGridKind(Env) in [mgArray,mgSubarray]) or HasAlignmentCount(Env) then
         ReadTeXGroup(Source,P,'{','}');
       Header:=Copy(Source,A,P-A);
       Result:=TMathNode.Create(mkEnvironment,Env); Result.Prefix:=Header; Result.Suffix:='\end{'+Env+'}';
@@ -1138,6 +1244,8 @@ begin
       except Result.Free; raise; end;
       Exit;
     end;
+    Result:=ReferenceNode(Source,Cmd,A,P,Length(Source),mkText);
+    if Result<>nil then Exit;
     Result:=TMathNode.Create(mkCommand,Copy(Source,A,P-A));
     try
       { A delimiter modifier and its following token are indivisible. }
@@ -1149,9 +1257,9 @@ begin
         Delimiter; Result.Text:=Copy(Source,A,P-A); Result.Kind:=mkRaw; Exit;
       end;
       { Structural controls must stay outside instrumented math boxes. }
-      if Cmd='\' then
+      if (Cmd='\') or (Cmd='displaybreak') then
       begin
-        Q:=P; if (Q<=Length(Source)) and (Source[Q]='*') then Inc(Q);
+        Q:=P; if (Cmd='\') and (Q<=Length(Source)) and (Source[Q]='*') then Inc(Q);
         SkipTeXSpace(Source,Q);
         if (Q<=Length(Source)) and (Source[Q]='[') then ReadTeXGroup(Source,Q,'[',']');
         Result.Text:=Result.Text+Copy(Source,P,Q-P); P:=Q; Result.Kind:=mkRaw; Exit;
@@ -1166,16 +1274,16 @@ begin
          ((Cmd='operatorname') or (Cmd='tag')) then begin Result.Text:=Result.Text+'*'; Inc(P); end;
       Count:=-1; Info:=nil;
       if (Length(Cmd)=1) and not (Cmd[1] in ['a'..'z','A'..'Z']) then Count:=0;
-      if (Cmd='hspace') and (Copy(Source,P,1)='*') then begin Cmd:=Cmd+'*'; Result.Text:=Result.Text+'*'; Inc(P); end;
+      if ((Cmd='hspace') or IsResizeBox(Cmd)) and (Copy(Source,P,1)='*') then begin Cmd:=Cmd+'*'; Result.Text:=Result.Text+'*'; Inc(P); end;
       if Macros<>nil then Info:=Macros.Find(Cmd);
       if ((Cmd='cfrac') or (Cmd='genfrac')) and (Info<>nil) and (Info.PackageSource<>'') then Info:=nil;
       NativeArrow:=IsExtensibleMathArrow(Cmd) and ((Info=nil) or (Info.PackageSource<>'') or (Info.Body=''));
-      StartPreviewCommand(Result,Info,Source,P,Length(Source));
+      Result.ListMode:=Mode; StartPreviewCommand(Result,Info,Source,P,Length(Source));
       if Info<>nil then Count:=Info.ArgCount;
       NativeCount:=MathArgumentCount(Cmd);
       if (NativeCount>=0) and ((Info=nil) or (Info.PackageSource<>'') or (Info.Body='')) then Count:=NativeCount;
       Known:=(NativeCount>=0) or ((Length(Cmd)=1) and not (Cmd[1] in ['a'..'z','A'..'Z'])) or
-        (Cmd='TeX') or (Cmd='LaTeX') or TeXSymbol('\'+Cmd,Family,Slot);
+        IsKernelLogo(Cmd) or TeXSymbol('\'+Cmd,Family,Slot);
       if Known and (Count<0) then Count:=0;
       if Info<>nil then Known:=Known or Info.Expandable or (Info.GlyphFont<>'') or (Info.GlyphPlan<>'');
       if (Info<>nil) and Info.Undefined and (Info.PackageSource='') then begin Known:=False; Count:=0; end;
@@ -1200,9 +1308,7 @@ begin
             except N.Free; raise; end;
           end else if Copy(Source,Q,1)='{' then begin
             P:=Q; N:=ArgumentGroup(PackageLiteralArgument(Info.PreviewAdapter,Info.PreviewName,I),
-              ((Info.PreviewAdapter='box') or (Info.PreviewAdapter='overlap') or (Info.PreviewAdapter='diagbox') or
-               (Info.PreviewAdapter='adjustbox') or (Info.PreviewAdapter='colorbox')) and
-              PackageVisibleArgument(Info.PreviewAdapter,Info.PreviewName,I));
+              PackageTextBox(Info.PreviewAdapter) and PackageVisibleArgument(Info.PreviewAdapter,Info.PreviewName,I));
             N.Prefix:=Header+N.Prefix;
           end
           else if (Q<=Length(Source)) and not (Source[Q] in ['}','&','^','_']) then begin
@@ -1242,7 +1348,10 @@ begin
         Q:=P; SkipTeXSpace(Source,Q); Header:=Copy(Source,P,Q-P);
         if (Q<=Length(Source)) and (Source[Q]='{') then
         begin
-          P:=Q; N:=ArgumentGroup((Cmd='genfrac') and (I<4),False);
+          P:=Q; InText:=RestrictedText;
+          RestrictedText:=InText or (Cmd='text') or ((Cmd<>'underline') and IsTextFormat(Cmd));
+          try N:=ArgumentGroup((Cmd='genfrac') and (I<4),(Cmd='intertext') or (Cmd='shortintertext'));
+          finally RestrictedText:=InText; end;
           N.Prefix:=Header+N.Prefix; Result.Add(N); Inc(I);
         end
         else if (Count<0) and (Q<=Length(Source)) and (Source[Q]='[') then
@@ -1284,12 +1393,7 @@ begin
   if Source[P]='}' then
     if Tolerant then begin Inc(P); Exit(TMathNode.Create(mkText,'}')); end
     else raise Exception.Create('Unmatched closing brace.');
-  if Source[P]='%' then
-  begin
-    A:=P; while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P);
-    if P<=Length(Source) then Inc(P);
-    Result:=TMathNode.Create(mkComment); Result.Add(TMathNode.Create(mkProse,Copy(Source,A,P-A))); Exit;
-  end;
+  if Source[P]='%' then Exit(CommentNode(Source,P,Length(Source)));
   if Source[P]='&' then begin Inc(P); Exit(TMathNode.Create(mkRaw,'&')); end;
   A:=P; Inc(P);
   while (P<=Length(Source)) and ((Ord(Source[P]) and $C0)=$80) do Inc(P);
@@ -1313,7 +1417,7 @@ begin
           Closed:=True; Inc(P,Length(Stop)); FinishCell; Exit;
         end;
         N:=Atom();
-        if (N.Kind=mkRaw) and ((N.Text='&') or (Copy(N.Text,1,2)='\\')) then begin
+        if N.GridSeparator then begin
           FinishCell; List:=Result; List.Add(N); First:=List.Children.Count;
           if TextCases and (N.Text='&') then List.Add(CaseText);
           Continue;
@@ -1388,12 +1492,14 @@ end;
 procedure NumberNodes(N:TMathNode; var ID:Integer);
 var I:Integer;
 begin N.ID:=ID; Inc(ID); for I:=0 to N.Children.Count-1 do NumberNodes(TMathNode(N.Children[I]),ID); end;
-function ParseMath(const Source:string; out Root:TMathNode; out Error:string; Macros:TMacroRegistry; Tolerant:Boolean; TextParser:TMathTextParser; AncestorScopes:TList):Boolean;
+function ParseMath(const Source:string; out Root:TMathNode; out Error:string; Macros:TMacroRegistry; Tolerant:Boolean;
+  TextParser:TMathTextParser; AncestorScopes:TList; OuterDisplay:Boolean):Boolean;
 var P:TMathParser; ID:Integer; Local:TMacroRegistry;
 begin
   Root:=nil; Error:=''; Result:=False; P:=TMathParser.Create;
   try
     Local:=nil; P.Source:=Source; P.P:=1; P.Macros:=Macros; P.Tolerant:=Tolerant; P.TextParser:=TextParser;
+    P.DisplayDepth:=Ord(OuterDisplay);
     if ContainsTeXDefinitions(Source,Macros) then begin
       if Macros<>nil then Local:=Macros.Clone else begin Local:=TMacroRegistry.Create; Local.Load('',GetCurrentDir); end;
       P.Macros:=Local; P.Scopes:=TList.Create;
@@ -1439,7 +1545,7 @@ var Index:TMathSourceIndex;
   procedure Visit(Node:TMathNode);
   var R:TSourceRange; A,B,I,P,Q:Integer; Text:string; Kind:TMathKind; Child:TMathNode;
   begin
-    A:=MathSourceOffset(Node)-Length(Node.Prefix); B:=A+MathSourceLength(Node);
+    A:=Node.SourceStart; B:=A+MathSourceLength(Node);
     for R in Ranges do if (R.Start<=A) and (R.Finish>=B) then begin Hide(Node); Exit; end;
     if (Node.Kind in [mkProse,mkText]) and (Node.Children.Count=0) then begin
       Inc(A,Length(Node.Prefix)); Text:=Node.Text; Kind:=Node.Kind; P:=0;
@@ -1483,12 +1589,15 @@ begin
   Result:=Result+Node.Suffix;
 end;
 function InstrumentMath(Root:TMathNode):string;
-var I:Integer; Cmd:string; Transparent,Hidden:Boolean;
+var I:Integer; Cmd:string; Transparent:Boolean;
 begin
   if Root.NativePackage or InlineLiteralGroup(Root) then Exit(Root.TeX);
   if Root.Kind in [mkDefinition,mkUnknownCommand,mkComment,mkDiagram] then Exit(Root.TeX);
   if IsEmptyMathArgument(Root) then Exit(Root.TeX);
   Cmd:=Root.Text;
+  { AMS row commands must reach the alignment directly. A measuring
+    math box around intertext would put its noalign in math mode. }
+  if Root.EquationMark or Root.Intertext or (Cmd='\shoveleft') or (Cmd='\shoveright') then Exit(Root.TeX);
   if (Root.Kind in [mkCommand,mkTextCommand]) and (SourceSpaceKind(Cmd)<>skNone) then Exit(Root.TeX);
   if Root.TextMode or ((Root.Kind=mkCommand) and (Cmd='\text')) then Exit(InstrumentText(Root));
   { Preserve native operator noads, italic correction and limit placement. }
@@ -1500,10 +1609,8 @@ begin
     (Cmd='\bmod') or (Cmd='\mod') or (Cmd='\pmod') or (Cmd='\pod') or
     (Cmd='\underbrace') or (Cmd='\overbrace') or
     (Cmd='\overset') or (Cmd='\underset') or (Cmd='\stackrel');
-  Hidden:=(Cmd='\label') or (Cmd='\tag') or (Cmd='\tag*');
-  if Hidden then Exit(Root.TeX);
   if (Root.Kind=mkTextCommand) or ((Root.Kind=mkText) and (Trim(Root.Text)<>'')) or
-     ((Root.Kind=mkCommand) and not Transparent and not Hidden) then
+     ((Root.Kind=mkCommand) and not Transparent) then
   begin
     Result:='\PasTeXField{'+IntToStr(Root.ID)+'}{'+Root.TeX+'}';
     if (Cmd='\sin') or (Cmd='\cos') or (Cmd='\tan') or (Cmd='\log') or (Cmd='\ln') or (Cmd='\exp') then
@@ -1540,7 +1647,7 @@ begin
   while (I<=Length(Source)) and not (FirstOnly and (N>0)) do begin
     case Source[I] of
       '%':begin
-        while (I<=Length(Source)) and (Source[I]<>#10) do Inc(I);
+        I:=TeXLineEnd(Source,I);
         Continue;
       end;
       '$':begin
@@ -1550,13 +1657,9 @@ begin
       end;
       '\':begin
         J:=I;
-        if ReadTeXDefinition(Source,J) or SkipTeXLiteral(Source,J) then begin I:=J; Continue; end;
-        Command:=ReadTeXCommand(Source,J); Env:='';
+        if not ReadVisibleCommand(Source,J,Command) or SkipURLTarget(Source,Command,J) then begin I:=J; Continue; end;
+        Env:='';
         case Command of
-          'url','nolinkurl','href':begin
-            if Command='href' then ReadTeXGroup(Source,J,'[',']');
-            ReadTeXGroup(Source,J,'{','}',True); I:=J; Continue;
-          end;
           'ensuremath':begin
             { latex.ltx enters inline math only in text mode. }
             A:=J; SkipTeXSpace(Source,A);
@@ -1577,7 +1680,7 @@ begin
           end;
           'begin':begin
             A:=J; Env:=ReadTeXGroup(Source,A,'{','}');
-            if not IsFormulaEnvironment(Env) then begin I:=J; Continue; end;
+            if EquationKind(Env)=ekNone then begin I:=J; Continue; end;
             CloseToken:='\end{'+Env+'}'; Display:=Env<>'math';
           end;
           else begin I:=J; Continue; end;
@@ -1593,7 +1696,7 @@ begin
         if Fallback=0 then Fallback:=B;
       end;
       if Source[B] = '%' then
-        while (B <= Length(Source)) and (Source[B] <> #10) do Inc(B)
+        B:=TeXLineEnd(Source,B)
       else if Source[B] = '\' then begin
         J:=B; if SkipTeXLiteral(Source,J) then begin B:=J; Continue; end;
         if (B<Length(Source)) and (Source[B+1] in ['b','e']) then begin

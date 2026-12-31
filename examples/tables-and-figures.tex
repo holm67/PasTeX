@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: GPL-3.0-or-later
 \documentclass{article}
-\usepackage{amsmath,amssymb,array,diagbox,graphicx,booktabs,hyperref,multirow,adjustbox,tabularx,makecell,pdflscape}
+\usepackage{amsmath,amssymb,array,diagbox,graphicx,booktabs,caption,hyperref,multirow,adjustbox,tabularx,makecell,pdflscape}
 \usepackage[table]{xcolor}
 \begin{document}
 \listoftables
@@ -38,7 +38,13 @@ directly in the instant preview; the caption dialog moves or removes them.
 \end{figure}
 
 Figure~\ref{fig:icon} has its caption below the image. Insert accepts PNG,
-JPEG and PDF images. Image settings change the file, width and height.
+JPEG and PDF images. Use Image settings to rotate the image, choose a
+PDF page or lock the aspect ratio.
+
+An image can also appear in a line of text. Compare
+\includegraphics[height=1.5em]{../icons/pastex.png} with
+\includegraphics[height=1.5em,origin=c,angle=90]{../icons/pastex.png}.
+Both images share the same file.
 
 \begin{tabular}{lp{4cm}}
 Text & A paragraph cell can contain a longer sentence that wraps onto
@@ -118,13 +124,26 @@ Colored & \cellcolor{green!15}An emphasized cell & Another flexible column. \\
 \newsavebox{\samplebox}
 \sbox{\samplebox}{\textsf{Reusable text} with $x^2$}
 \typeout{PasTeX saved-box example}
-Reuse the box: \usebox{\samplebox} and \usebox{\samplebox}.
+Each copy retains the dimensions of the saved box.
+\begin{center}
+\usebox{\samplebox}\qquad\usebox{\samplebox}
+\end{center}
 
 \begin{landscape}
 \section{Landscape content}
-The compiled page is rotated by pdflscape. Continuous editing keeps its
-contents upright. Open the compiled PDF to check page rotation.
+The \texttt{landscape} environment starts a new sheet and gives the table
+the full height of a portrait page as its line width.
 
-\begin{tabular}{lll}\toprule First&Second&Third\\\midrule A&B&C\\\bottomrule\end{tabular}
+\begin{center}
+\begin{tabular}{lrr}
+\toprule Site & Spring & Autumn \\
+\midrule North & 12 & 16 \\ South & 10 & 14 \\
+\bottomrule
+\end{tabular}
+\captionof{table}[Seasonal readings]{Seasonal readings by site}
+\label{tab:seasons}
+\end{center}
+Table~\ref{tab:seasons} stays with its paragraph. The list of tables uses
+the short title in square brackets.
 \end{landscape}
 \end{document}

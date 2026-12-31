@@ -6,7 +6,7 @@ var N:TMathNode;
 begin
   Result:=FFormulaSourceMode; if not Result or not FParagraph then Exit;
   N:=CurrentNode; while (N<>nil) and not IsSourcePreviewNode(N) do N:=N.Parent;
-  Result:=(N<>nil) and (MathSourceOffset(N)-Length(N.Prefix)=FSourcePreviewStart);
+  Result:=(N<>nil) and (N.SourceStart=FSourcePreviewStart);
 end;
 function TMathEditor.TableNode:TMathNode;
 begin Result:=CurrentNode; while (Result<>nil) and (Result.Kind<>mkTable) do Result:=Result.Parent; end;
@@ -60,7 +60,7 @@ procedure TMathEditor.ReplaceEnvironment(const Value:string; const EnvironmentNa
 var N:TMathNode; A,Offset,OldLength:Integer;
 begin
   N:=EnvironmentNode(EnvironmentName); if N=nil then Exit;
-  A:=MathSourceOffset(N)-Length(N.Prefix); OldLength:=Length(N.TeX);
+  A:=N.SourceStart; OldLength:=MathSourceLength(N);
   Offset:=EnsureRange(SourceCaret-A+Length(Value)-OldLength,0,Length(Value));
   Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+OldLength+1,MaxInt),A+Offset);
 end;
@@ -79,9 +79,9 @@ begin
       if (Prefix<>'') and (Trim(Content)<>'') then Content:=Prefix+Content+'}';
       TTableRow(Model.Rows[R]).Cells[C]:=Content;
     end;
-    A:=MathSourceOffset(N)-Length(N.Prefix); Model.Source(FirstOffset,TopRow,LeftCol);
+    A:=N.SourceStart; Model.Source(FirstOffset,TopRow,LeftCol);
     S:=Model.Source(LastOffset,BottomRow,RightCol); LastSize:=Length(Trim(Model.CellContent(BottomRow,RightCol)));
-    Commit(Copy(FSource,1,A)+S+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+LastOffset+LastSize);
+    Commit(Copy(FSource,1,A)+S+Copy(FSource,A+MathSourceLength(N)+1,MaxInt),A+LastOffset+LastSize);
     SetSourceSelection(A+FirstOffset,A+LastOffset+LastSize);
   finally Model.Free; end;
 end;
@@ -114,37 +114,42 @@ begin N:=BoxAtCaret(CurrentNode); Result:=''; if N<>nil then Result:=N.TeX; end;
 procedure TMathEditor.ReplaceBox(const Value:string);
 var N:TMathNode; A,Offset:Integer;
 begin
-  N:=BoxAtCaret(CurrentNode); if N=nil then Exit; A:=MathSourceOffset(N)-Length(N.Prefix);
-  Offset:=EnsureRange(SourceCaret-A+Length(Value)-Length(N.TeX),0,Length(Value));
-  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Offset);
+  N:=BoxAtCaret(CurrentNode); if N=nil then Exit; A:=N.SourceStart;
+  Offset:=EnsureRange(SourceCaret-A+Length(Value)-MathSourceLength(N),0,Length(Value));
+  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+MathSourceLength(N)+1,MaxInt),A+Offset);
 end;
 procedure TMathEditor.EditBoxSource;
 var N:TMathNode; A:Integer;
 begin
-  N:=BoxAtCaret(CurrentNode); if N=nil then Exit; A:=MathSourceOffset(N)-Length(N.Prefix);
-  SetSourceSelection(A,A+Length(N.TeX)); ToggleSelectionSource;
+  N:=BoxAtCaret(CurrentNode); if N=nil then Exit; A:=N.SourceStart;
+  SetSourceSelection(A,A+MathSourceLength(N)); ToggleSelectionSource;
 end;
+function EditableDiagram(Node:TMathNode):Boolean;
+begin Result:=(Node.Kind in [mkDiagram,mkUnknownCommand]) and (DiagramPackage(Node.TeX)<>''); end;
 function DiagramNode(Node:TMathNode):TMathNode;
 var I:Integer;
 begin
   Result:=nil; if Node=nil then Exit;
-  if IsDiagramSource(Node.TeX) then Exit(Node);
+  if EditableDiagram(Node) then Exit(Node);
   for I:=0 to Node.Children.Count-1 do begin Result:=DiagramNode(TMathNode(Node.Children[I])); if Result<>nil then Exit; end;
+end;
+function TMathEditor.CurrentDiagramNode:TMathNode;
+begin
+  Result:=CurrentNode;
+  while (Result<>nil) and not EditableDiagram(Result) do Result:=Result.Parent;
+  if Result=nil then Result:=DiagramNode(FloatNode);
 end;
 function TMathEditor.CurrentDiagramSource:string;
 var N:TMathNode;
 begin
-  N:=CurrentNode; while (N<>nil) and not IsDiagramSource(N.TeX) do N:=N.Parent;
-  if N=nil then N:=DiagramNode(FloatNode);
-  Result:=''; if N<>nil then Result:=N.TeX;
+  N:=CurrentDiagramNode; Result:=''; if N<>nil then Result:=N.TeX;
 end;
 procedure TMathEditor.ReplaceDiagram(const Value:string);
 var N:TMathNode; A:Integer;
 begin
-  N:=CurrentNode; while (N<>nil) and not IsDiagramSource(N.TeX) do N:=N.Parent;
-  if N=nil then N:=DiagramNode(FloatNode); if N=nil then Exit;
-  A:=MathSourceOffset(N)-Length(N.Prefix);
-  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A);
+  N:=CurrentDiagramNode; if N=nil then Exit;
+  A:=N.SourceStart;
+  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+MathSourceLength(N)+1,MaxInt),A);
 end;
 procedure TMathEditor.GetSourceSelection(out Anchor,Focus:Integer);
 var A,B:Integer; N:TMathNode;
@@ -216,7 +221,7 @@ begin
         S:=''; if C-LeftCol<Cells.Count then S:=Cells[C-LeftCol]; TTableRow(Model.Rows[R]).Cells[C]:=S;
       end;
     end;
-    A:=MathSourceOffset(N)-Length(N.Prefix); S:=Model.Source(Offset,TopRow,LeftCol);
+    A:=N.SourceStart; S:=Model.Source(Offset,TopRow,LeftCol);
     CommitTable(N,S,A,Offset);
   finally Cells.Free; Lines.Free; Model.Free; end;
 end;
@@ -236,7 +241,7 @@ begin
   if not Selected then N:=TableNode; if N=nil then Exit;
   Model:=TTeXTable.Create;
   try
-    if not Model.Load(N.TeX) then Exit; A:=MathSourceOffset(N)-Length(N.Prefix);
+    if not Model.Load(N.TeX) then Exit; A:=N.SourceStart;
     if Selected then OwnerRow:=TopRow
     else begin
       Model.CellAt(SourceCaret-A,TopRow,LeftCol); OwnerRow:=TopRow;
@@ -259,7 +264,7 @@ var N,SelectedTable:TMathNode; Model:TTeXTable; A,R,C,TopRow,LeftCol,BottomRow,R
 begin
   FillChar(States,SizeOf(States),0); N:=TableNode; if N=nil then Exit;
   Model:=ReadOnlyTable(N); if Model=nil then Exit;
-  A:=MathSourceOffset(N)-Length(N.Prefix);
+  A:=N.SourceStart;
   Model.CellAt(SourceCaret-A,R,C);
   if TTableRow(Model.Rows[R]).Caption then Exit;
   Selected:=SelectedCells(SelectedTable,TopRow,LeftCol,BottomRow,RightCol);
@@ -295,7 +300,7 @@ var N:TMathNode; Model:TTeXTable; A,R,C,Offset,FirstRow:Integer; Source:string; 
 begin
   Result:=False; N:=TableNode; if N=nil then Exit; Model:=TTeXTable.Create;
   try
-    if not Model.Load(N.TeX) then Exit; A:=MathSourceOffset(N)-Length(N.Prefix);
+    if not Model.Load(N.TeX) then Exit; A:=N.SourceStart;
     Model.CellAt(SourceCaret-A,R,C);
     Model.CellOwner(R,C); Span:=Model.CellSpan(R,C); FirstRow:=R;
     if Span.Rows<0 then Inc(FirstRow,Span.Rows+1);
@@ -310,7 +315,7 @@ begin
   Result:=False; N:=TableNode; if N=nil then Exit; Model:=TTeXTable.Create;
   try
     if not Model.Load(N.TeX) then Exit;
-    A:=MathSourceOffset(N)-Length(N.Prefix); Model.CellAt(SourceCaret-A,Row,Col);
+    A:=N.SourceStart; Model.CellAt(SourceCaret-A,Row,Col);
     if Operation=12 then begin
       if not SelectedCells(Table,TopRow,LeftCol,BottomRow,RightCol) then Exit;
       if not Model.MergeCells(TopRow,LeftCol,BottomRow,RightCol) then Exit;
@@ -326,7 +331,7 @@ end;
 procedure TMathEditor.ReplaceTable(const Value:string; Row,Col:Integer);
 var N:TMathNode; Model:TTeXTable; A,Offset:Integer; S:string;
 begin
-  N:=TableNode; if N=nil then Exit; A:=MathSourceOffset(N)-Length(N.Prefix); Model:=TTeXTable.Create;
+  N:=TableNode; if N=nil then Exit; A:=N.SourceStart; Model:=TTeXTable.Create;
   try
     if (Row<0) or (Col<0) then begin if Model.Load(N.TeX) then Model.CellAt(SourceCaret-A,Row,Col) else begin Row:=0; Col:=0; end; end;
     S:=Value; Offset:=0; if Model.Load(S) then S:=Model.Source(Offset,Row,Col);
@@ -344,7 +349,7 @@ var N,Row,Cell,Field:TMathNode; R,C,I,Stop,A,B,Offset,Relative,Target,Best,BestC
   end;
   procedure CellBounds;
   begin
-    A:=MathSourceOffset(Cell); B:=A+MathSourceLength(Cell)-Length(Cell.Prefix)-Length(Cell.Suffix);
+    A:=MathSourceOffset(Cell); B:=A+Cell.BodyLength;
   end;
   procedure LeaveTable(Direction:Integer);
   var K,Index,OldDocumentIndex,OldActive:Integer; Candidate,OldRoot:TMathNode;
@@ -435,13 +440,13 @@ end;
 procedure TMathEditor.ReplaceFloat(const Value:string);
 var N:TMathNode; A:Integer;
 begin
-  N:=FloatNode; if N=nil then Exit; A:=MathSourceOffset(N)-Length(N.Prefix);
-  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Min(Length(N.Prefix),Length(Value)));
+  N:=FloatNode; if N=nil then Exit; A:=N.SourceStart;
+  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+MathSourceLength(N)+1,MaxInt),A+Min(Length(N.Prefix),Length(Value)));
 end;
 procedure TMathEditor.ReplaceFigure(const Value:string);
 var N:TMathNode; A:Integer;
 begin
   N:=FindFigure(CurrentNode); if N=nil then N:=FindFigure(FloatNode); if N=nil then Exit;
-  A:=MathSourceOffset(N)-Length(N.Prefix);
-  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+Length(N.TeX)+1,MaxInt),A+Length(Value));
+  A:=N.SourceStart;
+  Commit(Copy(FSource,1,A)+Value+Copy(FSource,A+MathSourceLength(N)+1,MaxInt),A+Length(Value));
 end;

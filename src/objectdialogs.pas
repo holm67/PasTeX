@@ -84,15 +84,18 @@ type
   end;
   TFigureDialog=class(TForm)
   private
-    FSource,FImage,FExtraOptions:string;
+    FSource,FImage,FOptions,FWidth,FHeight,FHeightKey:string;
+    FPageLabel:TLabel;
+    FPivot:Integer;
     FImageStart,FImageEnd:Integer;
     FStarred:Boolean;
+    procedure RefreshFields(Sender:TObject);
     procedure Browse(Sender:TObject);
     procedure Accept(Sender:TObject);
   public
-    FileName,ImageWidth,ImageHeight,CaptionText,LabelText:TEdit;
-    CaptionPosition,Placement,WidthUnits,HeightUnits:TComboBox;
-    UseFloat:TCheckBox;
+    FileName,ImageWidth,ImageHeight,Rotation,PageNumber,CaptionText,LabelText:TEdit;
+    CaptionPosition,Placement,WidthUnits,HeightUnits,Pivot:TComboBox;
+    UseFloat,KeepAspect:TCheckBox;
     Directory:string;
     constructor Create(AOwner:TComponent); override;
     procedure Load(const Source:string; const SelectedImage:string=''; InsertImage:Boolean=False);
@@ -127,7 +130,7 @@ type
     function Source:string;
   end;
 implementation
-uses SourceRanges, TeXInputs;
+uses SourceRanges, TeXInputs, CommandHints;
 function LabelAt(D:TForm; const Title:string; X,Y:Integer):TLabel;
 begin Result:=TLabel.Create(D); Result.Parent:=D; Result.SetBounds(X,Y,180,22); Result.Caption:=Title; end;
 function EditAt(D:TForm; X,Y,W:Integer):TEdit;
@@ -192,20 +195,21 @@ begin
   inherited CreateNew(AOwner); Caption:='Insert environment'; Position:=poMainFormCenter;
   BorderStyle:=bsDialog; ClientWidth:=450; ClientHeight:=254;
   LabelAt(Self,'Environment name',16,16);
-  EnvironmentName:=ComboAt(Self,'figure;table;figure*;table*;wrapfigure;wraptable;minipage;longtable;tcolorbox;lstlisting;tikzpicture;circuitikz;axis;tikzcd;xy;quote;quotation;verse;abstract;proof;itemize;enumerate;description',16,42,416);
+  EnvironmentName:=ComboAt(Self,'figure;table;figure*;table*;wrapfigure;wraptable;minipage;multicols;multicols*;longtable;tcolorbox;lstlisting;picture;tikzpicture;circuitikz;axis;tikzcd;xy;quote;quotation;verse;abstract;proof;itemize;enumerate;description',16,42,416);
   EnvironmentName.Style:=csDropDown; EnvironmentName.OnChange:=@Changed;
   LabelAt(Self,'Arguments: [options] or {required}',16,82); Arguments:=EditAt(Self,16,108,416);
-  LabelAt(Self,'Package (if needed)',16,148); PackageName:=ComboAt(Self,';tikz;pgfplots;circuitikz;tikz-cd;xy;amsthm;wrapfig;longtable;tcolorbox;listings',16,174,416);
+  LabelAt(Self,'Package (if needed)',16,148); PackageName:=ComboAt(Self,';tikz;pgfplots;circuitikz;tikz-cd;xy;amsthm;wrapfig;multicol;longtable;tcolorbox;listings',16,174,416);
   PackageName.Style:=csDropDown; Changed(nil); Buttons(Self,'Insert',@Accept); ApplyTheme(Self);
 end;
 procedure TEnvironmentDialog.Changed(Sender:TObject);
 begin
-  PackageName.Text:=''; Arguments.Text:='';
+  PackageName.Text:=''; Arguments.Text:=EnvironmentArguments(EnvironmentName.Text);
   if EnvironmentName.Text='tikzpicture' then PackageName.Text:='tikz'
   else if EnvironmentName.Text='circuitikz' then PackageName.Text:='circuitikz'
   else if EnvironmentName.Text='tcolorbox' then PackageName.Text:='tcolorbox'
   else if EnvironmentName.Text='lstlisting' then begin PackageName.Text:='listings'; Arguments.Text:='[language=Pascal]'; end
   else if EnvironmentName.Text='longtable' then begin PackageName.Text:='longtable'; Arguments.Text:='{ll}'; end
+  else if (EnvironmentName.Text='multicols') or (EnvironmentName.Text='multicols*') then PackageName.Text:='multicol'
   else if EnvironmentName.Text='minipage' then Arguments.Text:='[t]{0.45\linewidth}'
   else if (EnvironmentName.Text='wrapfigure') or (EnvironmentName.Text='wraptable') then begin PackageName.Text:='wrapfig'; Arguments.Text:='{r}{.35\textwidth}'; end
   else if EnvironmentName.Text='tikzcd' then PackageName.Text:='tikz-cd'
@@ -476,39 +480,76 @@ begin
   else begin FModel.Vertical[C]:=(FModel.Vertical[C]+1) mod 3; Vertical.ItemIndex:=C; end;
   Selected(nil);
 end;
+const FigurePivots:array[0..6] of string=('lB','c','lt','rt','lb','rb','rB');
 constructor TFigureDialog.Create(AOwner:TComponent);
 var B:TButton;
 begin
-  inherited CreateNew(AOwner); Caption:='Insert figure'; Position:=poMainFormCenter; BorderStyle:=bsDialog; ClientWidth:=520; ClientHeight:=456;
-  LabelAt(Self,'Image file (PNG, JPEG, PDF)',16,16); FileName:=EditAt(Self,16,42,382);
-  B:=TButton.Create(Self); B.Parent:=Self; B.SetBounds(408,42,96,30); B.Caption:='Browse…'; B.OnClick:=@Browse;
-  LabelAt(Self,'Width (blank = automatic)',16,88); ImageWidth:=EditAt(Self,16,114,76); ImageWidth.Text:='0.6';
-  WidthUnits:=ComboAt(Self,'\linewidth;\textwidth;\columnwidth;\textheight;\paperwidth;\paperheight;pt;bp;mm;cm;in;em;ex',98,114,150);
-  LabelAt(Self,'Height (blank = automatic)',272,88); ImageHeight:=EditAt(Self,272,114,76);
-  HeightUnits:=ComboAt(Self,WidthUnits.Items.DelimitedText,354,114,150);
-  UseFloat:=TCheckBox.Create(Self); UseFloat.Parent:=Self; UseFloat.SetBounds(16,164,232,28); UseFloat.Caption:='Figure float'; UseFloat.Checked:=True;
-  LabelAt(Self,'Caption (optional)',16,208); CaptionText:=EditAt(Self,16,234,488);
-  LabelAt(Self,'Caption position',16,282); CaptionPosition:=ComboAt(Self,'Above;Below',16,306,232); CaptionPosition.ItemIndex:=1;
-  LabelAt(Self,'Float placement',272,282); Placement:=ComboAt(Self,'htbp;h;t;b;p;!htbp',272,306,232); Placement.Style:=csDropDown;
-  LabelAt(Self,'Label (optional)',16,348); LabelText:=EditAt(Self,16,372,488);
+  inherited CreateNew(AOwner); FHeightKey:='height'; Caption:='Insert figure'; Position:=poMainFormCenter; BorderStyle:=bsDialog; ClientWidth:=520; ClientHeight:=496;
+  LabelAt(Self,'Image file (PNG, JPEG, PDF)',16,14); FileName:=EditAt(Self,16,38,382);
+  B:=TButton.Create(Self); B.Parent:=Self; B.SetBounds(408,38,96,30); B.Caption:='Browse…'; B.OnClick:=@Browse;
+  LabelAt(Self,'Width',16,78); ImageWidth:=EditAt(Self,16,102,76); ImageWidth.Text:='0.6';
+  WidthUnits:=ComboAt(Self,'\linewidth;\textwidth;\columnwidth;\textheight;\paperwidth;\paperheight;pt;bp;mm;cm;in;em;ex',98,102,150);
+  LabelAt(Self,'Height',272,78); ImageHeight:=EditAt(Self,272,102,76);
+  HeightUnits:=ComboAt(Self,WidthUnits.Items.DelimitedText,354,102,150);
+  ImageWidth.TextHint:='Auto'; ImageHeight.TextHint:='Auto';
+  LabelAt(Self,'Angle (degrees)',16,142); Rotation:=EditAt(Self,16,166,140); Rotation.TextHint:='0';
+  LabelAt(Self,'Rotate around',172,142);
+  Pivot:=ComboAt(Self,'Left baseline;Center;Top left;Top right;Bottom left;Bottom right;Right baseline',172,166,186);
+  FPageLabel:=LabelAt(Self,'PDF page',374,142); PageNumber:=EditAt(Self,374,166,130); PageNumber.TextHint:='1';
+  KeepAspect:=TCheckBox.Create(Self); KeepAspect.Parent:=Self; KeepAspect.SetBounds(16,206,232,28); KeepAspect.Caption:='Lock aspect ratio';
+  UseFloat:=TCheckBox.Create(Self); UseFloat.Parent:=Self; UseFloat.SetBounds(272,206,232,28); UseFloat.Caption:='Floating figure'; UseFloat.Checked:=True;
+  LabelAt(Self,'Caption (optional)',16,246); CaptionText:=EditAt(Self,16,270,488);
+  LabelAt(Self,'Caption position',16,310); CaptionPosition:=ComboAt(Self,'Above;Below',16,334,232); CaptionPosition.ItemIndex:=1;
+  LabelAt(Self,'Float placement',272,310); Placement:=ComboAt(Self,'htbp;h;t;b;p;!htbp',272,334,232); Placement.Style:=csDropDown;
+  LabelAt(Self,'Label (optional)',16,374); LabelText:=EditAt(Self,16,398,488);
+  FileName.OnChange:=@RefreshFields; UseFloat.OnChange:=@RefreshFields; RefreshFields(nil);
   Buttons(Self,'Apply',@Accept); ApplyTheme(Self);
 end;
+procedure TFigureDialog.RefreshFields(Sender:TObject);
+var Ext:string;
+begin
+  Ext:=LowerCase(ExtractFileExt(Trim(FileName.Text)));
+  FPageLabel.Visible:=(Ext='.pdf') or (Ext=''); PageNumber.Visible:=FPageLabel.Visible;
+  CaptionText.Enabled:=UseFloat.Checked; CaptionPosition.Enabled:=UseFloat.Checked;
+  LabelText.Enabled:=UseFloat.Checked; Placement.Enabled:=UseFloat.Checked;
+end;
+function ValidFloat(Placement:TComboBox; LabelText:TEdit):Boolean;
+var C:Char;
+begin
+  for C in Placement.Text do if not (C in ['h','t','b','p','!','H']) then begin
+    MessageDlg('Float placement','Use h, t, b, p or !. H requires the float package.',mtInformation,[mbOK],0);
+    Placement.SetFocus; Exit(False);
+  end;
+  for C in LabelText.Text do if C in [' ',#9,#10,#13,'{','}','\'] then begin
+    MessageDlg('Float label','Use letters, numbers and punctuation such as colons or hyphens.',mtInformation,[mbOK],0);
+    LabelText.SetFocus; Exit(False);
+  end;
+  Result:=True;
+end;
 procedure TFigureDialog.Accept(Sender:TObject);
-var N:Double; Code:Integer; E:TEdit; C:Char;
+var N:Double; Code:Integer; E:TEdit;
 begin
   if Trim(FileName.Text)='' then begin MessageDlg('Figure','Choose an image file.',mtInformation,[mbOK],0); Exit; end;
   for E in [ImageWidth,ImageHeight] do if Trim(E.Text)<>'' then begin
     Val(Trim(E.Text),N,Code);
-    if (Code<>0) or (N<=0) then begin MessageDlg('Figure size','Enter a positive number and choose its unit, or leave the size blank.',mtInformation,[mbOK],0); E.SetFocus; Exit; end;
+    if (Code<>0) or IsNan(N) or IsInfinite(N) or (N<=0) then begin MessageDlg('Figure size','Enter a positive number and choose its unit, or leave the size blank.',mtInformation,[mbOK],0); E.SetFocus; Exit; end;
   end;
-  for C in Placement.Text do if not (C in ['h','t','b','p','!','H']) then begin MessageDlg('Float placement','Use h, t, b, p or ! (H requires the float package).',mtInformation,[mbOK],0); Exit; end;
-  for C in LabelText.Text do if C in [' ',#9,#10,#13,'{','}','\'] then begin MessageDlg('Figure label','Use a label without spaces, braces or backslashes.',mtInformation,[mbOK],0); Exit; end;
-  ModalResult:=mrOK;
+  if (Trim(Rotation.Text)<>'') and (Rotation.Text<>EnvironmentOption(FOptions,'angle')) then begin
+    Val(Trim(Rotation.Text),N,Code);
+    if (Code<>0) or IsNan(N) or IsInfinite(N) then begin
+      MessageDlg('Rotation','Enter an angle in degrees.',mtInformation,[mbOK],0); Rotation.SetFocus; Exit;
+    end;
+  end;
+  if PageNumber.Visible and (Trim(PageNumber.Text)<>'') and (PageNumber.Text<>EnvironmentOption(FOptions,'page')) and
+    (StrToIntDef(Trim(PageNumber.Text),0)<1) then begin
+    MessageDlg('PDF page','Enter a positive page number.',mtInformation,[mbOK],0); PageNumber.SetFocus; Exit;
+  end;
+  if not UseFloat.Checked or ValidFloat(Placement,LabelText) then ModalResult:=mrOK;
 end;
 procedure TFigureDialog.Browse(Sender:TObject);
 begin ChooseGraphic(FileName,Directory,'Images|*.png;*.jpg;*.jpeg;*.pdf;*.bmp'); end;
 procedure TFigureDialog.Load(const Source:string; const SelectedImage:string; InsertImage:Boolean);
-var P,I:Integer; Options:TStringList; Root:TMathNode; D:TFloatDialog;
+var P,I:Integer; Center:string; Root:TMathNode; D:TFloatDialog;
   procedure Find(N:TMathNode);
   var J:Integer;
   begin
@@ -527,7 +568,11 @@ var P,I:Integer; Options:TStringList; Root:TMathNode; D:TFloatDialog;
     if U<>'' then begin if Units.Items.IndexOf(U)<0 then Units.Items.Add(U); Units.ItemIndex:=Units.Items.IndexOf(U); end;
   end;
 begin
-  FSource:=Source; FImage:=''; FExtraOptions:=''; CaptionText.Text:=''; LabelText.Text:='';
+  FSource:=Source; FImage:=''; FOptions:=''; FStarred:=False; FWidth:=''; FHeight:=''; FHeightKey:='height';
+  FileName.Text:=''; Rotation.Text:=''; PageNumber.Text:=''; Pivot.ItemIndex:=0; FPivot:=0;
+  ImageWidth.Text:='0.6'; ImageHeight.Text:=''; WidthUnits.ItemIndex:=0; HeightUnits.ItemIndex:=0;
+  KeepAspect.Checked:=False; CaptionText.Text:=''; LabelText.Text:='';
+  CaptionPosition.ItemIndex:=1; Placement.Text:='htbp';
   Root:=ParseParagraph(Source,nil); try Find(Root); finally Root.Free; end;
   UseFloat.Checked:=Pos('\begin{figure',Source)=1; UseFloat.Enabled:=not UseFloat.Checked;
   if UseFloat.Checked then begin
@@ -543,22 +588,46 @@ begin
     end;
   end;
   if FImage='' then Exit;
-  P:=1; ReadTeXCommand(FImage,P); FStarred:=(P<=Length(FImage)) and (FImage[P]='*'); if FStarred then Inc(P); Options:=TStringList.Create;
-  try
-    Options.Delimiter:=','; Options.StrictDelimiter:=True; Options.DelimitedText:=ReadTeXGroup(FImage,P,'[',']');
-    for I:=0 to Options.Count-1 do Options[I]:=Trim(Options[I]);
-    Dimension(Options.Values['width'],ImageWidth,WidthUnits); Dimension(Options.Values['height'],ImageHeight,HeightUnits);
-    FileName.Text:=ReadTeXGroup(FImage,P,'{','}');
-    for I:=Options.Count-1 downto 0 do if (Trim(Options.Names[I])='width') or (Trim(Options.Names[I])='height') then Options.Delete(I);
-    FExtraOptions:=Options.DelimitedText;
-  finally Options.Free; end;
+  P:=1; ReadTeXCommand(FImage,P); FStarred:=Copy(FImage,P,1)='*'; if FStarred then Inc(P);
+  FOptions:=ReadTeXGroup(FImage,P,'[',']'); FileName.Text:=ReadTeXGroup(FImage,P,'{','}');
+  if (EnvironmentOption(FOptions,'height')='') and (EnvironmentOption(FOptions,'totalheight')<>'') then FHeightKey:='totalheight';
+  Dimension(EnvironmentOption(FOptions,'width'),ImageWidth,WidthUnits);
+  Dimension(EnvironmentOption(FOptions,FHeightKey),ImageHeight,HeightUnits);
+  if ImageWidth.Text<>'' then FWidth:=ImageWidth.Text+WidthUnits.Text;
+  if ImageHeight.Text<>'' then FHeight:=ImageHeight.Text+HeightUnits.Text;
+  KeepAspect.Checked:=EnvironmentOption(FOptions,'keepaspectratio','false')<>'false';
+  Rotation.Text:=EnvironmentOption(FOptions,'angle'); PageNumber.Text:=EnvironmentOption(FOptions,'page');
+  Center:=EnvironmentOption(FOptions,'origin','lB');
+  if Center='' then Center:='c';
+  for I:=0 to High(FigurePivots) do if (FigurePivots[I]=Center) or
+     ((Length(Center)=2) and (FigurePivots[I]=Center[2]+Center[1])) then FPivot:=I;
+  Pivot.ItemIndex:=FPivot;
 end;
 function TFigureDialog.ImageSource:string;
 var Options:string;
+  procedure Change(const Key,Value,Original:string);
+  begin
+    if Value<>Original then Options:=SetEnvironmentOption(Options,Key,Value,True);
+  end;
+  function Dimension(Edit:TEdit; Units:TComboBox):string;
+  begin
+    Result:=Trim(Edit.Text);
+    if Result<>'' then Result:=Result+Units.Text;
+  end;
 begin
-  Options:=FExtraOptions; if Trim(ImageWidth.Text)<>'' then begin if Options<>'' then Options:=Options+','; Options:=Options+'width='+Trim(ImageWidth.Text)+WidthUnits.Text; end;
-  if Trim(ImageHeight.Text)<>'' then begin if Options<>'' then Options:=Options+','; Options:=Options+'height='+Trim(ImageHeight.Text)+HeightUnits.Text; end;
-  if Options<>'' then Options:='['+Options+']'; Result:='\includegraphics'; if FStarred then Result:=Result+'*'; Result:=Result+Options+'{'+FileName.Text+'}';
+  Options:=FOptions;
+  Change('width',Dimension(ImageWidth,WidthUnits),FWidth);
+  Change(FHeightKey,Dimension(ImageHeight,HeightUnits),FHeight);
+  if (Pivot.ItemIndex<>FPivot) and (Pivot.ItemIndex>=0) then
+    Options:=SetEnvironmentOption(Options,'origin',FigurePivots[Pivot.ItemIndex],True);
+  Change('angle',Trim(Rotation.Text),EnvironmentOption(FOptions,'angle'));
+  if KeepAspect.Checked<>(EnvironmentOption(FOptions,'keepaspectratio','false')<>'false') then
+    Options:=SetEnvironmentOption(Options,'keepaspectratio',BoolToStr(KeepAspect.Checked,'true',''),True);
+  if PageNumber.Visible then Change('page',Trim(PageNumber.Text),EnvironmentOption(FOptions,'page'))
+  else if EnvironmentOption(FOptions,'page')<>'' then Options:=SetEnvironmentOption(Options,'page','');
+  if Options<>'' then Options:='['+Options+']';
+  Result:='\includegraphics'; if FStarred then Result:=Result+'*';
+  Result:=Result+Options+'{'+FileName.Text+'}';
 end;
 function TFigureDialog.Source:string;
 var Prefix,Suffix,C:string; D:TFloatDialog;
@@ -592,11 +661,8 @@ begin
   Buttons(Self,'Apply',@Accept); ApplyTheme(Self);
 end;
 procedure TFloatDialog.Accept(Sender:TObject);
-var C:Char;
 begin
-  for C in Placement.Text do if not (C in ['h','t','b','p','!','H']) then begin MessageDlg('Float placement','Use h, t, b, p or ! (H requires the float package).',mtInformation,[mbOK],0); Exit; end;
-  for C in LabelText.Text do if C in [' ',#9,#10,#13,'{','}','\'] then begin MessageDlg('Float label','Use a label without spaces, braces or backslashes.',mtInformation,[mbOK],0); Exit; end;
-  ModalResult:=mrOK;
+  if ValidFloat(Placement,LabelText) then ModalResult:=mrOK;
 end;
 procedure TFloatDialog.Load(const Source:string);
 var P,I:Integer; Root:TMathNode;
@@ -604,14 +670,14 @@ var P,I:Integer; Root:TMathNode;
   var J:Integer;
   begin
     if (N.Kind=mkGroup) and (Pos('\caption',N.Prefix)=1) and (CaptionStart<0) then begin
-      CaptionStart:=MathSourceOffset(N)-Length(N.Prefix); CaptionEnd:=CaptionStart+Length(N.TeX);
+      CaptionStart:=N.SourceStart; CaptionEnd:=CaptionStart+MathSourceLength(N);
       CaptionPrefix:=N.Prefix;
-      CaptionText.Text:=Copy(Source,MathSourceOffset(N)+1,Length(N.TeX)-Length(N.Prefix)-Length(N.Suffix));
+      CaptionText.Text:=N.BodySource(Source);
       Exit;
     end;
     if ((N.Kind=mkRaw) and (Pos('\label{',N.Text)=1) or
         (N.Kind=mkCommand) and (N.Text='\label')) and (LabelStart<0) then begin
-      LabelStart:=MathSourceOffset(N); LabelEnd:=LabelStart+Length(N.TeX); CaptionLabel:=N.TeX;
+      LabelStart:=MathSourceOffset(N); LabelEnd:=LabelStart+MathSourceLength(N); CaptionLabel:=N.TeX;
     end;
     if (N.Kind=mkTable) or (N.Kind=mkFormula) then Exit;
     for J:=0 to N.Children.Count-1 do Visit(TMathNode(N.Children[J]));

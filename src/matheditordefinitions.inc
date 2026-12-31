@@ -2,7 +2,7 @@
 function TMathEditor.DefinitionNodeAtCaret:TMathNode;
 begin
   Result:=CurrentNode;
-  while (Result<>nil) and (Result.Kind<>mkDefinition) do Result:=Result.Parent;
+  while (Result<>nil) and not Result.HasDefinitionFields do Result:=Result.Parent;
 end;
 function TMathEditor.EditingDefinition:Boolean;
 begin Result:=DefinitionNodeAtCaret<>nil; end;
@@ -13,7 +13,7 @@ var N:TMathNode; Position:Integer;
 begin
   FinishDefinitionEdit; N:=DefinitionNodeAtCaret; if N=nil then Exit; Position:=SourceCaret;
   if FDefinitionSourceStart>=0 then FDefinitionSourceStart:=-1
-  else FDefinitionSourceStart:=MathSourceOffset(N)-Length(N.Prefix);
+  else FDefinitionSourceStart:=N.SourceStart;
   ParseSource; SetSourceCaret(Position); if Assigned(FLayout) then FLayout(Self);
 end;
 function TMathEditor.CurrentDefinitionSource:string;
@@ -25,7 +25,7 @@ begin
   if (FDefinitionStart>=0) or FFinishingDefinition then Exit;
   N:=DefinitionNodeAtCaret;
   if (N=nil) or not ReadCommandDefinition(N.TeX,D) then Exit;
-  FDefinitionStart:=MathSourceOffset(N)-Length(N.Prefix);
+  FDefinitionStart:=N.SourceStart;
   FDefinitionMinimum:=Length(D.Arguments);
 end;
 function TMathEditor.CompleteDefinition(const Source:string; var Caret:Integer):string;
@@ -51,23 +51,22 @@ procedure TMathEditor.ReplaceDefinition(const Value:string);
 var N:TMathNode; Start,Position,BodyOffset:Integer; Old,New:TCommandDefinition;
 begin
   N:=DefinitionNodeAtCaret; if (N=nil) or not ReadCommandDefinition(Value,New) then Exit;
-  Start:=MathSourceOffset(N)-Length(N.Prefix); ReadCommandDefinition(N.TeX,Old);
+  Start:=N.SourceStart; ReadCommandDefinition(N.TeX,Old);
   BodyOffset:=SourceCaret-Start-Old.BodyStart; Position:=Start+New.BodyStart+Max(0,BodyOffset);
   Position:=Min(Start+New.BodyEnd,Position); FDefinitionStart:=-1; FFinishingDefinition:=True;
-  try Commit(Copy(FSource,1,Start)+Value+Copy(FSource,Start+Length(N.TeX)+1,MaxInt),Position);
+  try Commit(Copy(FSource,1,Start)+Value+Copy(FSource,Start+MathSourceLength(N)+1,MaxInt),Position);
   finally FFinishingDefinition:=False; end;
 end;
 procedure TMathEditor.EditDefinitionArguments(Optional:Boolean; DeleteIndex:Integer);
-var Code:string; D:TCommandDefinition; N:Integer;
+var Code:string; D:TCommandDefinition;
 begin
   FinishDefinitionEdit;
-  Code:=CurrentDefinitionSource; if not ReadCommandDefinition(Code,D) then Exit;
+  Code:=CurrentDefinitionSource;
+  if not ReadCommandDefinition(Code,D) or (D.Command='DeclareMathOperator') then Exit;
   if DeleteIndex>=0 then Code:=DefinitionDeleteArgument(Code,DeleteIndex)
-  else begin
-    N:=Length(D.Arguments); if N>=9 then Exit; SetLength(D.Arguments,N+1);
-    if Optional then D.Arguments[N].Kind:='O' else D.Arguments[N].Kind:='m';
-    Code:=DefinitionArgumentsSource(Code,D.Arguments);
-  end;
+  else if ExtendDefinitionArguments(D.Arguments,Length(D.Arguments)+1,Optional) then
+    Code:=DefinitionArgumentsSource(Code,D.Arguments)
+  else Exit;
   ReplaceDefinition(Code);
 end;
 procedure TMathEditor.SetDefinitionArgumentKind(Index:Integer; Optional:Boolean);
@@ -86,7 +85,7 @@ begin
   if not ReadCommandDefinition(Code,D) or (Index<0) or (Index>=Length(D.Arguments)) then Exit;
   SetArgumentType(D.Arguments[Index],True,Value);
   Replacement:=DefinitionArgumentsSource(Code,D.Arguments); if not ReadCommandDefinition(Replacement,D) then Exit;
-  Start:=MathSourceOffset(N)-Length(N.Prefix);
+  Start:=N.SourceStart;
   Position:=Start+D.Arguments[Index].DefaultStart+FieldByteOffset(Value,Caret);
   FDefinitionStart:=-1; FFinishingDefinition:=True;
   try Commit(Copy(FSource,1,Start)+Replacement+Copy(FSource,Start+Length(Code)+1,MaxInt),Position);

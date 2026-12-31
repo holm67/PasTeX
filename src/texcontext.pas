@@ -2,7 +2,7 @@ unit TeXContext;
 { SPDX-License-Identifier: GPL-3.0-or-later }
 {$mode objfpc}{$H+}{$codepage utf8}
 interface
-uses Classes, SysUtils, Contnrs, TeXDocument, TeXMacros, TeXStyles, TeXBibliography, BibliographyData, TeXSectioning, NativePagination, MathSpacing;
+uses Classes, SysUtils, Contnrs, TeXDocument, TeXMacros, TeXStyles, TeXBibliography, BibliographyData, TeXSectioning, NativePagination, MathSpacing, TeXLists, TeXTextStyle;
 type
   TTheoremInfo=class
     Name,Title,Style,Counter,Within:string;
@@ -10,8 +10,11 @@ type
   end;
   TContextMark=class
     Offset,Row:Integer;
-    Number,Title,Labels,Note,Counter:string;
+    Number,Title,Note,Counter:string;
     BareTag:Boolean;
+  end;
+  TListMark=class(TContextMark)
+    Options:TNativeListOptions;
   end;
   TContextLabel=class
     Number,Title,Kind,Caption:string;
@@ -19,26 +22,41 @@ type
   end;
   TSourcePage=NativePagination.TSourcePage;
   TSourcePages=NativePagination.TSourcePages;
+  TContentsEntry=record
+    Offset:Integer;
+    Extension,Kind,Title,Number:string;
+    Manual:Boolean;
+  end;
+  TContentsEntries=array of TContentsEntry;
   TTeXContext=class
   private
     FTheorems,FLabels,FAliases,FCitations:TStringList;
     FReferenceNames:TStringList;
     FBibliographyData:TBibliographyData;
     FMarks:TObjectList;
+    FContents:TContentsEntries;
     FStyles,FBaseStyles,FParagraphStyles:TTeXStyles;
-    FStyleDeclarations:string;
+    FStyleDeclarations,FTextHeader:string;
+    FTextRevision:QWord;
+    FTextStyle:TTeXTextStyle;
     FBaseRegistry,FPreviewRegistry:TMacroRegistry;
-    FPreviewPrefix:string;
+    FPreviewHeader,FPreviewPrefix,FPreviewStyles:string;
     FCounterRegistry:TMacroRegistry;
     FStyleSource,FStyleDirectory,FStyleEngine:string;
     FLoadedSource,FActiveSource,FLoadedDirectory,FLoadedEngine:string;
+    FParsedSource:TTeXDocument;
+    FHeaderLimit,FProjectStart:Integer;
+    FInheritedDeclarations:string;
     FLayoutKey:string;
     FLayoutRevision:QWord;
     FLuaScriptSpace:Integer;
     FScanOffset:Integer;
     FSourcePages:TSourcePages;
     FPageCount:Integer;
+    FPageReads:QWord;
     FPageRevision:QWord;
+    FSourceFontName:string;
+    FSourceFontPixels:Integer;
     FSections,FInitialSections:TSectionState;
     FInitialAlignment:TParagraphAlignmentState;
     FInitialAlignmentKey:QWord;
@@ -52,43 +70,60 @@ type
     FCounterEventCount:Integer;
     FInitialCounters:TDocumentCounterValues;
     FCounterEvents:array of record Offset:Integer; Values:TDocumentCounterValues; Sections:TSectionState; end;
-    FPageNumbers:array of record Offset,Value:Integer; Style:string; Relative:Boolean; end;
-    FCleverCapitalise,FCleverNoAbbrev:Boolean;
+    FNumberRevision:QWord;
+    FPageNumbers:array of record Offset,Value,Page,Base:Integer; Style:string; Relative:Boolean; end;
+    FCleverCapitalise,FCleverNoAbbrev,FCleverSort,FCleverCompress:Boolean;
+    procedure IndexPageNumbers;
     procedure InitializeScriptSpace(const Text:string; HeaderLength:Integer);
     function AlignmentEventAt(Offset:Integer):Integer;
     function HeadingSuppressesIndent(Offset:Integer):Boolean;
     function TopSkipEventAt(Offset:Integer):Integer;
-    procedure LoadContext(Source:string; const Directory,Engine:string; Document:TTeXDocument);
+    procedure LoadContext(Source:string; const Directory,Engine:string; Document:TTeXDocument;
+      HeaderLimit:Integer=-1; ProjectStart:Integer=-1);
+    function ApplyWordEdit(Document:TTeXDocument; const Updated:string):Boolean;
+    function MatchesHeader(const Header,Directory,Engine:string):Boolean;
     function LayoutKey(const Declarations:string):string;
     procedure RecordCounters;
-    function CounterEventBefore(Offset:Integer):Integer;
     procedure UpdateCounter(const Name:string; Operation:TTeXIntegerOperation; const Operand:string='');
     function CounterNumber(const Name,Within:string; DefaultChapter:Boolean; Depth:Integer=0):string;
     function Advance(const Name,Within:string; DefaultChapter:Boolean=False):string;
     function FindLabel(const Key:string):TContextLabel;
-    procedure DefineLabel(const Key,Number,Title,Kind,Caption:string; Offset:Integer);
+    function DefineLabel(const Key,Number,Title,Kind,Caption:string; Offset:Integer):TContextLabel;
   public
     GeneratedBibliography:string;
     NativePageLayout,DeferNativePages:Boolean;
-    NativePageWidth,NativePageFontSize:Integer;
-    NativePageEm:Double;
-    NativePageEngine:string;
+    NativePageWidth:Integer;
     NativePageMeasurements,NativePageJob:TObject;
     constructor Create;
     destructor Destroy; override;
+    function Matches(const Source,Directory,Engine:string; HeaderLimit:Integer=-1):Boolean;
     procedure Load(const Source:string; const Directory:string=''; const Engine:string='pdflatex'); overload;
-    procedure Load(Document:TTeXDocument; const Directory:string=''; const Engine:string='pdflatex'); overload;
+    procedure LoadParagraph(const Preamble,Text,Directory,Engine:string);
+    procedure Load(Document:TTeXDocument; const Directory:string=''; const Engine:string='pdflatex';
+      const Header:string=''; const Footer:string=''); overload;
+    function SourceDocument:TTeXDocument;
     property Source:string read FLoadedSource;
     property ActiveSource:string read FActiveSource;
+    property Contents:TContentsEntries read FContents;
     property StylePreamble:string read FStyleSource;
+    property ProjectStart:Integer read FProjectStart;
+    function DeclarationsBefore(Document:TTeXDocument; Index:Integer):string;
     property Styles:TTeXStyles read FStyles;
+    function ParagraphTextStyle(const Header,Directory,Engine:string; Registry:TMacroRegistry):TTeXTextStyle;
     function ParagraphStyles(const Preamble,Declarations,Directory,Engine:string):TTeXStyles;
-    procedure LoadPreviewRegistry(Target:TMacroRegistry; const Prefix,Directory,Engine:string);
+    function LoadPreviewRegistry(Target:TMacroRegistry; const Header,Declarations,Directory,Engine:string):string;
     property LayoutRevision:QWord read FLayoutRevision;
     property LuaScriptSpace:Integer read FLuaScriptSpace;
     property Bibliography:TBibliographyData read FBibliographyData;
     property PageRevision:QWord read FPageRevision;
+    property SourceFontName:string read FSourceFontName;
+    property SourceFontPixels:Integer read FSourceFontPixels;
+    procedure SetSourceFont(const Name:string; Pixels:Integer);
+    property PageReads:QWord read FPageReads;
+    function CounterEventBefore(Offset:Integer):Integer;
     procedure SetNativePages(const Pages:TSourcePages; PageCount:Integer=0);
+    function PhysicalPage(Offset:Integer):Integer;
+    function PageCounter(Page:Integer; out Numbering:string; Offset:Integer=MaxInt):Integer;
     function NativePage(Offset:Integer):string;
     function NativePageNumber(Offset:Integer; Page:Integer=0):string;
     procedure Invalidate;
@@ -108,10 +143,17 @@ type
     function CitationText(const Item:TCitationSource):string;
     procedure LabelNames(Dest:TStrings);
     procedure TheoremNames(Dest:TStrings);
+    procedure HeadingNames(Dest:TStrings);
   end;
 implementation
-uses Math, SHA1, TeXDimensions, BeamerModel, TeXTextStyle, TeXDocumentMetrics, MathModel;
-const ReferenceDash:UTF8String='–';
+uses Math, SHA1, SourceRanges, TeXDimensions, BeamerModel, TeXDocumentMetrics, MathModel, MathCommands;
+procedure TTeXContext.SetSourceFont(const Name:string; Pixels:Integer);
+begin
+  if (FSourceFontName=Name) and (FSourceFontPixels=Pixels) then Exit;
+  FSourceFontName:=Name; FSourceFontPixels:=Pixels;
+  { Fallback source rows contribute to the page numbers in generated lists. }
+  NativePageWidth:=0; FreeAndNil(NativePageJob); FreeAndNil(NativePageMeasurements);
+end;
 procedure TTeXContext.SetNativePages(const Pages:TSourcePages; PageCount:Integer);
 var I:Integer; Same:Boolean;
 begin
@@ -121,32 +163,55 @@ begin
   if Same then Exit;
   FPageCount:=PageCount; FSourcePages:=Copy(Pages); Inc(FPageRevision);
 end;
-function TTeXContext.NativePage(Offset:Integer):string;
+function TTeXContext.PhysicalPage(Offset:Integer):Integer;
 var L,R,M:Integer;
 begin
-  Result:=''; if Length(FSourcePages)=0 then Exit;
   L:=0; R:=Length(FSourcePages);
   while L<R do begin M:=L+(R-L) div 2; if FSourcePages[M].Offset<=Offset then L:=M+1 else R:=M; end;
-  if L>0 then Result:=IntToStr(FSourcePages[L-1].Page);
+  if L>0 then Result:=FSourcePages[L-1].Page else Result:=0;
+end;
+function TTeXContext.NativePage(Offset:Integer):string;
+var Page:Integer;
+begin
+  Inc(FPageReads); Page:=PhysicalPage(Offset);
+  if Page>0 then Result:=IntToStr(Page) else Result:='';
+end;
+procedure TTeXContext.IndexPageNumbers;
+var I,Start,Previous:Integer; Numbering:string;
+begin
+  { Resolve resets once per page map. Printed headers, contents and page
+    references share the same numbering, including front and main matter. }
+  Start:=1; Previous:=1; Numbering:='arabic';
+  for I:=0 to High(FPageNumbers) do with FPageNumbers[I] do begin
+    Page:=Max(Start,PhysicalPage(Offset));
+    if Relative then Base:=EnsureRange(Int64(Previous)+Page-Start+Value,Low(Integer),High(Integer))
+    else Base:=Value;
+    if Style='' then Style:=Numbering else Numbering:=Style;
+    Start:=Page; Previous:=Base;
+  end;
+  FNumberRevision:=FPageRevision;
+end;
+function TTeXContext.PageCounter(Page:Integer; out Numbering:string; Offset:Integer):Integer;
+var L,R,M:Integer;
+begin
+  if FNumberRevision<>FPageRevision then IndexPageNumbers;
+  L:=0; R:=Length(FPageNumbers);
+  while L<R do begin
+    M:=L+(R-L) div 2;
+    if (FPageNumbers[M].Offset<=Offset) and (FPageNumbers[M].Page<=Page) then L:=M+1 else R:=M;
+  end;
+  if L=0 then begin Numbering:='arabic'; Exit(Page); end;
+  Numbering:=FPageNumbers[L-1].Style;
+  Result:=EnsureRange(Int64(Page)-FPageNumbers[L-1].Page+FPageNumbers[L-1].Base,Low(Integer),High(Integer));
 end;
 function TTeXContext.NativePageNumber(Offset:Integer; Page:Integer):string;
-var Start,Base,I,AtPage:Integer; Style:string;
+var Style:string; Value:Integer;
 begin
-  if Page=0 then begin
-    Result:=NativePage(Offset); if Result='' then Exit;
-    Page:=StrToIntDef(Result,1);
-  end;
-  Base:=1; Start:=1; Style:='arabic';
-  for I:=0 to High(FPageNumbers) do begin
-    if FPageNumbers[I].Offset>Offset then Break;
-    AtPage:=StrToIntDef(NativePage(FPageNumbers[I].Offset),1);
-    if FPageNumbers[I].Relative then Base:=EnsureRange(Int64(Base)+AtPage-Start+FPageNumbers[I].Value,Low(Integer),High(Integer))
-    else Base:=FPageNumbers[I].Value;
-    if FPageNumbers[I].Style<>'' then Style:=FPageNumbers[I].Style;
-    Start:=AtPage;
-  end;
-  if Style='gobble' then Exit('');
-  Result:=FormatTeXCounter(EnsureRange(Int64(Page)-Start+Base,Low(Integer),High(Integer)),Style);
+  Inc(FPageReads);
+  if Page=0 then Page:=PhysicalPage(Offset);
+  if Page=0 then Exit('');
+  Value:=PageCounter(Page,Style,Offset);
+  Result:=FormatTeXCounter(Value,Style);
 end;
 procedure TTeXContext.RecordCounters;
 var I,N:Integer; Values:TDocumentCounterValues; Same:Boolean;
@@ -251,21 +316,21 @@ begin
 end;
 constructor TTeXContext.Create;
 begin
-  FInitialTopSkip:=10;
+  FProjectStart:=-1; FInitialTopSkip:=10;
   FInitialAlignment:=DefaultParagraphAlignment;
   FInitialAlignmentKey:=ParagraphAlignmentKey(FInitialAlignment);
   FAliases:=TStringList.Create; FTheorems:=TStringList.Create;
   FLabels:=TStringList.Create; FMarks:=TObjectList.Create(True); FCitations:=TStringList.Create;
   FLabels.CaseSensitive:=True; FLabels.UseLocale:=False; FLabels.Sorted:=True; FLabels.OwnsObjects:=True;
   FCitations.CaseSensitive:=True;
-  FReferenceNames:=TStringList.Create;
+  FReferenceNames:=TStringList.Create; FReferenceNames.CaseSensitive:=True;
   FBibliographyData:=TBibliographyData.Create;
   FStyles:=TTeXStyles.Create; FBaseStyles:=TTeXStyles.Create;
 end;
 destructor TTeXContext.Destroy;
 var I:Integer;
 begin
-  NativePageJob.Free;
+  NativePageJob.Free; FParsedSource.Free;
   for I:=0 to FTheorems.Count-1 do FTheorems.Objects[I].Free;
   FBaseRegistry.Free; FPreviewRegistry.Free;
   FParagraphStyles.Free; FStyles.Free; FBaseStyles.Free;
@@ -276,35 +341,75 @@ begin
 end;
 procedure TTeXContext.Invalidate;
 begin
-  FPreviewPrefix:=''; FreeAndNil(FPreviewRegistry);
-  FLoadedSource:=''; FActiveSource:=''; FStyleSource:=''; NativePageWidth:=0;
-  FreeAndNil(NativePageJob); FreeAndNil(NativePageMeasurements); Inc(FLayoutRevision);
+  FProjectStart:=-1; FInheritedDeclarations:='';
+  FPreviewHeader:=''; FPreviewPrefix:=''; FPreviewStyles:=''; FreeAndNil(FPreviewRegistry);
+  FTextRevision:=0; FTextHeader:='';
+  FLoadedSource:=''; FActiveSource:=''; FContents:=nil; FStyleSource:=''; NativePageWidth:=0;
+  FreeAndNil(NativePageJob); FreeAndNil(FParsedSource); FreeAndNil(NativePageMeasurements); Inc(FLayoutRevision);
 end;
-procedure TTeXContext.LoadPreviewRegistry(Target:TMacroRegistry; const Prefix,Directory,Engine:string);
+function TTeXContext.SourceDocument:TTeXDocument;
+begin
+  { Borrowed by pagination and generated links until the next load. }
+  if FParsedSource=nil then begin
+    FParsedSource:=TTeXDocument.Create;
+    try FParsedSource.ParseFile(FLoadedSource); except FreeAndNil(FParsedSource); raise; end;
+  end;
+  Result:=FParsedSource;
+end;
+function TTeXContext.MatchesHeader(const Header,Directory,Engine:string):Boolean;
 var N:Integer;
 begin
+  { Conditional branches are masked in the parsed preamble. Both that
+    view and its original source describe the same active definitions. }
   N:=Length(FStyleSource);
-  if (Directory<>FStyleDirectory) or (Engine<>FStyleEngine) or (N=0) or
-     (Copy(Prefix,1,N)<>FStyleSource) then begin
-    Target.Load(Prefix,Directory,Engine); Exit;
+  Result:=(N>0) and (Length(Header)>=N) and (FStyleDirectory=Directory) and (FStyleEngine=Engine) and
+    (CompareMem(Pointer(Header),Pointer(FStyleSource),N) or
+     ((Length(FLoadedSource)>=N) and CompareMem(Pointer(Header),Pointer(FLoadedSource),N)));
+end;
+function TTeXContext.LoadPreviewRegistry(Target:TMacroRegistry; const Header,Declarations,Directory,Engine:string):string;
+var N:Integer; Extra:string;
+begin
+  N:=Length(FStyleSource);
+  if not MatchesHeader(Header,Directory,Engine) then begin
+    Target.Load(Header+Declarations,Directory,Engine);
+    Exit(TeXContextDeclarations(Declarations));
   end;
-  { Adjacent cards usually share the same counters and declarations.
-    Retain one short prefix and share the underlying definition table. }
-  if (FPreviewRegistry<>nil) and (FPreviewPrefix=Prefix) then begin
-    Target.Assign(FPreviewRegistry); Exit;
+  { A block's declaration stream ends on a complete TeX statement.
+    Extend the previous prefix while moving forward. Earlier or changed
+    prefixes start again at the immutable preamble. }
+  if (FPreviewHeader=Header) and (Length(FPreviewPrefix)<=Length(Declarations)) and
+     ((FPreviewPrefix='') or (FPreviewPrefix=Declarations) or
+      ((FPreviewPrefix[Length(FPreviewPrefix)] in [#10,#13]) and
+       CompareMem(Pointer(Declarations),Pointer(FPreviewPrefix),Length(FPreviewPrefix)))) then begin
+    Target.Assign(FPreviewRegistry);
+    if Length(Declarations)=Length(FPreviewPrefix) then Exit(FPreviewStyles);
+    Extra:=Copy(Declarations,Length(FPreviewPrefix)+1,MaxInt);
+    Target.ApplyBody(Extra,Directory,0);
+    Result:=FPreviewStyles+TeXContextDeclarations(Extra);
+  end else begin
+    Target.Assign(FBaseRegistry);
+    Target.ApplyBody(Header+Declarations,Directory,N);
+    Result:=TeXContextDeclarations(Declarations);
   end;
-  Target.Assign(FBaseRegistry);
-  Target.ApplyBody(Prefix,Directory,N);
-  if Length(Prefix)<=65536 then begin
+  if Length(Header)+Length(Declarations)<=65536 then begin
     if FPreviewRegistry=nil then FPreviewRegistry:=TMacroRegistry.Create;
-    FPreviewRegistry.Assign(Target); FPreviewPrefix:=Prefix;
+    FPreviewRegistry.Assign(Target); FPreviewHeader:=Header;
+    FPreviewPrefix:=Declarations; FPreviewStyles:=Result;
   end;
+end;
+function TTeXContext.ParagraphTextStyle(const Header,Directory,Engine:string; Registry:TMacroRegistry):TTeXTextStyle;
+begin
+  if (Registry=nil) or (Directory<>FStyleDirectory) or (Engine<>FStyleEngine) then
+    Exit(InitialTextStyle(Header,Directory,Engine,Registry));
+  if (FTextRevision=0) or (FTextRevision<>Registry.Revision) or (FTextHeader<>Header) then begin
+    FTextStyle:=InitialTextStyle(Header,Directory,Engine,Registry);
+    FTextRevision:=Registry.Revision; FTextHeader:=Header;
+  end;
+  Result:=FTextStyle;
 end;
 function TTeXContext.ParagraphStyles(const Preamble,Declarations,Directory,Engine:string):TTeXStyles;
 begin
-  if (FStyleSource='') or (FStyleDirectory<>Directory) or (FStyleEngine<>Engine) or
-     (Length(Preamble)<>Length(FStyleSource)) or ((Preamble<>FStyleSource) and
-     (Copy(FLoadedSource,1,Length(Preamble))<>Preamble)) then Exit(nil);
+  if (Length(Preamble)<>Length(FStyleSource)) or not MatchesHeader(Preamble,Directory,Engine) then Exit(nil);
   if Declarations='' then Exit(FBaseStyles);
   { Adjacent paragraphs share the preamble and usually the same local
     declarations. Replay only those declarations, never later body styles. }
@@ -374,29 +479,87 @@ var I:Integer;
 begin
   Result:=nil; if FLabels.Find(Key,I) then Result:=TContextLabel(FLabels.Objects[I]);
 end;
-procedure TTeXContext.DefineLabel(const Key,Number,Title,Kind,Caption:string; Offset:Integer);
-var Item:TContextLabel;
+function TTeXContext.DefineLabel(const Key,Number,Title,Kind,Caption:string; Offset:Integer):TContextLabel;
 begin
-  if Key='' then Exit; Item:=FindLabel(Key);
-  if Item=nil then begin Item:=TContextLabel.Create; FLabels.AddObject(Key,Item); end;
-  Item.Number:=Number; Item.Title:=Title; Item.Kind:=Kind; Item.Caption:=ReferenceTitle(Caption); Item.Offset:=Offset;
+  if Key='' then Exit(nil);
+  Result:=FindLabel(Key);
+  if Result=nil then begin Result:=TContextLabel.Create; FLabels.AddObject(Key,Result); end;
+  Result.Number:=Number; Result.Title:=Title; Result.Kind:=Kind; Result.Caption:=ReferenceTitle(Caption); Result.Offset:=Offset;
+end;
+function CompareLabelPosition(List:TStringList; I,J:Integer):Integer;
+var A,B:TContextLabel;
+begin
+  A:=TContextLabel(List.Objects[I]); B:=TContextLabel(List.Objects[J]);
+  if A=nil then Exit(Ord(B<>nil));
+  if B=nil then Exit(-1);
+  Result:=A.Offset-B.Offset;
 end;
 function TTeXContext.ReferenceText(const Keys,Command:string):string;
-var Parts,Types,Numbers:TStringList; I,J,Finish:Integer; Kind,Caption,Group,Value,Plural,Prefix:string;
-    Capital,Range,NameOnly,PageRefs:Boolean; Item:TContextLabel;
+var Parts,Types,Numbers:TStringList; I,J,Finish,P:Integer; Kind,Group,Value,Key:string;
+    Flags:TReferenceFlags; Range,PageRefs:Boolean; Item:TContextLabel;
   function PageNumber(Item:TContextLabel; const Key:string):string;
   begin
     Result:='??';
     if Item<>nil then begin
       if NativePage(Item.Offset)<>'' then Result:=NativePageNumber(Item.Offset);
-    end else if (Key='LastPage') and (FPageCount>0) and (FCounterRegistry<>nil) and
-      (FCounterRegistry.HasImport('lastpage.sty') or FCounterRegistry.HasImport('pageslts.sty')) then
-      Result:=NativePageNumber(Length(FLoadedSource),FPageCount);
+    end else if (Key='LastPage') and (FCounterRegistry<>nil) and
+      (FCounterRegistry.HasImport('lastpage.sty') or FCounterRegistry.HasImport('pageslts.sty')) then begin
+      Inc(FPageReads);
+      if FPageCount>0 then Result:=NativePageNumber(Length(FLoadedSource),FPageCount);
+    end;
   end;
-  function Number(Index:Integer):string;
+  function ReferenceKind(LabelInfo:TContextLabel):string;
   begin
-    Result:=Numbers[Index]; if Result='' then Result:='??';
-    if Kind='equation' then Result:='('+Result+')';
+    if PageRefs then Exit('page');
+    if LabelInfo=nil then Exit('');
+    Result:=LabelInfo.Kind;
+    if (FReferenceNames.Count>0) and ((FReferenceNames.IndexOfName(Result+':one')>=0) or
+      (FReferenceNames.IndexOfName(Result+':capital-one')>=0)) then Exit;
+    case Result of
+      'subsection','subsubsection':Result:='section';
+      'subfigure':Result:='figure';
+      'subtable':Result:='table';
+      'enumi','enumii','enumiii','enumiv':Result:='item';
+    end;
+  end;
+  function NumberText(LabelInfo:TContextLabel; const Key:string):string;
+  begin
+    if PageRefs then Exit(PageNumber(LabelInfo,Key));
+    if (LabelInfo=nil) or (LabelInfo.Number='') then Exit('??');
+    Result:=LabelInfo.Number;
+  end;
+  function PrintedNumber(const Raw:string):string;
+  begin
+    Result:=Raw;
+    if (Kind='equation') and (Raw<>'??') then Result:='('+Raw+')';
+  end;
+  function Named(const Text:string; Many:Boolean):string;
+  var Suffix:string; Full:Boolean;
+  begin
+    if rfNumberOnly in Flags then Exit(Text);
+    if Kind='' then Exit('??');
+    Full:=(rfCapital in Flags) or (rfLower in Flags);
+    if Many then Suffix:='many' else Suffix:='one';
+    Result:='';
+    if FReferenceNames.Count>0 then begin
+      if Full then Result:=FReferenceNames.Values[Kind+':capital-'+Suffix];
+      if Result='' then Result:=FReferenceNames.Values[Kind+':'+Suffix];
+    end;
+    if Result='' then begin
+      Result:=Kind;
+      if Many then begin
+        if Kind='appendix' then Result:='appendices' else Result:=Kind+'s';
+      end;
+      if not Full and not FCleverNoAbbrev and ((Kind='equation') or (Kind='figure')) then begin
+        if Kind='equation' then Result:='eq' else Result:='fig';
+        if Many then Result:=Result+'s';
+        Result:=Result+'.';
+      end;
+      if FCleverCapitalise and (Result<>'') then Result[1]:=UpCase(Result[1]);
+    end;
+    if rfLower in Flags then Result:=LowerCase(Result)
+    else if Full and (Result<>'') then Result[1]:=UpCase(Result[1]);
+    if not (rfNameOnly in Flags) then Result:=Result+' '+Text;
   end;
   function Consecutive(const A,B:string):Boolean;
   var P,Q,Left,Right:Integer;
@@ -406,74 +569,58 @@ var Parts,Types,Numbers:TStringList; I,J,Finish:Integer; Kind,Caption,Group,Valu
       TryStrToInt(Copy(B,Q+1,MaxInt),Right) and (Int64(Right)=Int64(Left)+1);
   end;
 begin
-  if Command='eqref' then Exit('('+Reference(Keys)+')');
-  if Command='autoref' then Exit(Reference(Keys,True));
-  if Command='nameref' then begin
-    Item:=FindLabel(Keys); Result:='??'; if (Item<>nil) and (Item.Caption<>'') then Result:=Item.Caption; Exit;
+  case Command of
+    'eqref':Exit('('+Reference(Keys)+')');
+    'autoref':Exit(Reference(Keys,True));
+    'nameref':begin
+      Item:=FindLabel(Keys); if Item<>nil then Exit(Item.Caption);
+      Exit('??');
+    end;
+    'pageref':Exit(PageNumber(FindLabel(Keys),Keys));
+    'ref','vref':Exit(Reference(Keys));
   end;
-  if Command='pageref' then begin
-    Exit(PageNumber(FindLabel(Keys),Keys));
+  Flags:=ReferenceFlags(Command); PageRefs:=rfPage in Flags; Range:=rfRange in Flags;
+  if not Range and (not (rfList in Flags) or (Pos(',',Keys)=0)) then begin
+    Key:=Trim(Keys); Item:=FindLabel(Key); Kind:=ReferenceKind(Item);
+    Exit(Named(PrintedNumber(NumberText(Item,Key)),rfPlural in Flags));
   end;
-  if (Command='ref') or (Command='vref') then Exit(Reference(Keys));
-  PageRefs:=IsPageReference(Command);
-  Capital:=(Command='Cref') or (Command='Crefrange') or (Command='nameCref') or
-    (Command='Cpageref') or FCleverCapitalise;
-  Range:=(Command='crefrange') or (Command='Crefrange');
-  NameOnly:=(Command='namecref') or (Command='nameCref') or (Command='lcnamecref');
   Parts:=TStringList.Create; Types:=TStringList.Create; Numbers:=TStringList.Create;
   try
-    Parts.Delimiter:=','; Parts.StrictDelimiter:=True; Parts.DelimitedText:=Keys;
-    for I:=0 to Parts.Count-1 do begin
-      Item:=FindLabel(Trim(Parts[I])); Parts.Objects[I]:=Item;
-      Kind:=''; if Item<>nil then Kind:=Item.Kind;
-      if PageRefs then Kind:='page';
+    P:=1;
+    while P<=Length(Keys) do begin
+      Key:=NextTeXListItem(Keys,P); Item:=FindLabel(Key); Parts.AddObject(Key,Item);
+      Kind:=ReferenceKind(Item);
       if Types.IndexOf(Kind)<0 then Types.Add(Kind);
     end;
+    if FCleverSort and not Range then Parts.CustomSort(@CompareLabelPosition);
     Result:='';
     for I:=0 to Types.Count-1 do begin
-      Kind:=Types[I]; Numbers.Clear; Caption:='';
+      Kind:=Types[I]; Numbers.Clear;
       for J:=0 to Parts.Count-1 do begin
         Item:=TContextLabel(Parts.Objects[J]);
-        if not PageRefs and (((Item=nil) and (Kind<>'')) or ((Item<>nil) and (Item.Kind<>Kind))) then Continue;
-        Value:='??';
-        if PageRefs then begin
-          Value:=PageNumber(Item,Trim(Parts[J]));
-          if Numbers.IndexOf(Value)<0 then Numbers.Add(Value); Caption:='page';
-        end else begin
-          if Item<>nil then begin if Item.Number<>'' then Value:=Item.Number; Caption:=LowerCase(Item.Title); end;
-          Numbers.Add(Value);
-        end;
-      end;
-      if (Kind='equation') and not FCleverNoAbbrev then begin Caption:='eq.'; Plural:='eqs.'; end
-      else begin if Caption='' then Caption:=Kind; Plural:=Caption+'s'; end;
-      if FReferenceNames.Values[Kind+':one']<>'' then Caption:=FReferenceNames.Values[Kind+':one'];
-      if Numbers.Count>1 then begin
-        Caption:=Plural;
-        if FReferenceNames.Values[Kind+':many']<>'' then Caption:=FReferenceNames.Values[Kind+':many'];
-      end;
-      if Capital then begin
-        if FReferenceNames.Values[Kind+':capital-one']<>'' then begin
-          if Numbers.Count>1 then Caption:=FReferenceNames.Values[Kind+':capital-many']
-          else Caption:=FReferenceNames.Values[Kind+':capital-one'];
-        end else if Caption<>'' then Caption[1]:=UpCase(Caption[1]);
+        if (Types.Count>1) and (ReferenceKind(Item)<>Kind) then Continue;
+        Value:=NumberText(Item,Parts[J]);
+        if not Range and FCleverCompress and (Numbers.Count>0) and (Value<>'??') and
+          (Numbers[Numbers.Count-1]=Value) then Continue;
+        Numbers.Add(Value);
       end;
       Group:=''; J:=0;
       while J<Numbers.Count do begin
         Finish:=J;
-        while (Finish+1<Numbers.Count) and Consecutive(Numbers[Finish],Numbers[Finish+1]) do Inc(Finish);
-        if Range or (Finish-J>=2) then begin
-          if Range then Finish:=Numbers.Count-1;
-          Value:=Number(J)+ReferenceDash+Number(Finish);
-        end else begin Finish:=J; Value:=Number(J); end;
-        if Group<>'' then begin if Finish=Numbers.Count-1 then Group:=Group+' and ' else Group:=Group+', '; end;
+        if Range then Finish:=Numbers.Count-1
+        else if FCleverCompress then
+          while (Finish+1<Numbers.Count) and Consecutive(Numbers[Finish],Numbers[Finish+1]) do Inc(Finish);
+        Value:=PrintedNumber(Numbers[J]);
+        if Range or (Finish-J>=2) then Value:=Value+' to '+PrintedNumber(Numbers[Finish])
+        else Finish:=J;
+        if J>0 then begin if Finish=Numbers.Count-1 then Group:=Group+' and ' else Group:=Group+', '; end;
         Group:=Group+Value; J:=Finish+1;
       end;
-      Prefix:=Caption;
-      if not NameOnly then begin
-        if Command='labelcref' then Prefix:='';
-        if Prefix<>'' then Prefix:=Prefix+' '; Prefix:=Prefix+Group;
+      if I>0 then begin
+        if Types.Count>2 then Result:=Result+',';
+        if I=Types.Count-1 then Result:=Result+' and ' else Result:=Result+' ';
       end;
-      if Result<>'' then Result:=Result+' and '; Result:=Result+Prefix;
+      Result:=Result+Named(Group,Numbers.Count>1);
     end;
     if Result='' then Result:='??';
   finally Numbers.Free; Types.Free; Parts.Free; end;
@@ -481,6 +628,10 @@ end;
 procedure TTeXContext.LabelNames(Dest:TStrings);
 var I:Integer;
 begin Dest.Clear; for I:=0 to FLabels.Count-1 do Dest.Add(FLabels[I]); end;
+procedure TTeXContext.HeadingNames(Dest:TStrings);
+begin
+  if FBaseRegistry=nil then Dest.Clear else FBaseRegistry.HeadingNames(Dest);
+end;
 procedure TTeXContext.TheoremNames(Dest:TStrings);
 var I:Integer;
 begin Dest.Clear; for I:=0 to FTheorems.Count-1 do Dest.Add(FTheorems[I]); end;
@@ -494,7 +645,8 @@ function TTeXContext.CounterNumber(const Name,Within:string; DefaultChapter:Bool
 var Prefix:string; Info:TTheoremInfo;
 begin
   if SectionIndex(Name)>=0 then Exit(FStyles.HeadingNumber(FSections,Name));
-  Result:=IntToStr(FCounterRegistry.CounterValue(Name));
+  if Name='mpfootnote' then Result:=FormatTeXCounter(FCounterRegistry.CounterValue(Name),'alph')
+  else Result:=IntToStr(FCounterRegistry.CounterValue(Name));
   if (Within<>'') and (Depth<16) and not (DefaultChapter and (FSections.Values[1]<=0)) then begin
     Info:=Theorem(Within);
     if (Info<>nil) and (Info.Counter=Within) then Prefix:=CounterNumber(Within,Info.Within,False,Depth+1)
@@ -526,21 +678,104 @@ begin
   finally Scope.Free; end;
 end;
 
+function TTeXContext.DeclarationsBefore(Document:TTeXDocument; Index:Integer):string;
+begin Result:=FInheritedDeclarations+Document.DeclarationsBefore(Index); end;
+
+function TTeXContext.ApplyWordEdit(Document:TTeXDocument; const Updated:string):Boolean;
+var First,OldEnd,NewEnd,Index,Offset,I,P,Delta,Base:Integer; Text,Command:string;
+  procedure Shift(var Position:Integer); inline;
+  begin if Position>=OldEnd then Inc(Position,Delta); end;
+begin
+  Result:=False;
+  if Document.PreambleOnly or (FBaseRegistry=nil) or
+     (FBaseRegistry.ShortVerbs*[' ','a'..'z','A'..'Z','0'..'9',#128..#255]<>[]) or
+     ((FProjectStart<0) and (Length(Document.Preamble)<>Length(FStyleSource))) or
+     (Length(FLoadedSource)<>Length(FActiveSource)) or
+     not WordEditRange(FLoadedSource,Updated,First,OldEnd,NewEnd) then Exit;
+  Base:=0;
+  if FProjectStart>=0 then begin
+    if (First<=FProjectStart) or (FProjectStart<Length(FStyleSource)) then Exit;
+    Base:=FProjectStart-Length(Document.Preamble);
+  end;
+  Document.LocateOffset(First-Base,Index,Offset);
+  if (Index<0) or (Offset=0) or (NewEnd>Document.BodyEnd+Base) then Exit;
+  Text:=Document.Blocks[Index];
+  if (NewEnd>First-Offset+Length(Text)) or
+     not CompareMem(PChar(FActiveSource)+First-Offset,PChar(FLoadedSource)+First-Offset,Offset+OldEnd-First) then Exit;
+
+  { A word in a heading, tag, definition or conditional can affect distant
+    paragraphs. Reuse the index only in prose and ordinary inline math. }
+  P:=1;
+  while (P<=Offset) and (Text[P]<=#32) do Inc(P);
+  if (Index>0) and (P<=Offset) and (Text[P] in ['{','[']) and (Pos('\',Document.Blocks[Index-1])>0) then Exit;
+  while P<=Offset do begin
+    if Text[P]<>'\' then begin Inc(P); Continue; end;
+    Command:=ReadTeXCommand(Text,P);
+    if P>Offset then Exit;
+    case Command of
+      '(',')','[',']',',',';','!',' ','%','&','_','{','}','TeX','LaTeX','LaTeXe','frac','dfrac','tfrac',
+      'sqrt','binom','left','right','text','mathrm','mathbf','mathit','mathbb','mathcal':Continue;
+    end;
+    if not (IsTextFormat(Command) or IsNamedMathOperator(Command) or (SymbolDisplay(Command)<>'')) then Exit;
+  end;
+  Delta:=NewEnd-OldEnd;
+  if not FBibliographyData.ShiftCitations(FLoadedDirectory,OldEnd,Delta) then Exit;
+  if FActiveSource=FLoadedSource then FActiveSource:=Updated
+  else FActiveSource:=ReplaceSourceRange(FActiveSource,First,OldEnd,Copy(Updated,First+1,NewEnd-First));
+  if Delta<>0 then begin
+    for I:=0 to FMarks.Count-1 do Shift(TContextMark(FMarks[I]).Offset);
+    for I:=0 to FLabels.Count-1 do Shift(TContextLabel(FLabels.Objects[I]).Offset);
+    for I:=0 to High(FContents) do Shift(FContents[I].Offset);
+    for I:=0 to High(FPageNumbers) do Shift(FPageNumbers[I].Offset);
+    if NativePageLayout then for I:=0 to High(FSourcePages) do begin
+      if (FSourcePages[I].Offset>First) and (FSourcePages[I].Offset<OldEnd) then begin
+        FSourcePages:=nil; FPageCount:=0; Break;
+      end;
+      Shift(FSourcePages[I].Offset);
+    end;
+    for I:=0 to FCounterEventCount-1 do Shift(FCounterEvents[I].Offset);
+    for I:=0 to FAlignmentEventCount-1 do Shift(FAlignmentEvents[I].Offset);
+    for I:=0 to FTopSkipEventCount-1 do Shift(FTopSkipEvents[I].Offset);
+    for I:=0 to FHeadingBodyCount-1 do begin
+      Shift(FHeadingBodies[I].First); Shift(FHeadingBodies[I].Last);
+    end;
+  end;
+  Result:=True;
+end;
+function TTeXContext.Matches(const Source,Directory,Engine:string; HeaderLimit:Integer):Boolean;
+begin
+  Result:=(Source<>'') and (Source=FLoadedSource) and (Directory=FLoadedDirectory) and
+    (Engine=FLoadedEngine) and (HeaderLimit=FHeaderLimit);
+end;
 procedure TTeXContext.Load(const Source:string; const Directory,Engine:string);
 begin LoadContext(Source,Directory,Engine,nil); end;
-procedure TTeXContext.Load(Document:TTeXDocument; const Directory,Engine:string);
-begin LoadContext(Document.Source,Directory,Engine,Document); end;
-procedure TTeXContext.LoadContext(Source:string; const Directory,Engine:string; Document:TTeXDocument);
-type TFrame=record Env,Tag,Keys:string; Start,Row:Integer; Equation,Numbered,Suppressed,HasTag,BareTag:Boolean; end;
-     TCurrentReference=record Number,Title,Kind,Caption:string; end;
+procedure TTeXContext.Load(Document:TTeXDocument; const Directory,Engine,Header,Footer:string);
+begin
+  if (Header='') and (Footer='') then LoadContext(Document.Source,Directory,Engine,Document)
+  else LoadContext(Document.ProjectSource(Header,Footer),Directory,Engine,Document,-1,Length(Header));
+end;
+procedure TTeXContext.LoadParagraph(const Preamble,Text,Directory,Engine:string);
+begin LoadContext(Preamble+Text,Directory,Engine,nil,Length(Preamble)); end;
+procedure TTeXContext.LoadContext(Source:string; const Directory,Engine:string; Document:TTeXDocument; HeaderLimit,ProjectStart:Integer);
+type TCurrentReference=record Number,Title,Kind,Caption:string; end;
+     TFrame=record
+       OuterReference:TCurrentReference;
+       Env,Tag,ParentPrefix:string;
+       Pending:array of TContextLabel;
+       Start,Row,RowStart,ParentNumber:Integer;
+       Kind:TEquationKind;
+       Suppressed,HasTag,BareTag:Boolean;
+     end;
      TAlignmentScope=record
        Closing,Environment:string;
        Alignment:TParagraphAlignmentState; TextStyle:TTeXTextStyle; TopSkip:Double;
-       Reference:TCurrentReference; RestoreReference:Boolean;
+       Reference:TCurrentReference;
      end;
-var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,HeaderLength,FrameAfter:Integer; Cmd,Name,Title,Style,Shared,Within,Value,LastNumber,LastTitle,LastType,LastCaption,EquationWithin,Preamble,NewKey:string;
-    T:TTheoremInfo; M:TContextMark; LabelInfo:TContextLabel; Frames:array of TFrame; F:TFrame; Star,DefaultEquationChapter,DefaultChapter:Boolean;
-    Presentation:Boolean; SlideFrame:TBeamerFrame;
+var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,HeaderLength,FrameAfter:Integer; Cmd,Name,Title,Style,Shared,Within,Value,EquationWithin,Preamble,NewKey,ListSettings:string;
+    Current:TCurrentReference; Lists:TListCounters;
+    T:TTheoremInfo; M:TContextMark; Frames:array of TFrame; Top:Integer; SubPrefix:string;
+    Star,DefaultEquationChapter,DefaultChapter:Boolean; ShortVerbs:TSysCharSet;
+    Presentation,Reused:Boolean; SlideFrame:TBeamerFrame;
     TrackAlignment,TrackSkips,TrackPenalties,TrackTopSkip,TrackLengths,TrackSkipStyle:Boolean;
     TrackParskip,ParskipLoaded,TrackCTeX,CTeXLoaded:Boolean;
     ClassPackageOptions,PassedParskipOptions,PassedCTeXOptions,CTeXIndent:string;
@@ -552,6 +787,26 @@ var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,Heade
     TrackReferenceScopes:Boolean;
     TopSkip,NextTopSkip:Double; LengthAssignment:TLayoutLengthAssignment; TopSkipGlue:TTeXGlue;
     LayoutLengths:TLengthContext;
+    ContentsCount:Integer; Unclosed:TUnclosedTests;
+    ShortTitle:string;
+  procedure ReadCaption;
+  var Short:Boolean;
+  begin
+    Star:=(P<=Length(Source)) and (Source[P]='*'); if Star then Inc(P);
+    if Cmd='captionof' then Name:=ReadTeXGroup(Source,P,'{','}');
+    SkipTeXSpace(Source,P); Short:=(P<=Length(Source)) and (Source[P]='[');
+    if Short then ShortTitle:=ReadTeXGroup(Source,P,'[',']');
+    Value:=ReadTeXGroup(Source,P,'{','}'); if not Short then ShortTitle:=Value;
+  end;
+  procedure AddContents(const Ext,Kind,Number:string; Manual:Boolean=False);
+  begin
+    if A<HeaderLength then Exit;
+    if Length(FContents)=ContentsCount then SetLength(FContents,ContentsCount*2+16);
+    FContents[ContentsCount].Offset:=A;
+    FContents[ContentsCount].Extension:=Ext; FContents[ContentsCount].Kind:=Kind;
+    FContents[ContentsCount].Title:=ShortTitle; FContents[ContentsCount].Number:=Number;
+    FContents[ContentsCount].Manual:=Manual; Inc(ContentsCount);
+  end;
   procedure ChangeAlignment(const Next:TParagraphAlignmentState);
   var Index:Integer;
   begin
@@ -596,10 +851,7 @@ var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,Heade
     AlignmentScopes[AlignmentDepth].Alignment:=Alignment;
     if TrackSkipStyle then AlignmentScopes[AlignmentDepth].TextStyle:=SkipStyle;
     if TrackTopSkip then AlignmentScopes[AlignmentDepth].TopSkip:=TopSkip;
-    if TrackReferenceScopes then with AlignmentScopes[AlignmentDepth] do begin
-      Reference.Number:=LastNumber; Reference.Title:=LastTitle;
-      Reference.Kind:=LastType; Reference.Caption:=LastCaption; RestoreReference:=False;
-    end;
+    if TrackReferenceScopes then AlignmentScopes[AlignmentDepth].Reference:=Current;
     Inc(AlignmentDepth);
   end;
   procedure CloseAlignmentScope(const Closing:string; const Environment:string='');
@@ -610,12 +862,9 @@ var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,Heade
     ChangeAlignment(AlignmentScopes[AlignmentDepth].Alignment);
     if TrackSkipStyle then SkipStyle:=AlignmentScopes[AlignmentDepth].TextStyle;
     if TrackTopSkip then ChangeTopSkip(AlignmentScopes[AlignmentDepth].TopSkip);
-    if TrackReferenceScopes then with AlignmentScopes[AlignmentDepth] do begin
-      if RestoreReference then begin
-        LastNumber:=Reference.Number; LastTitle:=Reference.Title;
-        LastType:=Reference.Kind; LastCaption:=Reference.Caption;
-      end;
-      Reference:=Default(TCurrentReference);
+    if TrackReferenceScopes then begin
+      Current:=AlignmentScopes[AlignmentDepth].Reference;
+      AlignmentScopes[AlignmentDepth].Reference:=Default(TCurrentReference);
     end;
     AlignmentScopes[AlignmentDepth].Environment:='';
   end;
@@ -641,8 +890,8 @@ var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,Heade
   end;
   function EquationFrame:Integer;
   begin
-    Result:=High(Frames);
-    while (Result>=0) and not Frames[Result].Equation do Dec(Result);
+    Result:=Top;
+    while (Result>=0) and (Frames[Result].Kind in [ekNone,ekInline]) do Dec(Result);
   end;
   procedure LoadParskip(const Options:string);
   var Config:TParskipOptions; Glue:TTeXGlue; Assignment:TParagraphSkipAssignment;
@@ -706,47 +955,136 @@ var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,Heade
     ResetCTeXIndent; RecordParagraphLengths;
   end;
   procedure ReferenceOptions(const Value,Packages:string);
-  var First:Integer;
+  var First:Integer; Option:string;
   begin
     if (Packages<>'') and not TeXListContains(Packages,'cleveref') then Exit;
     First:=1;
-    while First<=Length(Value) do case NextTeXListItem(Value,First) of
-      'capitalise','capitalize':FCleverCapitalise:=True;
-      'noabbrev':FCleverNoAbbrev:=True;
+    while First<=Length(Value) do begin
+      Option:=NextTeXListItem(Value,First);
+      case Option of
+        'capitalise','capitalize':FCleverCapitalise:=True;
+        'noabbrev':FCleverNoAbbrev:=True;
+        'sort','compress','sort&compress','nosort':begin
+          FCleverSort:=(Option='sort') or (Option='sort&compress');
+          FCleverCompress:=(Option='compress') or (Option='sort&compress');
+        end;
+      end;
     end;
   end;
-  procedure HeadingLabels(const Caption:string; Offset:Integer);
-  var K,A:Integer; Key,Cmd:string;
+  procedure ArgumentLabels(const Text:string; const Ref:TCurrentReference);
+  var K,A,Offset:Integer; Key,Cmd,Kind:string;
   begin
-    K:=1;
-    while NextTeXCommand(Caption,K,Cmd,@A) do begin
+    K:=1; Offset:=P-Length(Text)-2;
+    while NextTeXCommand(Text,K,Cmd,@A,ShortVerbs) do begin
       if Cmd<>'label' then Continue;
-      Key:=ReadTeXGroup(Caption,K,'{','}');
-      DefineLabel(Key,LastNumber,LastTitle,LastType,LastCaption,Offset+A-1);
+      Key:=ReadLabelKey(Text,K,nil,@Kind);
+      if Kind='' then Kind:=Ref.Kind;
+      DefineLabel(Key,Ref.Number,Ref.Title,Kind,Ref.Caption,Offset+A-1);
+    end;
+  end;
+  procedure ReadFootnote;
+  var Ref:TCurrentReference; Text:string; K,Number,Saved:Integer; Mark:TContextMark;
+  begin
+    { The kernel uses the local counter for note text in a minipage.
+      A separate footnotemark always advances the document counter. }
+    Ref.Kind:='footnote'; Ref.Title:=FStyles.Name('footnoteautorefname','footnote');
+    if Cmd<>'footnotemark' then
+      for K:=Top downto 0 do if Frames[K].Env='minipage' then begin
+        Ref.Kind:='mpfootnote'; Ref.Title:=Current.Title; Ref.Caption:=Current.Caption; Break;
+      end;
+    SkipTeXSpace(Source,P);
+    if (P<=Length(Source)) and (Source[P]='[') then begin
+      Ref.Number:=ReadTeXGroup(Source,P,'[',']');
+      if ResolveIntegerOperand(Ref.Number,FCounterRegistry,Number) then begin
+        Saved:=FCounterRegistry.CounterValue(Ref.Kind);
+        UpdateCounter(Ref.Kind,ioSet,IntToStr(Number));
+        Ref.Number:=CounterNumber(Ref.Kind,'',False);
+        UpdateCounter(Ref.Kind,ioSet,IntToStr(Saved));
+      end;
+    end else if Cmd='footnotetext' then Ref.Number:=CounterNumber(Ref.Kind,'',False)
+    else begin Ref.Number:=Advance(Ref.Kind,''); RecordCounters; end;
+    Mark:=TContextMark.Create; Mark.Offset:=A; Mark.Counter:=Ref.Kind; Mark.Number:=Ref.Number;
+    FMarks.Add(Mark);
+    if Cmd<>'footnotemark' then begin
+      Text:=ReadTeXGroup(Source,P,'{','}'); ArgumentLabels(Text,Ref);
+    end;
+  end;
+  function NextEquation:string;
+  begin
+    if SubPrefix='' then Exit(Advance('equation',EquationWithin,DefaultEquationChapter));
+    UpdateCounter('equation',ioStep);
+    Result:=SubPrefix+FormatTeXCounter(FCounterRegistry.CounterValue('equation'),'alph');
+  end;
+  procedure StartEnumeration;
+  var List:TListMark; Settings,Counter:string;
+  begin
+    Settings:=ReadTeXGroup(Source,P,'[',']');
+    List:=TListMark.Create; FMarks.Add(List);
+    List.Offset:=A; List.Counter:='enumerate'; List.Note:=ListSettings;
+    List.Options:=Lists.Open(ListSettings,Settings,FCounterRegistry);
+    Counter:=Lists.Counter; if Counter='' then Exit;
+    UpdateCounter(Counter,ioDeclare);
+    UpdateCounter(Counter,ioSet,IntToStr(List.Options.Start-1));
+  end;
+  procedure NextItem;
+  var Counter:string; Marker:TContextMark;
+  begin
+    Counter:=Lists.Counter; if Counter='' then Exit;
+    if Presentation then ReadBeamerOverlay(Source,P);
+    SkipTeXSpace(Source,P);
+    if Copy(Source,P,1)='[' then begin ReadTeXGroup(Source,P,'[',']'); Exit; end;
+    UpdateCounter(Counter,ioStep);
+    Marker:=TContextMark.Create; FMarks.Add(Marker); Marker.Offset:=A; Marker.Counter:='item';
+    Current.Number:=Lists.Step(FCounterRegistry.CounterValue(Counter),Marker.Number);
+    Current.Kind:=Counter; Current.Title:=FStyles.Name('itemautorefname','item');
+  end;
+  procedure OpenFrame(const EnvName:string; Layout:TEquationKind);
+  begin
+    Inc(Top);
+    if Top=Length(Frames) then SetLength(Frames,Max(8,Top*2));
+    with Frames[Top] do begin
+      Env:=EnvName; Start:=A; Kind:=Layout; RowStart:=P; OuterReference:=Current;
+      if Env='minipage' then begin
+        ParentNumber:=FCounterRegistry.CounterValue('mpfootnote');
+        UpdateCounter('mpfootnote',ioSet,'0'); RecordCounters;
+      end else if Env='subequations' then begin
+        ParentPrefix:=SubPrefix; SubPrefix:=NextEquation;
+        ParentNumber:=FCounterRegistry.CounterValue('equation');
+        UpdateCounter('equation',ioSet,'0'); RecordCounters;
+        Current.Number:=SubPrefix; Current.Title:=FStyles.Name('equationautorefname','Equation');
+        Current.Kind:='equation'; Current.Caption:='';
+      end;
     end;
   end;
   procedure FinishEquation;
-  var Keys:TStringList; K:Integer;
+  var Item:TContextLabel;
   begin
-    if Length(Frames)=0 then Exit;
-    F:=Frames[High(Frames)]; if not F.Equation then Exit;
-    M:=TContextMark.Create; M.Offset:=F.Start; M.Row:=F.Row; M.Title:=FStyles.Name('equationautorefname','Equation'); M.Labels:=F.Keys; M.BareTag:=F.BareTag;
-    if F.HasTag then M.Number:=F.Tag
-    else if F.Numbered and not F.Suppressed then M.Number:=Advance('equation',EquationWithin,DefaultEquationChapter);
-    RecordCounters;
-    FMarks.Add(M); LastNumber:=M.Number; LastTitle:=M.Title;
-    if F.Keys<>'' then begin
-      Keys:=TStringList.Create;
-      try
-        Keys.Delimiter:=','; Keys.StrictDelimiter:=True; Keys.DelimitedText:=F.Keys;
-        for K:=0 to Keys.Count-1 do begin
-          LabelInfo:=FindLabel(Keys[K]);
-          if LabelInfo<>nil then DefineLabel(Keys[K],M.Number,M.Title,'equation','',LabelInfo.Offset);
-        end;
-      finally Keys.Free; end;
+    with Frames[Top] do begin
+      M:=TContextMark.Create; M.Offset:=Start; M.Row:=Row;
+      M.Title:=FStyles.Name('equationautorefname','Equation'); M.BareTag:=BareTag;
+      if HasTag then M.Number:=Tag
+      else if NumberedEquation(Kind,Env) and not Suppressed then M.Number:=NextEquation;
+      RecordCounters;
+      FMarks.Add(M); Current.Number:=M.Number; Current.Title:=M.Title;
+      Current.Kind:='equation'; Current.Caption:='';
+      for Item in Pending do begin
+        Item.Number:=M.Number; Item.Title:=M.Title;
+      end;
+      Inc(Row); RowStart:=P; Tag:=''; Pending:=nil; Suppressed:=False; HasTag:=False; BareTag:=False;
     end;
-    Inc(Frames[High(Frames)].Row); Frames[High(Frames)].Tag:=''; Frames[High(Frames)].Keys:='';
-    Frames[High(Frames)].Suppressed:=False; Frames[High(Frames)].HasTag:=False; Frames[High(Frames)].BareTag:=False;
+  end;
+  procedure CloseFrame(const EnvName:string);
+  begin
+    if (Top<0) or (Frames[Top].Env<>EnvName) then Exit;
+    if EnvName='minipage' then begin
+      UpdateCounter('mpfootnote',ioSet,IntToStr(Frames[Top].ParentNumber)); RecordCounters;
+    end else if EnvName='subequations' then begin
+      SubPrefix:=Frames[Top].ParentPrefix;
+      UpdateCounter('equation',ioSet,IntToStr(Frames[Top].ParentNumber)); RecordCounters;
+    end else if not (Frames[Top].Kind in [ekNone,ekInline]) then FinishEquation;
+    if EnvName='enumerate' then Lists.Close(FCounterRegistry.CounterValue(Lists.Counter));
+    Current:=Frames[Top].OuterReference;
+    Frames[Top]:=Default(TFrame); Dec(Top);
   end;
   procedure ResetDependents(const Counter:string; Depth:Integer=0);
   var I:Integer; Info:TTheoremInfo;
@@ -767,23 +1105,50 @@ var Header:TTeXHeader; TheoremArgs:TTeXTheoremArguments; P,A,Q,I,J,N,Level,Heade
     N:=Length(FPageNumbers); SetLength(FPageNumbers,N+1); FPageNumbers[N].Offset:=FScanOffset;
     FPageNumbers[N].Value:=Value; FPageNumbers[N].Style:=Style; FPageNumbers[N].Relative:=Relative;
   end;
+  procedure ReadHeader;
+  begin
+    Header:=TeXHeader(Source); HeaderLength:=Header.Size;
+    { Standalone layout also receives a bare preamble from the document editor. }
+    if HeaderLength=0 then begin
+      if HeaderLimit>=0 then HeaderLength:=HeaderLimit
+      else if Header.ClassAt>0 then HeaderLength:=Length(Source);
+    end;
+    Preamble:=Copy(Source,1,HeaderLength);
+    ShortVerbs:=ShortVerbDelimiters(Preamble);
+  end;
 begin
-  if (Source=FLoadedSource) and (Directory=FLoadedDirectory) and (Engine=FLoadedEngine) and (FLoadedSource<>'') then Exit;
-  FPreviewPrefix:='';
+  if (FProjectStart=ProjectStart) and Matches(Source,Directory,Engine,HeaderLimit) then Exit;
+  Reused:=(Document<>nil) and (FProjectStart=ProjectStart) and (FHeaderLimit=HeaderLimit) and
+    (Directory=FLoadedDirectory) and (Engine=FLoadedEngine) and ApplyWordEdit(Document,Source);
+  FHeaderLimit:=HeaderLimit; FProjectStart:=ProjectStart;
   FreeAndNil(NativePageJob);
-  FLoadedSource:=Source; FLoadedDirectory:=Directory; FLoadedEngine:=Engine; FCounterEventCount:=0;
+  if (Document<>nil) and (ProjectStart<0) and DeferNativePages then begin
+    { Retain immutable paragraph strings, independent of later editor changes. }
+    if FParsedSource=nil then FParsedSource:=TTeXDocument.Create;
+    FParsedSource.Assign(Document);
+  end else FreeAndNil(FParsedSource);
+  FLoadedSource:=Source; FLoadedDirectory:=Directory; FLoadedEngine:=Engine;
+  { Page view supplies the new map after layout. Keep shifted offsets long
+    enough to distinguish a moved page break from an ordinary word edit. }
+  if not (Reused and NativePageLayout and (FPageCount>0)) then begin
+    FSourcePages:=nil; FPageCount:=0; NativePageWidth:=0; Inc(FPageRevision);
+  end;
+  if Reused then Exit;
+  FPreviewHeader:=''; FPreviewPrefix:=''; FPreviewStyles:=''; FPageNumbers:=nil; FCounterEventCount:=0;
   FAlignmentEventCount:=0; FTopSkipEventCount:=0; FHeadingBodyCount:=0;
-  Source:=ActiveTeXSource(Source,Engine);
-  FSourcePages:=nil; FPageNumbers:=nil; FPageCount:=0; NativePageWidth:=0; Inc(FPageRevision);
+  ReadHeader;
+  Source:=ActiveTeXSource(Source,Engine,ShortVerbs,HeaderLength);
+  if Pointer(Source)<>Pointer(FLoadedSource) then ReadHeader;
+  { Keep the master's actual byte positions for labels, but give each child
+    paragraph only declarations in scope where the file was included. }
+  FInheritedDeclarations:='';
+  if ProjectStart>HeaderLength then FInheritedDeclarations:=TeXContextDeclarations(
+    MaskShortVerbs(Copy(Source,HeaderLength+1,ProjectStart-HeaderLength),ShortVerbs),True,True);
   if Source='' then FreeAndNil(NativePageMeasurements);
   for I:=0 to FTheorems.Count-1 do FTheorems.Objects[I].Free;
-  FAliases.Clear; FTheorems.Clear; FLabels.Clear; FMarks.Clear;
+  FAliases.Clear; FTheorems.Clear; FLabels.Clear; FMarks.Clear; ContentsCount:=0;
   FReferenceNames.Clear;
-  FCleverCapitalise:=False; FCleverNoAbbrev:=False;
-  Header:=TeXHeader(Source); HeaderLength:=Header.Size;
-  { Standalone layout also receives a bare preamble from the document editor. }
-  if (HeaderLength=0) and (Header.ClassAt>0) then HeaderLength:=Length(Source);
-  Preamble:=Copy(Source,1,HeaderLength);
+  FCleverCapitalise:=False; FCleverNoAbbrev:=False; FCleverSort:=True; FCleverCompress:=True;
   Presentation:=BeamerSettings(Preamble).Enabled; FrameAfter:=0;
   FInitialAlignment:=DefaultParagraphAlignment(Presentation); AlignmentDepth:=0;
   TrackSkips:=HasParagraphSkips(Source);
@@ -794,7 +1159,7 @@ begin
   TrackLengths:=HasParagraphLengths(Source) or TrackParskip or TrackCTeX;
   TrackSkipStyle:=TrackSkips or TrackTopSkip or TrackLengths;
   FInitialTopSkip:=DocumentFontPoints(Preamble); TopSkip:=FInitialTopSkip;
-  TrackPenalties:=(Pos('penalty',Source)>0) or (Pos('\samepage',Source)>0) or
+  TrackPenalties:=(Pos('penalty',Source)>0) or (Pos('\samepage',Source)>0) or (Pos('\allowdisplaybreaks',Source)>0) or
     (Pos('tolerance',Source)>0) or (Pos('demerits',Source)>0) or (Pos('hyphenmin',Source)>0) or
     (Pos('\uchyph',Source)>0) or (Pos('\sloppy',Source)>0) or (Pos('\fussy',Source)>0);
   TrackReferenceScopes:=Pos('\refstepcounter',Source)>0;
@@ -806,15 +1171,17 @@ begin
     SkipStyle.Lengths.Width[llParIndent]:=DocumentClassParagraphIndent(Preamble,SkipStyle.Points,Engine);
     FInitialAlignment.Lengths:=SkipStyle.Lengths;
   end else FInitialAlignment.Lengths.Width[llParIndent]:=DocumentClassParagraphIndent(Preamble,0,Engine);
-  Alignment:=FInitialAlignment; FInitialAlignmentKey:=ParagraphAlignmentKey(FInitialAlignment);
   if (Preamble<>FStyleSource) or (Directory<>FStyleDirectory) or (Engine<>FStyleEngine) or (FStyleSource='') then begin
     FStyleDeclarations:=''; FreeAndNil(FParagraphStyles);
+    FTextRevision:=0; FTextHeader:='';
     if FBaseRegistry=nil then FBaseRegistry:=TMacroRegistry.Create;
     FBaseRegistry.Load(Preamble,Directory,Engine);
     FBaseStyles.Load(Preamble,Directory,FBaseRegistry);
     FStyleSource:=Preamble; FStyleDirectory:=Directory; FStyleEngine:=Engine;
   end;
   FStyles.Assign(FBaseStyles); FCounterRegistry:=FStyles.CounterRegistry;
+  if not FBaseRegistry.AMSMath then FInitialAlignment.Penalties[ppDisplay]:=100;
+  Alignment:=FInitialAlignment; FInitialAlignmentKey:=ParagraphAlignmentKey(FInitialAlignment);
   if Presentation then for Name in TStringArray.Create('theorem','corollary','fact','lemma','problem','solution',
     'definition','definitions','example','examples') do begin
     T:=TTheoremInfo.Create; T.Name:=Name; T.Title:=UpCase(Name[1])+Copy(Name,2,MaxInt);
@@ -826,13 +1193,15 @@ begin
   if not FInitialSections.Enabled then FInitialSections:=InitialSectionState(FStyles.HasChapters,FStyles.NumberDepth);
   FSections:=FInitialSections; FCounterRegistry.Sections:=FSections;
   FInitialCounters:=FCounterRegistry.DocumentCounterValues;
-  P:=1; Style:='plain'; LastNumber:=''; LastTitle:=''; LastType:=''; LastCaption:=''; Frames:=nil; EquationWithin:='';
-  DefaultEquationChapter:=FStyles.HasChapters;
+  P:=1; Style:='plain'; Current:=Default(TCurrentReference); Frames:=nil; EquationWithin:='';
+  Lists:=Default(TListCounters); ListSettings:='';
+  Top:=-1; SubPrefix:=''; DefaultEquationChapter:=FStyles.HasChapters;
   if DefaultEquationChapter then EquationWithin:='chapter';
   while P<=Length(Source) do
   begin
     FScanOffset:=P-1;
-    if Source[P]='%' then begin while (P<=Length(Source)) and (Source[P]<>#10) do Inc(P); Continue; end;
+    if (P>HeaderLength) and (Source[P] in ShortVerbs) and SkipShortVerb(Source,P) then Continue;
+    if Source[P]='%' then begin P:=TeXLineEnd(Source,P); Continue; end;
     if TrackAlignment then case Source[P] of
       '{':OpenAlignmentScope('}');
       '}':begin Inc(P); CloseAlignmentScope('}'); Continue; end;
@@ -840,19 +1209,17 @@ begin
     end;
     if (Source[P]='$') and (P<Length(Source)) and (Source[P+1]='$') then begin
       A:=P-1; Inc(P,2);
-      if (Length(Frames)>0) and (Frames[High(Frames)].Env='$$') then begin FinishEquation; SetLength(Frames,Length(Frames)-1); end
-      else begin
-        F.Env:='$$'; F.Start:=A; F.Row:=0; F.Equation:=True; F.Numbered:=False; F.Suppressed:=False; F.HasTag:=False; F.BareTag:=False; F.Tag:=''; F.Keys:='';
-        SetLength(Frames,Length(Frames)+1); Frames[High(Frames)]:=F;
-      end; Continue;
+      if (Top>=0) and (Frames[Top].Env='$$') then CloseFrame('$$') else OpenFrame('$$',ekDisplay);
+      Continue;
     end;
     if Source[P]<>'\' then begin Inc(P); Continue; end;
-    if (P>HeaderLength) and SelectTeXBranch(Source,P,FCounterRegistry) then Continue;
+    if (P>HeaderLength) and SelectTeXBranch(Source,P,FCounterRegistry,cmUnspecified,@Unclosed) then Continue;
     Q:=P; if ReadTeXDefinition(Source,Q) or ReadTeXSwitch(Source,Q,FCounterRegistry) then begin
       if P>Length(Preamble) then FStyles.Apply(Copy(Source,P,Q-P),False,@FSections); P:=Q; Continue;
     end;
     if SkipTeXLiteral(Source,Q) then begin P:=Q; Continue; end;
     A:=P-1; Cmd:=ReadTeXCommand(Source,P);
+    if SkipURLTarget(Source,Cmd,P) then Continue;
     if TrackAlignment then begin
       if ReadParagraphAlignment(Cmd,Mode) and FStyles.StandardDefinition(Cmd) then begin
         NextAlignment:=Alignment;
@@ -964,6 +1331,12 @@ begin
         ReferenceOptions(Value,Name); Continue;
       end;
     end;
+    if Cmd='setlist' then begin
+      if Copy(Source,P,1)='*' then Inc(P);
+      ReadTeXGroup(Source,P,'[',']'); ReadTeXGroup(Source,P,'{','}');
+      ListSettings:=ListSettings+Copy(Source,A+1,P-A-1)+LineEnding;
+      Continue;
+    end;
     { Configuration arguments are data, not body headings or equations. }
     if (HeaderLength>0) and (A<HeaderLength) and
       not ((Cmd='theoremstyle') or (Cmd='newtheoremstyle') or (Cmd='newtheorem') or
@@ -975,11 +1348,8 @@ begin
     { Citation text comes from source bibitems, or the citation key. Do not
       import stale bibliography output into the independent editor layout. }
     if Cmd='bibliography' then begin ReadTeXGroup(Source,P,'{','}'); Continue; end;
-    if Cmd='[' then begin
-      F.Env:='display'; F.Start:=A; F.Row:=0; F.Equation:=True; F.Numbered:=False; F.Suppressed:=False; F.HasTag:=False; F.BareTag:=False; F.Tag:=''; F.Keys:='';
-      SetLength(Frames,Length(Frames)+1); Frames[High(Frames)]:=F; Continue;
-    end;
-    if (Cmd=']') and (Length(Frames)>0) and (Frames[High(Frames)].Env='display') then begin FinishEquation; SetLength(Frames,Length(Frames)-1); Continue; end;
+    if Cmd='[' then begin OpenFrame('\[',ekDisplay); Continue; end;
+    if Cmd=']' then begin CloseFrame('\['); Continue; end;
     if Cmd='theoremstyle' then begin Style:=ReadTeXGroup(Source,P,'{','}'); Continue; end;
     if Cmd='newtheoremstyle' then
     begin for I:=1 to 9 do ReadTeXGroup(Source,P,'{','}'); Continue; end;
@@ -1029,88 +1399,92 @@ begin
         Level:=SectionIndex(Name);
         if Level>0 then for I:=Level+1 to High(SectionNames) do ResetDependents(SectionNames[I]);
         if Cmd='refstepcounter' then begin
-          if AlignmentDepth>0 then AlignmentScopes[AlignmentDepth-1].RestoreReference:=True;
           Within:=''; DefaultChapter:=False;
           T:=Theorem(Name); if T<>nil then Within:=T.Within
           else if Name='equation' then begin Within:=EquationWithin; DefaultChapter:=DefaultEquationChapter; end
           else if FStyles.HasChapters and ((Name='figure') or (Name='table')) then begin Within:='chapter'; DefaultChapter:=True; end;
-          LastNumber:=CounterNumber(Name,Within,DefaultChapter);
-          LastType:=Name; Title:=Name; if Title<>'' then Title[1]:=UpCase(Title[1]);
-          LastTitle:=FStyles.Name(Name+'autorefname',Title); LastCaption:='';
+          Current.Number:=CounterNumber(Name,Within,DefaultChapter);
+          Current.Kind:=Name; Title:=Name; if Title<>'' then Title[1]:=UpCase(Title[1]);
+          Current.Title:=FStyles.Name(Name+'autorefname',Title); Current.Caption:='';
         end;
       end;
       RecordCounters; Continue;
     end;
     if (Cmd='footnote') or (Cmd='footnotemark') or (Cmd='footnotetext') then begin
-      if not FStyles.StandardDefinition(Cmd) then Continue;
-      SkipTeXSpace(Source,P);
-      if Copy(Source,P,1)='[' then begin
-        Value:=ReadTeXGroup(Source,P,'[',']');
-        if TryStrToInt(Trim(Value),N) then begin
-          I:=FCounterRegistry.CounterValue('footnote');
-          UpdateCounter('footnote',ioSet,Value); Value:=CounterNumber('footnote','',False);
-          UpdateCounter('footnote',ioSet,IntToStr(I));
-        end;
-      end else if Cmd='footnotetext' then Value:=CounterNumber('footnote','',False)
-      else begin Value:=Advance('footnote',''); RecordCounters; end;
-      M:=TContextMark.Create; M.Offset:=A; M.Counter:='footnote'; M.Number:=Value; FMarks.Add(M);
-      if Cmd<>'footnotemark' then ReadTeXGroup(Source,P,'{','}'); Continue;
+      if FStyles.StandardDefinition(Cmd) then ReadFootnote;
+      Continue;
+    end;
+    if (Cmd='addcontentsline') and (A>=HeaderLength) then begin
+      Value:=ReadTeXGroup(Source,P,'{','}'); Name:=ReadTeXGroup(Source,P,'{','}');
+      ShortTitle:=ReadTeXGroup(Source,P,'{','}'); AddContents(Value,Name,'',True); Continue;
     end;
     Level:=SectionIndex(Cmd);
     if (Level>=0) and ((Level<>1) or FSections.Chapters) and FStyles.StandardDefinition(Cmd) then
     begin
-      Star:=(P<=Length(Source)) and (Source[P]='*'); if Star then Inc(P);
-      SkipTeXSpace(Source,P); if (P<=Length(Source)) and (Source[P]='[') then ReadTeXGroup(Source,P,'[',']');
-      Value:=ReadTeXGroup(Source,P,'{','}'); RecordHeadingBody(Cmd,Star);
-      if Star then begin HeadingLabels(Value,P-Length(Value)-2); Continue; end;
+      ReadCaption; RecordHeadingBody(Cmd,Star);
+      if Star then begin ArgumentLabels(Value,Current); Continue; end;
       M:=TContextMark.Create; M.Offset:=A; M.Counter:=Cmd; FMarks.Add(M);
       if FCounterRegistry.AdvanceSection(Cmd,False,nil) then begin
         FSections:=FCounterRegistry.Sections;
-        LastType:=Cmd; LastCaption:=Value; LastNumber:=FStyles.HeadingNumber(FSections,Cmd); LastTitle:=Cmd;
-        M.Number:=LastNumber; if Cmd='part' then LastTitle:='Part';
-        LastTitle:=FStyles.Name(Cmd+'autorefname',LastTitle);
-        if FSections.Appendix and (Level=2-Ord(FStyles.HasChapters)) then LastTitle:=FStyles.Name('appendixautorefname','Appendix');
+        Current.Kind:=Cmd; Current.Caption:=Value; Current.Number:=FStyles.HeadingNumber(FSections,Cmd); Current.Title:=Cmd;
+        M.Number:=Current.Number; if Cmd='part' then Current.Title:='Part';
+        Current.Title:=FStyles.Name(Cmd+'autorefname',Current.Title);
+        if FSections.Appendix and (Level=2-Ord(FStyles.HasChapters)) then begin
+          Current.Kind:='appendix'; Current.Title:=FStyles.Name('appendixautorefname','Appendix');
+        end;
         ResetDependents(Cmd);
         if Level>0 then for I:=Level+1 to High(SectionNames) do ResetDependents(SectionNames[I]);
         RecordCounters;
       end;
-      HeadingLabels(Value,P-Length(Value)-2); Continue;
+      AddContents('toc',Cmd,M.Number);
+      ArgumentLabels(Value,Current); Continue;
     end;
     if Cmd='begin' then
     begin
       Name:=ReadTeXGroup(Source,P,'{','}');
-      if TrackAlignment and (Name<>'document') then OpenAlignmentScope('end',Name);
       if Presentation then ReadBeamerOverlay(Source,P);
       if IsTeXVerbatimEnvironment(Name) then
       begin Value:='\end{'+Name+'}'; Q:=Pos(Value,Copy(Source,P,MaxInt)); if Q>0 then Inc(P,Q-1+Length(Value)) else P:=Length(Source)+1; Continue; end;
+      if TrackAlignment and (Name<>'document') then OpenAlignmentScope('end',Name);
+      if Name='enumerate' then StartEnumeration;
+      OpenFrame(Name,EquationKind(Name));
       T:=Theorem(Name);
       if (T<>nil) or (Name='proof') then
       begin
         M:=TContextMark.Create; M.Offset:=A;
-        if T<>nil then begin M.Title:=T.Title; if not T.Starred then M.Number:=Advance(T.Counter,T.Within); end else M.Title:=FStyles.Name('proofname','Proof');
+        if T<>nil then begin
+          M.Title:=T.Title;
+          if not T.Starred then begin M.Number:=Advance(T.Counter,T.Within); RecordCounters; end;
+        end else M.Title:=FStyles.Name('proofname','Proof');
         SkipTeXSpace(Source,P); if (P<=Length(Source)) and (Source[P]='[') then begin Value:=ReadTeXGroup(Source,P,'[',']'); if Name='proof' then M.Title:=Value else M.Note:=Value; end;
-        FMarks.Add(M); LastNumber:=M.Number; if T<>nil then LastTitle:=FStyles.Name(T.Name+'autorefname',T.Title) else LastTitle:=M.Title;
-        LastType:=Name; LastCaption:=M.Note;
+        FMarks.Add(M); Current.Number:=M.Number; if T<>nil then Current.Title:=FStyles.Name(T.Name+'autorefname',T.Title) else Current.Title:=M.Title;
+        Current.Kind:=Name; Current.Caption:=M.Note;
       end;
-      F.Env:=Name; F.Tag:=''; F.Keys:=''; F.Start:=A; F.Row:=0; F.Suppressed:=False; F.HasTag:=False; F.BareTag:=False;
-      Value:=StringReplace(Name,'*','',[]);
-      F.Equation:=(Value='equation') or (Value='align') or (Value='alignat') or (Value='gather') or (Value='eqnarray'); F.Numbered:=Pos('*',Name)=0;
-      SetLength(Frames,Length(Frames)+1); Frames[High(Frames)]:=F; Continue;
+      Continue;
     end;
-    if (Cmd='\') and (Length(Frames)>0) then
-    begin if Frames[High(Frames)].Equation and (Pos('equation',Frames[High(Frames)].Env)<>1) then FinishEquation; Continue; end;
+    if (Cmd='item') and (Top>=0) and (Frames[Top].Env='enumerate') then begin NextItem; Continue; end;
+    if (Top>=0) and (Frames[Top].Kind in RowEquations) then begin
+      if Cmd='\' then begin
+        if (P<=Length(Source)) and (Source[P]='*') then Inc(P);
+        ReadTeXGroup(Source,P,'[',']');
+        FinishEquation; Continue;
+      end;
+      if (Cmd='intertext') or (Cmd='shortintertext') then begin
+        Q:=Frames[Top].RowStart; SkipTeXSpace(Source,Q);
+        if Q<=A then FinishEquation;
+        ReadTeXGroup(Source,P,'{','}'); Frames[Top].RowStart:=P; Continue;
+      end;
+    end;
     if Cmd='end' then
     begin
       Name:=ReadTeXGroup(Source,P,'{','}');
+      CloseFrame(Name);
       if TrackAlignment then CloseAlignmentScope('end',Name);
-      if (Length(Frames)>0) and (Frames[High(Frames)].Env=Name) then begin FinishEquation; SetLength(Frames,Length(Frames)-1); end;
       Continue;
     end;
-    if (Cmd='caption') and (Length(Frames)>0) then begin
-      Star:=(P<=Length(Source)) and (Source[P]='*'); if Star then Inc(P);
-      SkipTeXSpace(Source,P); if (P<=Length(Source)) and (Source[P]='[') then ReadTeXGroup(Source,P,'[',']');
-      Value:=ReadTeXGroup(Source,P,'{','}'); Name:='';
-      for J:=High(Frames) downto 0 do begin
+    if (Cmd='captionof') or ((Cmd='caption') and (Top>=0)) then begin
+      Name:=''; ReadCaption;
+      if Cmd='caption' then for J:=Top downto 0 do begin
         Name:=StringReplace(Frames[J].Env,'*','',[]);
         if Name='wrapfigure' then Name:='figure' else if (Name='wraptable') or (Name='longtable') then Name:='table';
         if (Name='table') or (Name='figure') then Break;
@@ -1119,9 +1493,13 @@ begin
         M:=TContextMark.Create; M.Offset:=A; M.Counter:=Name;
         if Name='figure' then Title:='Figure' else Title:='Table'; M.Title:=FStyles.Name(Name+'name',Title);
         Within:=''; if FStyles.HasChapters then Within:='chapter';
-        if not Star then M.Number:=Advance(Name,Within,FStyles.HasChapters); M.Note:=Value; FMarks.Add(M);
-        LastNumber:=M.Number; LastTitle:=FStyles.Name(Name+'autorefname',M.Title);
-        LastType:=Name; LastCaption:=Value; HeadingLabels(Value,P-Length(Value)-2);
+        if not Star then begin
+          M.Number:=Advance(Name,Within,FStyles.HasChapters); RecordCounters;
+          if Name='figure' then AddContents('lof',Name,M.Number) else AddContents('lot',Name,M.Number);
+          Current.Number:=M.Number; Current.Title:=FStyles.Name(Name+'autorefname',M.Title);
+          Current.Kind:=Name; Current.Caption:=ShortTitle; ArgumentLabels(Value,Current);
+        end;
+        M.Note:=Value; FMarks.Add(M);
       end;
       Continue;
     end;
@@ -1135,10 +1513,16 @@ begin
     if (Cmd='notag') or (Cmd='nonumber') then begin I:=EquationFrame; if I>=0 then Frames[I].Suppressed:=True; end;
     if Cmd='label' then
     begin
-      Name:=ReadTeXGroup(Source,P,'{','}'); if Name='' then Continue;
-      DefineLabel(Name,LastNumber,LastTitle,LastType,LastCaption,A);
+      Name:=ReadLabelKey(Source,P,nil,@Value); if Name='' then Continue;
       I:=EquationFrame;
-      if I>=0 then begin if Frames[I].Keys<>'' then Frames[I].Keys:=Frames[I].Keys+','; Frames[I].Keys:=Frames[I].Keys+Name; end;
+      if I<0 then begin
+        if Value='' then Value:=Current.Kind;
+        DefineLabel(Name,Current.Number,Current.Title,Value,Current.Caption,A);
+      end else with Frames[I] do begin
+        if Value='' then Value:='equation';
+        SetLength(Pending,Length(Pending)+1);
+        Pending[High(Pending)]:=DefineLabel(Name,'','',Value,'',A);
+      end;
     end;
   end;
   FActiveSource:=Source; InitializeScriptSpace(Source,HeaderLength);
@@ -1146,16 +1530,17 @@ begin
   { Equation marks are completed at their closing delimiter, so nested
     environments can arrive out of order. Sort the owned list once rather
     than scanning it for every heading, equation row and contents entry. }
-  FMarks.Sort(@CompareContextMarks);
+  FMarks.Sort(@CompareContextMarks); SetLength(FContents,ContentsCount);
   if Length(FAlignmentEvents)>Max(16,FAlignmentEventCount*4) then SetLength(FAlignmentEvents,FAlignmentEventCount);
   if Length(FHeadingBodies)>Max(16,FHeadingBodyCount*4) then SetLength(FHeadingBodies,FHeadingBodyCount);
   if Length(FCounterEvents)>Max(32,FCounterEventCount*4) then SetLength(FCounterEvents,Max(32,FCounterEventCount*2));
-  { Reuse the edited paragraph index when it represents the same input.
-    Conditional branches and assembled projects use their active source. }
-  if (Document<>nil) and (FActiveSource=FLoadedSource) then
-    NewKey:=LayoutKey(Document.DeclarationsBefore(Document.Blocks.Count))
+  { The declaration index retains conditional tests and their branches.
+    The selected engine and active preamble are also part of the layout key. }
+  if Document<>nil then NewKey:=LayoutKey(Document.DeclarationsBefore(Document.Blocks.Count))
   else NewKey:=LayoutKey(TeXContextDeclarations(FActiveSource,False,True));
-  if NewKey<>FLayoutKey then begin FLayoutKey:=NewKey; Inc(FLayoutRevision); end;
+  if NewKey<>FLayoutKey then begin
+    FLayoutKey:=NewKey; Inc(FLayoutRevision); FreeAndNil(NativePageMeasurements);
+  end;
 end;
 
 { Stream visible metadata into a fixed-size cache key. Prose edits can move
@@ -1194,7 +1579,7 @@ begin
   Number(FMarks.Count);
   for I:=0 to FMarks.Count-1 do begin
     M:=TContextMark(FMarks[I]);
-    Fields([M.Number,M.Title,M.Labels,M.Note,M.Counter]); Number(Ord(M.BareTag));
+    Fields([M.Number,M.Title,M.Note,M.Counter]); Number(Ord(M.BareTag));
   end;
   Number(FCounterEventCount);
   for I:=0 to FCounterEventCount-1 do with FCounterEvents[I] do begin

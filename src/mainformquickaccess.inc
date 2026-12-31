@@ -5,7 +5,7 @@ var I:Integer;
   var I:Integer; C:TControl; Handler:TNotifyEvent; Key,Hint:string;
   begin
     for I:=0 to Root.ControlCount-1 do begin
-      C:=Root.Controls[I]; if not C.Visible then Continue; Handler:=nil;
+      C:=Root.Controls[I]; if not C.Visible or (C.HelpKeyword='ribbon-arrow') then Continue; Handler:=nil;
       if C is TSpeedButton then Handler:=TSpeedButton(C).OnClick
       else if C is TButton then Handler:=TButton(C).OnClick;
       if Assigned(Handler) then begin
@@ -64,10 +64,9 @@ procedure TMainForm.SyncQuickAccess;
 var I:Integer; B:TQuickRibbonButton; C:TControl;
 begin
   if FQuickCatalog=nil then Exit;
-  if FQuickWidth<>QuickAccessBar.ClientWidth then begin FQuickWidth:=QuickAccessBar.ClientWidth; LayoutQuickAccess; end;
   for I:=0 to QuickAccessBar.ControlCount-1 do if QuickAccessBar.Controls[I] is TQuickRibbonButton then begin
     B:=TQuickRibbonButton(QuickAccessBar.Controls[I]); B.Enabled:=B.Source.Enabled;
-    if B.Source is TSpeedButton then B.Down:=TSpeedButton(B.Source).Down;
+    if B.Source is TSpeedButton then SetButtonDown(B,TSpeedButton(B.Source).Down);
   end;
   for I:=0 to FQuickMenu.Items.Count-1 do begin
     C:=QuickControl(FQuickMenu.Items[I].Hint);

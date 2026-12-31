@@ -12,7 +12,7 @@ uses SysUtils, TeXFileSearch, ZStream, TeXFontData, RegExpr, StrUtils, BundledTe
 function SymbolPackageAvailable(const Name:string):Boolean;
 begin
   Result:=(Name='amssymb') or (Name='amsmath') or
-    ((Name='wasysym') and LoadBundledText('wasysym.tsv',nil)) or (FindTeXFile(Name+'.sty')<>'');
+    (((Name='wasysym') or (Name='stmaryrd')) and LoadBundledText(Name+'.tsv',nil)) or (FindTeXFile(Name+'.sty')<>'');
 end;
 procedure InstalledSymbolPackages(Dest:TStrings);
 const Packages='amssymb,wasysym,stmaryrd,latexsym,marvosym,bbding,ifsym,pifont,manfnt,'+
@@ -71,7 +71,7 @@ var Path,Name:string; Lines:TStringList; I,A:Integer; Valid:Boolean;
   begin
     TeXCoreSymbolNames(Dest); Registry:=TMacroRegistry.Create;
     try
-      for PackageName in TStringArray.Create('amssymb','wasysym') do begin
+      for PackageName in TStringArray.Create('amssymb','wasysym','stmaryrd') do begin
         PackageSymbolNames(PackageName,Registry,Lines);
         for Item in Lines do begin
           Dest.Add(Item);

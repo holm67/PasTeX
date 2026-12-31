@@ -270,6 +270,7 @@ object SettingsForm: TSettingsForm
         Left = 210
         Top = 26
         Width = 375
+        Anchors = [akLeft, akTop, akRight]
         Style = csDropDownList
         Items.Strings = (
           'pdflatex'
@@ -278,16 +279,63 @@ object SettingsForm: TSettingsForm
         )
         ItemIndex = 0
         Text = 'pdflatex'
-        OnChange = LiveChange
+        OnChange = CompilerChanged
       end
-      object EngineHelp: TLabel
+      object ExecutableLabel: TLabel
         Left = 24
-        Top = 80
-        Caption = 'Choose an installed TeX engine. XeLaTeX and LuaLaTeX support Unicode and system fonts.'
-        Width = 555
-        Height = 70
+        Top = 82
+        Caption = 'Executable'
+        FocusControl = CompilerExecutable
+      end
+      object CompilerExecutable: TEdit
+        Left = 210
+        Top = 76
+        Width = 375
+        Anchors = [akLeft, akTop, akRight]
+      end
+      object ArgumentsLabel: TLabel
+        Left = 24
+        Top = 136
+        Caption = 'Arguments (one per line)'
+        FocusControl = CompilerArgs
+      end
+      object CompilerArgs: TMemo
+        Left = 24
+        Top = 164
+        Width = 560
+        Height = 208
+        Anchors = [akLeft, akTop, akRight, akBottom]
+        ScrollBars = ssAutoBoth
+        WordWrap = False
+      end
+      object ArgumentHelp: TLabel
+        Left = 24
+        Top = 384
+        Width = 560
+        Height = 44
         AutoSize = False
         WordWrap = True
+        Anchors = [akLeft, akRight, akBottom]
+        Caption = 'Placeholders include {source}, {output}, {directory} and {engine}.'
+      end
+      object RestoreButton: TButton
+        Left = 24
+        Top = 438
+        Width = 178
+        Height = 34
+        Anchors = [akLeft, akBottom]
+        Caption = 'Restore defaults'
+        OnClick = CompilerChanged
+      end
+      object ExtensionSteps: TCheckBox
+        Left = 230
+        Top = 438
+        Width = 354
+        Height = 34
+        AutoSize = False
+        Anchors = [akLeft, akBottom]
+        Caption = 'Allow build steps from enabled plug-ins'
+        OnChange = LiveChange
       end
     end
   end
